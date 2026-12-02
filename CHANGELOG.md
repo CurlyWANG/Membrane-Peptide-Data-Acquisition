@@ -6,6 +6,16 @@
 
 ## [未发布]
 
+### 电压与显示
+- 电压控制以目标膜电压（mV）输入。Hardware → Amplifier 提供 100 和 20 mV/V 两个后面板接口选项。启用自动换算时，保存配置即应用所选倍率。AI 电压监视器按自身增益换算。
+- 右侧显示各启用端口的最新原始电压（V）。AO 显示写给采集卡的命令样本，AI 显示采集样本。实时图默认等高，可拖动图间分隔条调整。
+
+### UI 修复
+- Monitor、Record、Arm 和 EP Step 按最长状态文本预留空间，随字体和 DPI 计算，不固定按钮像素宽度。AO 读数按配置的输出范围预留空间，避免电压变化推移相邻按钮。
+- Quick Control 根据内容决定最小宽度，空间不足时滚动，避免 Run Current 等按钮文字被压缩。
+- 主内容支持滚动访问；首次显示及恢复窗口时适配当前屏幕可用区域；横向分区不再允许拖动至完全折叠。
+- 新增亮色／暗色主题的按钮几何、文字空间、小窗口、字体放大及模拟操作回归测试。Monitoring、Recording、Protocol 的独立逻辑未变；未进行真实硬件或 Windows 实机验证。
+
 ### 文档
 - 代码上传到 GitHub 公开仓库 https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition 。README 和 `docs/VERSIONING.md` §7、§9 改为新地址；下载不需要登录，原来关于登录和 token 的说明已删除。程序代码没有改动，版本号不变。
 

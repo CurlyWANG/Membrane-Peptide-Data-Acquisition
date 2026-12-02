@@ -3,9 +3,57 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QSpinBox,
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtWidgets import (QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox,
                                QWidget)
+
+
+class StateButton(QPushButton):
+    """Reserve all known labels without freezing pixel sizes or changing live text.
+
+    Qt supplies style, icon and DPI sizing; only the text extent is enlarged.
+    Recompute on every request so font/style changes remain supported.
+    """
+    def __init__(self, text, *, labels=(), **kwargs):
+        self._labels = (text, *labels)
+        super().__init__(text, **kwargs)
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        metrics = self.fontMetrics()
+        current = metrics.size(Qt.TextShowMnemonic, self.text())
+        extents = [metrics.size(Qt.TextShowMnemonic, text) for text in self._labels]
+        size.setWidth(size.width() + max(0, max(s.width() for s in extents) - current.width()))
+        size.setHeight(size.height() + max(0, max(s.height() for s in extents) - current.height()))
+        return size
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+
+class OutputValueLabel(QLabel):
+    """Reserve a numeric readout's configured range, including proportional digits."""
+    def set_range(self, low, high, unit):
+        self._range = (low, high, unit)
+        self.updateGeometry()
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        if not hasattr(self, "_range"):
+            return size
+        low, high, unit = self._range
+        fm = self.fontMetrics()
+        widest = max("0123456789", key=fm.horizontalAdvance)
+        labels = [f"{value:.1f} {unit}" for value in (low, high, 0)]
+        labels = ["".join(widest if c.isdigit() else c for c in text) for text in labels]
+        def extent(text):
+            return fm.boundingRect(QRect(0, 0, 100000, 100000), Qt.TextExpandTabs, text).width()
+        width = max(extent(text) for text in labels)
+        size.setWidth(size.width() + max(0, width - extent(self.text())))
+        return size
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
 
 
 def fmt_value(v, unit: str = "", digits: int = 4) -> str:

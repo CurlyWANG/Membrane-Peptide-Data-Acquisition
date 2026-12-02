@@ -34,7 +34,7 @@ class MeasurementsPanel(QWidget):
         g.setVerticalSpacing(9)
         self.rows = {}
         for r, (key, name, tip) in enumerate((
-                ("v", "Membrane Voltage (V)", "Mean of the voltage input over the averaging window"),
+                ("v", "Membrane Voltage (Vm)", "Mean of the voltage input over the averaging window"),
                 ("i", "Membrane Current (I)", "Mean of the current input over the averaging window"),
                 ("g", "Conductance (G)", "Apparent conductance: mean I / mean V"),
                 ("r", "Resistance (R)", "ΔV / ΔI across the most recent command step (transient excluded)"),
@@ -80,6 +80,11 @@ class MeasurementsPanel(QWidget):
         self.mv.body.addWidget(self.amp_row)
         lay.addWidget(self.mv)
 
+        self.raw_card = Card("DAQ ports · raw volts")
+        self.raw_grid = QGridLayout()
+        self.raw_card.body.addLayout(self.raw_grid)
+        lay.addWidget(self.raw_card)
+
         self.st = Card("Statistics (Window: 1.00 s)")
         self.table = QTableWidget(0, 4, objectName="plain")
         self.table.setHorizontalHeaderLabels(["Channel", "Mean", "Std", "Pk-Pk"])
@@ -118,6 +123,21 @@ class MeasurementsPanel(QWidget):
         self.cur = pick(ins, amp.current_channel, "Current")
         self.vm = pick(ins, amp.vmon_channel, "Voltage")
         self.cmd = pick(outs, amp.command_channel, "Command")
+        while self.raw_grid.count():
+            self.raw_grid.takeAt(0).widget().deleteLater()
+        self.raw_values = []
+        for row, ch in enumerate(ins + outs):
+            name = "V command" if ch is self.cmd else ch.name
+            port = QLabel(f"{ch.physical.upper()} · {name}")
+            value = QLabel("—", alignment=Qt.AlignRight)
+            tip = "Latest acquired input sample" if ch.is_input else "Command written to the DAQ at the latest acquired sample"
+            if ch is self.cmd or ch is self.vm:
+                tip += f" · Vm [{ch.unit}] = raw V × {ch.scale:g} + ({ch.offset:g})"
+            port.setToolTip(tip)
+            value.setToolTip(tip)
+            self.raw_grid.addWidget(port, row, 0)
+            self.raw_grid.addWidget(value, row, 1)
+            self.raw_values.append(value)
         self.ins = ins
         self.idx = {c.id: i for i, c in enumerate(ins)}
         self.n_in = len(ins)
@@ -155,9 +175,13 @@ class MeasurementsPanel(QWidget):
         ws = self.ws
         ring = ws.acquisition.ring
         if ring is None or ring.end == 0 or not ws.monitoring:
+            for value in self.raw_values:
+                value.setText("—")
             return
         rate = ws.profile.sample_rate
         _, d = ring.last(max(10, int(self.avg_s * rate)))
+        for row, value in enumerate(self.raw_values):
+            value.setText(fmt_value(float(d[row, -1]), "V", digits=5))
         vm_mean = cur_mean = None
         if self.vm is not None and self.vm.id in self.idx:
             vm_mean = float(np.mean(self.vm.to_physical(d[self.idx[self.vm.id]])))

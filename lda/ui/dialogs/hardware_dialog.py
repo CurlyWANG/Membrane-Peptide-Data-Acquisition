@@ -284,7 +284,13 @@ class HardwareDialog(QDialog):
         f.addRow("Gain α", self.alpha)
         f.addRow("β", self.beta)
         f.addRow("Filter (kHz)", self.filt)
-        f.addRow("External command", self.cmd_scale)
+        ports = QHBoxLayout()
+        ports.addWidget(self.cmd_scale)
+        for factor in (100, 20):
+            preset = QPushButton(f"{factor} mV/V")
+            preset.clicked.connect(lambda checked=False, v=factor: self.cmd_scale.setValue(v))
+            ports.addWidget(preset)
+        f.addRow("External command input", ports)
         f.addRow("Voltage monitor output", self.vmon_gain)
         f.addRow("Current polarity", self.polarity)
         f.addRow("Current output → input", self.cur_ch)
@@ -293,7 +299,7 @@ class HardwareDialog(QDialog):
         f.addRow("", self.auto)
         f.addRow("", apply)
         f.addRow("", label("Current: I [pA] = V × 1000 / (α·β).  Voltage monitor: Vm [mV] = V × 1000 / gain.  "
-                           "Command: Vm [mV] = DAQ V × command scale (100 mV/V for a 10:1 input). "
+                           "Target Vm [mV] = V command [V] × rear input factor (at zero offset). "
                            "Confirm every factor against your amplifier and wiring before use.",
                            "faint", wrap=True))
         return w
@@ -369,7 +375,7 @@ class HardwareDialog(QDialog):
             text = ""
         self.dev_info.setText(text)
 
-    def _collect(self) -> HardwareProfile:
+    def _collect(self, apply_scaling=True) -> HardwareProfile:
         p = HardwareProfile(name=self.name.text().strip() or "Unnamed", backend=self.backend.currentData(),
                             device=self.device.currentText().strip(), sample_rate=self.rate.value(),
                             ao_lead_ms=self.lead.value(), ring_seconds=self.ring.value(),
@@ -384,10 +390,12 @@ class HardwareDialog(QDialog):
         a.current_channel, a.vmon_channel = self.cur_ch.currentData() or "", self.vm_ch.currentData() or ""
         a.command_channel = self.cmd_ch.currentData() or ""
         a.auto_scale = self.auto.isChecked()
+        if apply_scaling:
+            a.apply_to(p.channels)
         return p
 
     def _apply_amp(self):
-        p = self._collect()
+        p = self._collect(apply_scaling=False)
         changed = p.amplifier.apply_to(p.channels)
         self._load_profile(p)
         self.errors.setObjectName("muted")

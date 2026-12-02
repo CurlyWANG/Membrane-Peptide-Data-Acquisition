@@ -16,7 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow,
-                               QMessageBox, QPushButton, QSplitter, QStackedWidget, QTabWidget, QToolButton,
+                               QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, paths
@@ -35,7 +35,7 @@ from .panels.quick_control import QuickControl
 from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
 from .theme import Theme, icon
-from .widgets.common import caption, fmt_bytes, fmt_duration, vsep
+from .widgets.common import OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
 from .widgets.plot_area import ABBR, PlotArea
 
 RATES = [10_000, 20_000, 25_000, 50_000, 100_000]
@@ -79,7 +79,12 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.viewer)
         body.addWidget(self.stack, 1)
         root.addLayout(body, 1)
-        self.setCentralWidget(central)
+        # Keep the layout's readable minimum size inside a scrollable viewport.
+        # A smaller screen/window must not force controls outside the reachable UI.
+        viewport = QScrollArea()
+        viewport.setWidgetResizable(True)
+        viewport.setWidget(central)
+        self.setCentralWidget(viewport)
         self._build_statusbar()
         self._build_menus()
         self._apply_profile_to_ui()
@@ -100,6 +105,23 @@ class MainWindow(QMainWindow):
         self.poll_timer.start()
         self._update_ui()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, "_initial_screen_fit", False):
+            self._initial_screen_fit = True
+            QTimer.singleShot(0, self._fit_initial_window)
+
+    def _fit_initial_window(self):
+        # Window decorations are known after show; respect the current screen's
+        # usable area, including when restoring geometry from a larger monitor.
+        available = self.screen().availableGeometry()
+        decorations = self.frameGeometry().size() - self.size()
+        self.resize(self.size().boundedTo(available.size() - decorations))
+        frame = self.frameGeometry()
+        x = max(available.left(), min(frame.left(), available.right() - frame.width() + 1))
+        y = max(available.top(), min(frame.top(), available.bottom() - frame.height() + 1))
+        self.move(x, y)
+
     # ==================================================================
     # Construction
     # ==================================================================
@@ -110,8 +132,8 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(12, 8, 12, 8)
         lay.setSpacing(8)
 
-        def big(text, kind, color, name="big", checkable=False, tip=""):
-            b = QPushButton(text, objectName=name, checkable=checkable)
+        def big(text, kind, color, name="big", checkable=False, tip="", labels=()):
+            b = StateButton(text, labels=labels, objectName=name, checkable=checkable)
             b.setIcon(icon(kind, color))
             b.setToolTip(tip)
             b.setMinimumHeight(34)
@@ -119,10 +141,10 @@ class MainWindow(QMainWindow):
             return b
 
         self.monitor_b = big("Monitor", "play", t["ok"], "monitor", True,
-                             "Start/stop reading the inputs (F5). Monitoring never creates files.")
+                             "Start/stop reading the inputs (F5). Monitoring never creates files.", labels=("Monitoring",))
         self.monitor_b.clicked.connect(self.toggle_monitoring)
         self.record_b = big("Record", "record", t["rec"], "record", True,
-                            "Start/stop saving the inputs to a new TDMS file (F9). Output is not affected.")
+                            "Start/stop saving the inputs to a new TDMS file (F9). Output is not affected.", labels=("Recording",))
         self.record_b.clicked.connect(self.toggle_recording)
         self.stop_b = big("Stop", "stop", t["muted"], tip="Stop all (F12): stop the protocol, end the recording, "
                                                           "set outputs to safe values and disarm. Monitoring continues.")
@@ -152,11 +174,10 @@ class MainWindow(QMainWindow):
         ao.addWidget(self.ao_caption)
         aor = QHBoxLayout()
         aor.setSpacing(4)
-        self.ao_value = QLabel("— mV", objectName="aoValue")
-        self.ao_value.setMinimumWidth(100)
+        self.ao_value = OutputValueLabel("— mV", objectName="aoValue")
         self.ao_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.ao_value.setToolTip("Value being generated now (read back from the output stream)")
-        self.arm_b = QPushButton("Arm", objectName="arm", checkable=True)
+        self.arm_b = StateButton("Arm", labels=("Armed",), objectName="arm", checkable=True)
         self.arm_b.setIcon(icon("bolt", t["armed"]))
         self.arm_b.setToolTip("Outputs stay at their safe values until armed. Disarming returns them to safe "
                               "values and stops any protocol.")
@@ -254,6 +275,7 @@ class MainWindow(QMainWindow):
         self.hsplit = QSplitter(Qt.Horizontal)
         for w in (plot_card, self.measure, self.rsplit):
             self.hsplit.addWidget(w)
+        self.hsplit.setChildrenCollapsible(False)
         self.hsplit.setStretchFactor(0, 1)
         self.hsplit.setSizes([980, 250, 320])
         self.hsplit.setHandleWidth(8)
@@ -559,7 +581,8 @@ class MainWindow(QMainWindow):
         self.builder.configure(p)
         self.sim_menu.menuAction().setVisible(p.simulated)
         cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
-        self.ao_caption.setText(f"AO ({cmd.name})" if cmd else "AO")
+        self.ao_caption.setText("Target Vm" if cmd and cmd.id == p.amplifier.command_channel else (cmd.name if cmd else "AO"))
+        self.ao_value.set_range(cmd.out_min if cmd else 0, cmd.out_max if cmd else 0, cmd.unit if cmd else "")
         self._sync_rate_combo()
         self.session.refresh()
 

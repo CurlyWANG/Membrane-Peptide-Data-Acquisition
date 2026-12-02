@@ -127,6 +127,11 @@ class AmplifierProfile:
             changed.append(c.name)
         if self.command_channel in by_id:
             c = by_id[self.command_channel]
+            if c.scale != self.command_mv_per_v and self.command_mv_per_v:
+                # Keep existing physical limits within the newly reachable voltage range.
+                span = c.hw_range * abs(self.command_mv_per_v)
+                c.out_min = max(c.out_min, c.offset - span)
+                c.out_max = min(c.out_max, c.offset + span)
             c.scale, c.unit = self.command_mv_per_v, "mV"
             changed.append(c.name)
         return changed

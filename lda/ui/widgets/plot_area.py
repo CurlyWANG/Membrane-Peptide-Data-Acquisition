@@ -12,7 +12,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 from ...analysis.decimate import minmax
 from ..theme import icon
@@ -90,9 +90,11 @@ class PlotArea(QWidget):
         self.check_l.setSpacing(12)
         bl.addWidget(self.check_box)
 
-        self.gw = pg.GraphicsLayoutWidget()
-        self.gw.ci.setSpacing(0)
-        self.empty = QLabel("Start monitoring to see live signals.", self.gw)
+        self.gw = QSplitter(Qt.Vertical)
+        self.gw.setChildrenCollapsible(False)
+        self.gw.setHandleWidth(7)
+        self.empty = QLabel("Start monitoring to see live signals.", self)
+        self.empty.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.empty.setObjectName("muted")
         self.empty.setAlignment(Qt.AlignCenter)
         lay = QVBoxLayout(self)
@@ -105,7 +107,7 @@ class PlotArea(QWidget):
     # ------------------------------------------------------------------
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.empty.setGeometry(0, 0, self.gw.width(), self.gw.height())
+        self.empty.setGeometry(self.gw.geometry())
 
     def apply_theme(self, theme) -> None:
         self.theme = theme
@@ -117,8 +119,10 @@ class PlotArea(QWidget):
 
     def rebuild(self, profile) -> None:
         t = self.theme
-        self.gw.clear()
-        self.gw.setBackground(t["plot_bg"])
+        while self.gw.count():
+            widget = self.gw.widget(0)
+            widget.setParent(None)
+            widget.deleteLater()
         self.curves, self.plots, self.cursor_lines, self.markers = [], [], [], []
         self._last_key = None
         n_in = len(profile.inputs())
@@ -130,7 +134,10 @@ class PlotArea(QWidget):
         font.setPointSizeF(max(8.0, font.pointSizeF() - 1))
         for r_i, r in enumerate(rows):
             members = [(ri, c) for ri, c in chans if c.plot == r]
-            plot = self.gw.addPlot(row=r_i, col=0)
+            view = pg.PlotWidget(background=t["plot_bg"])
+            view.setMinimumHeight(55)
+            self.gw.addWidget(view)
+            plot = view.getPlotItem()
             plot.showGrid(x=True, y=True, alpha=t["grid"] / 255)
             plot.setMouseEnabled(x=self.frozen, y=True)
             plot.hideButtons()
@@ -158,6 +165,9 @@ class PlotArea(QWidget):
                 curve.setClipToView(True)
                 self.curves.append((plot, ri, c, curve))
             self.plots.append(plot)
+        self.gw.setSizes([1000] * len(rows))
+        for index in range(1, self.gw.count()):
+            self.gw.handle(index).setToolTip("Drag to resize plots")
         self._build_checks()
         self._mouse_mode()
         self._yscale_changed()
@@ -171,7 +181,10 @@ class PlotArea(QWidget):
             if w:
                 w.deleteLater()
         for _p, _ri, c, curve in self.curves:
-            cb = QCheckBox(f"{ABBR.get(c.role, c.name)} ({c.name})")
+            caption = f"{ABBR.get(c.role, c.name)} ({c.name})"
+            if c.id == self.ws.profile.amplifier.command_channel:
+                caption = f"Target Vm ({c.unit})"
+            cb = QCheckBox(caption)
             cb.setChecked(True)
             cb.toggled.connect(curve.setVisible)
             self.check_l.addWidget(cb)

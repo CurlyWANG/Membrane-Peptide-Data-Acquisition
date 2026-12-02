@@ -1,0 +1,185 @@
+"""Real Qt layouts must not move controls during acquisition state changes."""
+import pytest
+
+pytest.importorskip('PySide6')
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+
+def settle(app):
+    for _ in range(8):
+        app.processEvents()
+
+
+@pytest.fixture(params=['light', 'dark'])
+def window(request, tmp_path):
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.ui.main_window import MainWindow
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.IniFormat)
+    settings.setValue('ui/theme', request.param)
+    ws = Workstation(default_profile(), data_root=tmp_path / 'data', library_dir=tmp_path / 'lib')
+    w = MainWindow(ws, settings)
+    w.show()
+    w.ui_timer.stop()
+    settle(app)
+    yield app, w
+    ws.shutdown()
+    ws.poll()
+    w.close()
+    settle(app)
+
+
+def controls(w):
+    return [w.monitor_b, w.record_b, w.stop_b, w.zero_b, w.run_b, w.stopp_b,
+            w.arm_b, w.rate_combo, w.win_combo, w.quick.step.prev_b,
+            w.quick.step.run_b, w.quick.step.next_b, w.quick.step.rep_b]
+
+
+def snapshot(w):
+    return [b.geometry().getRect() for b in controls(w)]
+
+
+def test_state_labels_do_not_move_neighbors(window):
+    app, w = window
+    before = snapshot(w)
+    for button, texts in [(w.monitor_b, ['Monitoring', 'Monitor']),
+                          (w.record_b, ['Recording', 'Record']),
+                          (w.arm_b, ['Armed', 'Arm'])]:
+        for text in texts:
+            button.setText(text)
+            settle(app)
+            assert snapshot(w) == before
+    for mode in [1, 0, 1, 0]:
+        w.quick.step.mode.setCurrentIndex(mode)
+        settle(app)
+        assert snapshot(w) == before
+
+
+def test_press_checked_disabled_and_text_fit(window):
+    app, w = window
+    for button in controls(w):
+        if not hasattr(button, 'setDown'):
+            continue
+        button.setEnabled(True)
+        settle(app)
+        before = snapshot(w)
+        QTest.mousePress(button, Qt.LeftButton)
+        settle(app)
+        assert snapshot(w) == before
+        # Release outside: test the pressed state without triggering output actions.
+        QTest.mouseRelease(button, Qt.LeftButton, pos=button.rect().topLeft() - button.rect().bottomRight())
+        for enabled in [False, True]:
+            button.setEnabled(enabled)
+            if button.isCheckable():
+                button.setChecked(not button.isChecked())
+            settle(app)
+            assert snapshot(w) == before
+        assert button.width() >= button.sizeHint().width(), button.text()
+        assert button.height() >= button.sizeHint().height(), button.text()
+
+
+def test_small_window_keeps_content_reachable(window):
+    from PySide6.QtWidgets import QScrollArea
+    app, w = window
+    w.resize(1024, 700)
+    settle(app)
+    assert w.width() == 1024 and w.height() == 700
+    scroll = w.centralWidget()
+    assert isinstance(scroll, QScrollArea)
+    for widget in [w.win_combo, w.session.notes, w.tabs]:
+        scroll.ensureWidgetVisible(widget)
+        settle(app)
+        assert scroll.viewport().rect().intersects(widget.rect().translated(widget.mapTo(scroll.viewport(), widget.rect().topLeft())))
+    w.quick.ensureWidgetVisible(w.quick.step.rep_b)
+    settle(app)
+    for button in controls(w):
+        if hasattr(button, 'setDown'):
+            assert button.width() >= button.sizeHint().width(), button.text()
+
+
+def test_simulated_actions_preserve_geometry(window):
+    app, w = window
+    before = snapshot(w)
+    def check():
+        w._update_ui()
+        settle(app)
+        assert snapshot(w) == before
+    QTest.mouseClick(w.monitor_b, Qt.LeftButton)
+    assert w.ws.monitoring
+    check()
+    QTest.mouseClick(w.record_b, Qt.LeftButton)
+    assert w.ws.recording.active is not None
+    check()
+    QTest.mouseClick(w.arm_b, Qt.LeftButton)
+    assert w.ws.output.armed
+    check()
+    QTest.mouseClick(w.quick.step.run_b, Qt.LeftButton)
+    assert w.ws.protocols.active
+    check()
+    QTest.qWait(150)
+    check()
+    QTest.mouseClick(w.stopp_b, Qt.LeftButton)
+    for _ in range(100):
+        w.ws.poll()
+        if not w.ws.protocols.active:
+            break
+        QTest.qWait(20)
+    assert not w.ws.protocols.active
+    assert w.ws.recording.active is not None
+    check()
+    QTest.mouseClick(w.zero_b, Qt.LeftButton)
+    check()
+    QTest.mouseClick(w.record_b, Qt.LeftButton)
+    for _ in range(100):
+        w.ws.poll()
+        if w.ws.recording.active is None:
+            break
+        QTest.qWait(20)
+    assert w.ws.recording.active is None
+    assert w.ws.monitoring
+    check()
+    QTest.mouseClick(w.monitor_b, Qt.LeftButton)
+    assert not w.ws.monitoring
+    check()
+
+
+def test_larger_font_recomputes_reserved_width(window):
+    from PySide6.QtGui import QFont
+    app, w = window
+    for button, labels in [(w.monitor_b, ['Monitor', 'Monitoring']),
+                           (w.arm_b, ['Arm', 'Armed']),
+                           (w.record_b, ['Record', 'Recording']),
+                           (w.quick.step.run_b, ['Run All', 'Run Current'])]:
+        original = button.sizeHint().width()
+        font = QFont(button.font())
+        font.setPointSize(20)
+        button.setFont(font)
+        settle(app)
+        widths = []
+        for text in labels:
+            button.setText(text)
+            settle(app)
+            widths.append(button.sizeHint().width())
+            assert button.width() >= button.sizeHint().width()
+        assert widths[0] == widths[1]
+        assert widths[0] > original
+
+
+def test_output_readout_does_not_move_buttons(window):
+    app, w = window
+    before = snapshot(w)
+    channel = w.ws.profile.channel(w.ws.profile.amplifier.command_channel)
+    for value in [channel.out_min, -150, 0, 150, channel.out_max]:
+        w.ao_value.setText(f'{value:.1f} {channel.unit}')
+        settle(app)
+        assert snapshot(w) == before
+
+
+def test_initial_window_fits_available_screen(window):
+    app, w = window
+    available = w.screen().availableGeometry()
+    assert w.frameGeometry().width() <= available.width()
+    assert w.frameGeometry().height() <= available.height()

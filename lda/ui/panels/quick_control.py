@@ -14,7 +14,7 @@ from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, cycling, function_wave, iv_sweep
 from ...protocols.waveform_generator import preview
 from ..theme import icon, shape_icon
-from ..widgets.common import Card, ispin, mini_plot, spin
+from ..widgets.common import Card, StateButton, ispin, mini_plot, spin
 
 
 class QuickPanel(Card):
@@ -25,7 +25,6 @@ class QuickPanel(Card):
     def __init__(self, qc):
         super().__init__(self.title_text, margins=(10, 5, 10, 6), spacing=4)
         self.qc, self.ws, self.theme = qc, qc.ws, qc.theme
-        self.setMinimumWidth(285)
         self.trial_override = self.trial_default
         self.units = []
         self.channel = QComboBox()
@@ -83,7 +82,8 @@ class QuickPanel(Card):
         self.channel.blockSignals(True)
         self.channel.clear()
         for c in profile.outputs():
-            self.channel.addItem(f"{c.name} ({c.physical.upper()})", c.id)
+            name = "Target Vm" if c.id == profile.amplifier.command_channel else c.name
+            self.channel.addItem(f"{name} ({c.physical.upper()}, {c.unit})", c.id)
         self.channel.setCurrentIndex(max(0, self.channel.findData(profile.amplifier.command_channel)))
         self.channel.blockSignals(False)
         self._channel_changed()
@@ -356,7 +356,7 @@ class StepPanel(QuickPanel):
         btns.setSpacing(4)
         self.prev_b = QPushButton("Prev")
         self.prev_b.setIcon(icon("prev", self.theme["text"]))
-        self.run_b = QPushButton("Run Current", objectName="run")
+        self.run_b = StateButton("Run Current", labels=("Run All",), objectName="run")
         self.run_b.setIcon(icon("play", self.theme["ok"]))
         self.next_b = QPushButton("Next")
         self.next_b.setIcon(icon("next", self.theme["text"]))
