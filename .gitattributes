@@ -8,3 +8,6 @@
 *.tif binary
 *.tdms binary
 *.zip binary
+
+# GitHub "Download ZIP" / git archive write the commit into this file (lda/version.py reads it)
+lda/_archive_info.txt export-subst

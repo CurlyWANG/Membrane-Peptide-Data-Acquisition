@@ -42,6 +42,7 @@
 | `app_version` | `1.0.0-alpha.5` | 版本号 |
 | `app_commit` | `1a2b3c4d5e6f` | 记录时运行的代码提交号 |
 | `app_commit_dirty` | `no` / `yes` / `unknown` | 记录时代码相对这个提交有没有未保存（未提交）的修改 |
+| `app_commit_source` | `git checkout` / `downloaded archive` / `unknown` | 提交号从哪里读到的（alpha.6 起） |
 | `app_describe` | `v1.0.0-alpha.5` | 例如 `v1.0.0-alpha.5-2-g1a2b3c4-dirty`，表示在该标签之后又有 2 次提交，且有未提交的修改 |
 
 查看方法：Data Viewer → Metadata 页。程序的 Help → About 和窗口标题也显示当前的版本号和提交号。
@@ -110,21 +111,46 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
    git tag -a v1.0.0-alpha.6 -m "LDA Studio 1.0.0-alpha.6"
    ```
 
-6. 如果设置了远程仓库：`git push --follow-tags`
+6. 上传到 GitHub（包括标签）：`git push --follow-tags`
 
-## 7. 更新实验室 Windows 电脑上的程序
+## 7. 在实验室 Windows 电脑上安装和更新程序
 
-**方式 A：拷贝文件夹（不需要 git）**
-1. 把整个程序文件夹拷到 U 盘，**包括隐藏的 `.git` 文件夹，不要拷 `.venv`**（它是 Mac 专用的，体积也大）。
-2. 在 Windows 上把它放进**一个新文件夹**，例如 `LDA-Studio-1.0.0-alpha.5`，不要直接覆盖旧版本。这样新版本出问题时，旧版本还能用。
-3. 双击 `run_windows.bat`。第一次运行会创建 `.venv` 并安装依赖，需要联网，耗时几分钟。
-4. 确认新版本可用后，再删除旧文件夹。
+代码保存在 GitHub 私有仓库 `MrWZ93/LDA-Studio` 中：https://github.com/MrWZ93/LDA-Studio 。以下三种方式任选其一。
 
-**方式 B：git 同步（需要设置私有远程仓库，例如 GitHub 私有仓库）**
-1. Windows 上安装 Git for Windows。第一次运行 `git clone <仓库地址>`，之后每次更新运行 `git pull`。
-2. 双击 `run_windows.bat`。
+**方式 A：git clone（推荐）**
+优点：更新只需一条命令，程序能检测本地有没有改动。
+1. 安装 Git for Windows：https://git-scm.com/download/win （安装选项保持默认即可）。
+2. 在要放程序的位置打开 PowerShell，运行：
 
-两种方式都要做的：启动后打开 Help → About，确认版本号和提交号与预期一致。
+   ```
+   git clone https://github.com/MrWZ93/LDA-Studio.git
+   ```
+
+   第一次会弹出浏览器窗口，要求登录 GitHub。
+3. 进入 `LDA-Studio` 文件夹，双击 `run_windows.bat`。第一次运行会创建 `.venv` 并安装依赖，需要联网，耗时几分钟。
+4. 以后更新：在程序文件夹里运行 `git pull`，然后启动程序。
+   - 要使用某个指定版本：`git switch --detach v1.0.0-alpha.6`；
+   - 回到最新版本：`git switch main`。
+
+**方式 B：下载 ZIP（不需要安装 git）**
+1. 用浏览器登录 github.com，打开仓库页面。
+2. 下载：
+   - 最新版本：点绿色的 **Code** 按钮 → **Download ZIP**；
+   - 指定版本：点 **Tags**，选择版本，再下载 ZIP。
+3. 解压到**一个新文件夹**，例如 `LDA-Studio-1.0.0-alpha.6`，不要覆盖旧版本。然后双击 `run_windows.bat`。
+4. 从 alpha.6 起，程序能从 ZIP 中读出提交号，数据文件照常记录；`app_commit_dirty` 显示 `unknown`。
+
+**方式 C：U 盘拷贝**
+- 拷贝整个程序文件夹，**包括隐藏的 `.git` 文件夹，不要拷 `.venv`**；在 Windows 上放进一个新文件夹，然后双击 `run_windows.bat`。
+
+无论用哪种方式，启动后都打开 Help → About，确认版本号和提交号与预期一致。
+
+**共用电脑的注意事项**
+- 用浏览器下载 ZIP 后，退出 GitHub 登录。
+- 用 git clone 时，登录信息会保存在 Windows 凭据管理器里，之后能使用这台电脑的人都可以访问你的 GitHub 账号。更安全的做法：
+  1. 在 GitHub 上依次进入 Settings → Developer settings → Fine-grained tokens，生成一个 token：只授权 `LDA-Studio` 这一个仓库，权限选 Contents: Read-only；
+  2. clone 时选择用 token 登录，代替账号密码。
+- 不再使用这台电脑时，在 GitHub 上删除这个 token 即可。
 
 ## 8. 实验室测试后的反馈
 
@@ -145,3 +171,4 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
   两者的提交时间是补录的时间，版本的实际日期以 CHANGELOG 为准。
 - alpha.1 和 alpha.2 的源代码没有保存，只有 CHANGELOG 中的文字记录。
 - alpha.5 之前录制的文件没有 `app_commit` 属性，只能通过 `app_version` 对应版本。
+- 从 alpha.6 起，代码同步保存在 GitHub 私有仓库中（包括全部版本标签）。

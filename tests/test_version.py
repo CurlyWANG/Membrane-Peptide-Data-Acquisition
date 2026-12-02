@@ -53,3 +53,22 @@ def test_every_recording_names_the_code_version(tmp_path):
     assert props["app_version"] == __version__
     assert props["app_commit"] == build_info()["commit"]
     assert props["app_commit_dirty"] in ("yes", "no", "unknown")
+
+
+def test_archive_info_from_github_zip(tmp_path):
+    from lda.version import read_archive_info
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    f = tmp_path / "_archive_info.txt"
+    f.write_text("$Format:%H$\n$Format:%D$\n")                    # git checkout: not substituted
+    assert read_archive_info(f) == (None, "")
+    f.write_text(f"{sha}\nHEAD -> main, tag: v1.0.0-alpha.6, origin/main\n")
+    assert read_archive_info(f) == (sha, "v1.0.0-alpha.6")
+    info = build_info.__wrapped__(tmp_path / "no-git-here", f)  # no .git folder: falls back to the archive
+    assert info["commit"] == sha[:12] and info["source"] == "downloaded archive" and info["dirty"] is None
+    assert info["describe"] == "v1.0.0-alpha.6"
+
+
+def test_archive_info_file_is_marked_for_substitution():
+    attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "lda/_archive_info.txt export-subst" in attrs
+    assert (ROOT / "lda" / "_archive_info.txt").read_text(encoding="utf-8").startswith("$Format:%H$")

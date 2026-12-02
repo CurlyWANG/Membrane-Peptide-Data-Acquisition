@@ -1,0 +1,4 @@
+$Format:%H$
+$Format:%D$
+# Filled in by git when a ZIP/tarball is made (GitHub "Download ZIP", git archive); see lda/version.py.
+# In a git checkout the two lines above stay as they are. Do not edit.

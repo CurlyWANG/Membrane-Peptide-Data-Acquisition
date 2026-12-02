@@ -10,6 +10,25 @@
 
 ---
 
+## [1.0.0-alpha.6] — 2026-12-02
+
+从 GitHub 下载 ZIP 安装的程序，也能在数据文件里记录代码提交号。采集、输出、记录的行为没有变化。
+
+### 新增
+- 新增 `lda/_archive_info.txt`。GitHub 的 "Download ZIP"（以及 `git archive`）打包时，会自动把提交号和版本标签写进这个文件；ZIP 里没有 `.git` 文件夹时，程序就从这里读取提交号。
+- 数据文件新增 `app_commit_source`，表示提交号的来源：`git checkout`（从 `.git` 读取）、`downloaded archive`（从下载的 ZIP 读取）或 `unknown`。
+- Help → About 显示提交号的来源。
+- `docs/VERSIONING.md` 增加从 GitHub 获取和更新程序的方法（git clone 或下载 ZIP），以及在共用电脑上的注意事项。
+
+### 升级注意
+- 用 ZIP 安装时，`app_commit_dirty` 为 `unknown`，因为程序无法判断下载后文件有没有被改过。要检测本地修改，请用 git clone 安装。
+
+### 验证情况
+- 自动测试 54 项通过（新增 2 项）。
+- 在 Mac 上用 `git archive` 生成 ZIP（与 GitHub "Download ZIP" 使用同一机制），解压到没有 `.git` 的文件夹中运行，确认程序读到的提交号和版本标签与仓库一致。
+
+---
+
 ## [1.0.0-alpha.5] — 2026-12-02
 
 版本管理和数据可追溯性。采集、输出、记录的行为没有变化。

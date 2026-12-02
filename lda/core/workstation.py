@@ -261,6 +261,7 @@ class Workstation:
                 "app_commit": b["commit"],
                 "app_commit_dirty": "unknown" if b["dirty"] is None else ("yes" if b["dirty"] else "no"),
                 "app_describe": b["describe"],
+                "app_commit_source": b["source"],
                 "simulated": bool(p.simulated or getattr(self, "device_simulated", False)),
                 "device_simulated": bool(getattr(self, "device_simulated", False)),
                 "backend": p.backend, "device": p.device, "hardware_profile": p.name,

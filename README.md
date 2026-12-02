@@ -10,6 +10,11 @@ Python + PySide6 + PyQtGraph, TDMS storage, NI-DAQmx or Simulation backend.
 **Status:** core engines and UI are runnable and tested in Simulation mode. The NI backend has not yet been run
 on real hardware. Do not use it on experiments before `docs/HARDWARE_VALIDATION.md` has been completed.
 
+## Get the code
+
+Private GitHub repository `MrWZ93/LDA-Studio`: `git clone https://github.com/MrWZ93/LDA-Studio.git`, or
+Code → Download ZIP on GitHub. Installing and updating on the lab PC: [docs/VERSIONING.md](docs/VERSIONING.md) §7.
+
 ## Start
 
 macOS (Simulation): double-click `run_mac.command` (first start creates `.venv` and installs packages).
