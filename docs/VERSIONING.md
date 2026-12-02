@@ -1,0 +1,147 @@
+# 版本管理与更新流程
+
+本文说明 LDA Studio 的版本号怎么定、代码怎么保存、怎样发布新版本、怎样回到旧版本，以及怎样把程序更新到实验室电脑。每个版本具体改了什么，见 [CHANGELOG.md](../CHANGELOG.md)。
+
+## 1. 版本号规则
+
+格式为 `主版本.次版本.修订号-阶段.N`，例如 `1.0.0-alpha.5`。
+
+| 阶段 | 含义 | 能否用于正式实验 |
+|---|---|---|
+| `alpha` | 功能开发中，只在 Simulation 模式下测试过 | 不能 |
+| `beta` | 已通过 [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) 的全部真实硬件验收 | 可以小范围使用，同时用其他方式核对结果 |
+| `rc` | 候选正式版，只修 bug，不加功能 | 可以 |
+| 无后缀（如 `1.0.0`） | 正式版 | 可以 |
+
+正式版之后：
+- 只修 bug，修订号加 1，例如 `1.0.1`；
+- 增加功能但兼容旧数据和旧配置，次版本加 1，例如 `1.1.0`；
+- 数据格式或配置文件不再兼容，主版本加 1，例如 `2.0.0`。
+
+两条硬规定：
+1. **只要改了程序的行为，就必须换新版本号。** 只改文档可以不换。
+2. **一个版本号只对应一份代码。** 每次发布都打 git 标签，标签发布后不再移动。
+
+## 2. 版本号写在哪里
+
+| 位置 | 写法 | 作用 |
+|---|---|---|
+| `lda/__init__.py` | `__version__ = "1.0.0-alpha.5"` | 程序内部使用，写入数据文件 |
+| `pyproject.toml` | `version = "1.0.0a5"` | Python 标准写法，与上一行是同一个版本 |
+| `CHANGELOG.md` | `## [1.0.0-alpha.5] — 2026-12-02` | 这一版的修改说明 |
+| git 标签 | `v1.0.0-alpha.5` | 固定这一版的代码 |
+
+`tests/test_version.py` 会检查前三处是否一致。有任何一处忘改，测试就会失败。
+
+## 3. 从数据文件找回代码
+
+从 1.0.0-alpha.5 开始，每个 TDMS 文件的根属性都写有：
+
+| 属性 | 例子 | 含义 |
+|---|---|---|
+| `app_version` | `1.0.0-alpha.5` | 版本号 |
+| `app_commit` | `1a2b3c4d5e6f` | 记录时运行的代码提交号 |
+| `app_commit_dirty` | `no` / `yes` / `unknown` | 记录时代码相对这个提交有没有未保存（未提交）的修改 |
+| `app_describe` | `v1.0.0-alpha.5` | 例如 `v1.0.0-alpha.5-2-g1a2b3c4-dirty`，表示在该标签之后又有 2 次提交，且有未提交的修改 |
+
+查看方法：Data Viewer → Metadata 页。程序的 Help → About 和窗口标题也显示当前的版本号和提交号。
+
+根据 `app_commit` 找回当时的代码：
+
+```
+git show --stat 1a2b3c4d5e6f          # 看这次提交改了什么
+git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git switch main 回来）
+```
+
+如果 `app_commit_dirty` 是 `yes`，说明记录时代码有未提交的修改，无法从仓库精确复原。**正式实验前，先把修改提交并发布版本。**
+
+## 4. 哪些内容在仓库里
+
+| 纳入版本管理 | 不纳入（见 `.gitignore`） |
+|---|---|
+| 源代码 `lda/`、`main.py` | `.venv/`（Python 环境，每台电脑各自生成） |
+| 测试 `tests/` | 缓存 `__pycache__/`、`.pytest_cache/` |
+| 文档 `README.md`、`CHANGELOG.md`、`docs/` | 实验数据 `*.tdms` |
+| 示例协议和硬件配置 `examples/` | 本地备份 `.backup-*.tar.gz` |
+| 启动脚本、依赖清单 | |
+
+以下内容不在程序文件夹里，更新或回退程序都不会影响它们：
+- **实验数据：** Settings 里设置的数据文件夹，默认 `~/LDA-Data`（模拟数据在 `~/LDA-Data/Simulated`）。
+- **个人设置、当前硬件配置、协议库、日志：**
+  - Mac：`~/Library/Application Support/LDA Studio`
+  - Windows：`%APPDATA%\LDA Studio`
+
+> 协议库在设置文件夹中，不随代码一起管理。要保存一个协议的版本，请用 Protocol Library 的 Export 导出备份。
+
+## 5. 常用 git 命令
+
+在程序文件夹里打开终端（Mac 用"终端"，Windows 用 PowerShell 或 Git Bash）：
+
+| 想做的事 | 命令 |
+|---|---|
+| 看当前状态（有没有未提交的修改） | `git status` |
+| 看版本历史 | `git log --oneline --decorate -20` |
+| 看所有发布版本 | `git tag -l` |
+| 比较两个版本改了哪些文件 | `git diff --stat v1.0.0-alpha.4 v1.0.0-alpha.5` |
+| 看某个版本的详细修改 | `git show v1.0.0-alpha.5` |
+| 临时切换到旧版本运行 | `git switch --detach v1.0.0-alpha.4` |
+| 回到最新版本 | `git switch main` |
+| 放弃某个文件尚未提交的修改（会丢失这些修改） | `git restore 文件路径` |
+
+## 6. 发布新版本的步骤
+
+以发布 `1.0.0-alpha.6` 为例：
+
+1. 修改代码，运行测试：
+   - Mac：`.venv/bin/python -m pytest`
+   - Windows：`.venv\Scripts\python -m pytest`
+2. 修改版本号：`lda/__init__.py` 改为 `1.0.0-alpha.6`，`pyproject.toml` 改为 `1.0.0a6`。
+3. 在 `CHANGELOG.md` 中，把"[未发布]"下的内容移到新标题 `## [1.0.0-alpha.6] — 日期` 下。每个版本写清楚：
+   - 新增
+   - 修正
+   - 改变的行为（升级注意）
+   - 验证情况：实际测试过什么、在哪台电脑上、真实硬件还是模拟
+4. 再运行一次测试，确认 `test_version` 通过。
+5. 提交并打标签：
+
+   ```
+   git add -A
+   git commit -m "1.0.0-alpha.6：一句话说明这一版做了什么"
+   git tag -a v1.0.0-alpha.6 -m "LDA Studio 1.0.0-alpha.6"
+   ```
+
+6. 如果设置了远程仓库：`git push --follow-tags`
+
+## 7. 更新实验室 Windows 电脑上的程序
+
+**方式 A：拷贝文件夹（不需要 git）**
+1. 把整个程序文件夹拷到 U 盘，**包括隐藏的 `.git` 文件夹，不要拷 `.venv`**（它是 Mac 专用的，体积也大）。
+2. 在 Windows 上把它放进**一个新文件夹**，例如 `LDA-Studio-1.0.0-alpha.5`，不要直接覆盖旧版本。这样新版本出问题时，旧版本还能用。
+3. 双击 `run_windows.bat`。第一次运行会创建 `.venv` 并安装依赖，需要联网，耗时几分钟。
+4. 确认新版本可用后，再删除旧文件夹。
+
+**方式 B：git 同步（需要设置私有远程仓库，例如 GitHub 私有仓库）**
+1. Windows 上安装 Git for Windows。第一次运行 `git clone <仓库地址>`，之后每次更新运行 `git pull`。
+2. 双击 `run_windows.bat`。
+
+两种方式都要做的：启动后打开 Help → About，确认版本号和提交号与预期一致。
+
+## 8. 实验室测试后的反馈
+
+出现问题时，请记录以下内容：
+- 版本号和提交号（Help → About）；
+- 操作步骤和错误提示原文；
+- 日志文件（Help → Open log folder）；
+- 相关的 TDMS 文件（文件里已写有版本信息）。
+
+修复后会发布新版本，并在 CHANGELOG 中说明修复了哪个问题、怎样验证的。
+
+## 9. 历史说明
+
+- git 仓库建立于 1.0.0-alpha.5。其中 alpha.3 和 alpha.4 两个提交是按当时安装在 Mac 上的代码补录的：
+  - alpha.3 来自安装 alpha.4 前做的备份；
+  - alpha.4 是经过测试的安装版本。
+  
+  两者的提交时间是补录的时间，版本的实际日期以 CHANGELOG 为准。
+- alpha.1 和 alpha.2 的源代码没有保存，只有 CHANGELOG 中的文字记录。
+- alpha.5 之前录制的文件没有 `app_commit` 属性，只能通过 `app_version` 对应版本。

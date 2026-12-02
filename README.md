@@ -1,7 +1,11 @@
-# LDA Studio 1.0.0-alpha.1
+# LDA Studio
 
 Electrophysiology acquisition workstation (successor to the LabVIEW program LDA V3).
 Python + PySide6 + PyQtGraph, TDMS storage, NI-DAQmx or Simulation backend.
+
+**Version:** see Help → About (version and git commit) or `lda/__init__.py`. What changed in each version:
+[CHANGELOG.md](CHANGELOG.md). Version numbers, releases, rollback and updating the lab PC:
+[docs/VERSIONING.md](docs/VERSIONING.md). Every recorded file stores `app_version` and `app_commit`.
 
 **Status:** core engines and UI are runnable and tested in Simulation mode. The NI backend has not yet been run
 on real hardware. Do not use it on experiments before `docs/HARDWARE_VALIDATION.md` has been completed.
@@ -85,16 +89,18 @@ are exact by construction and recordings can be cut to exactly those samples. Co
 - on NI hardware the AI↔AO relationship is **unverified** until the loopback test passes; every file stores
   `sync_method` and `sync_status`.
 
-## Known limitations (alpha.1)
+## Known limitations (current version)
 - NI backend untested on hardware; PCI-6281 multiplexing skew between AI channels is not corrected.
 - Legacy LDA V3 TDMS layout is unknown: such files open generically in the Data viewer; no dedicated adapter yet.
-- Camera / NIS-Elements folder integration not implemented (no UI shown for it).
-- Amplifier telegraphs are not read; α/β/filter are entered manually. Changing α during a recording is logged as
-  a marker with the new scales; the file's channel `scale` property is the value at the start of the file.
+- Camera: images are imported from the folder where NIS-Elements saves them; no native camera control, no scale
+  bar. The file modification time is recorded, not the exposure time.
+- Amplifier telegraphs are not read; α/β/filter are entered manually. A gain change during a recording is stored
+  by sample index in `calibration_json` and applied piecewise by the Data Viewer; the channel `scale` property is
+  the value at the start of the file.
 - Automatic EP-step and repeated-recording intervals are software-timed (each trial/file itself is sample-exact).
 - The output stream must be refilled within the lead time. Long operating-system stalls cause an underflow error,
   which stops acquisition, closes the recording and sets outputs safe. The status bar warns when margin is low.
 - Software cannot guarantee safe outputs after power loss or a driver crash; true fail-safe needs hardware.
 - Windows executable packaging (PyInstaller) not yet prepared.
 
-Further documents: `docs/HARDWARE_VALIDATION.md`, `docs/DATA_FORMAT.md`, `CHANGELOG.md`.
+Further documents: `docs/HARDWARE_VALIDATION.md`, `docs/DATA_FORMAT.md`, `docs/VERSIONING.md`, `CHANGELOG.md`.

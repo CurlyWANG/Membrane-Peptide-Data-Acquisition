@@ -255,7 +255,12 @@ class Workstation:
         else:
             sync = "verified (loopback test confirmed by user)" if p.sync_verified else "unverified"
         sync_method = getattr(self.backend, "sync_method", "") or f"AO clocked by /{p.device}/ai/SampleClock"
+        from ..version import build_info
+        b = build_info()
         return {"app": "LDA Studio", "app_version": __version__,
+                "app_commit": b["commit"],
+                "app_commit_dirty": "unknown" if b["dirty"] is None else ("yes" if b["dirty"] else "no"),
+                "app_describe": b["describe"],
                 "simulated": bool(p.simulated or getattr(self, "device_simulated", False)),
                 "device_simulated": bool(getattr(self, "device_simulated", False)),
                 "backend": p.backend, "device": p.device, "hardware_profile": p.name,

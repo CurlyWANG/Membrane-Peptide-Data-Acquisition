@@ -1,4 +1,4 @@
-# Versions used for the automated tests of 1.0.0-alpha.1 (Python 3.12, Linux, offscreen Qt)
+# Versions used for the automated tests (Linux offscreen Qt; also run on macOS arm64, Python 3.13)
 PySide6==6.12.1
 pyqtgraph==0.14.0
 numpy==2.5.4

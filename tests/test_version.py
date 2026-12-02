@@ -1,0 +1,55 @@
+"""Version bookkeeping: one version everywhere, and every data file names the code that wrote it."""
+import re
+from pathlib import Path
+
+from lda import __version__
+from lda.version import build_info, pep440, read_git_head
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_version_is_consistent_across_files():
+    import tomllib
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["version"] == pep440(__version__)
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert re.search(rf"^## \[?{re.escape(__version__)}\]?", changelog, re.M), \
+        f"CHANGELOG.md has no section for {__version__}"
+
+
+def test_pep440_spelling():
+    assert pep440("1.0.0-alpha.5") == "1.0.0a5"
+    assert pep440("1.2.0-beta.1") == "1.2.0b1"
+    assert pep440("1.2.0-rc.2") == "1.2.0rc2"
+    assert pep440("1.2.0") == "1.2.0"
+
+
+def test_read_git_head_variants(tmp_path):
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    git = tmp_path / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    assert read_git_head(tmp_path) is None
+    (git / "packed-refs").write_text(f"# pack-refs with: peeled\n{sha} refs/heads/main\n")
+    assert read_git_head(tmp_path) == sha                       # packed ref
+    (git / "refs" / "heads" / "main").write_text(sha[::-1] + "\n")
+    assert read_git_head(tmp_path) == sha[::-1]                 # loose ref wins
+    (git / "HEAD").write_text(sha + "\n")
+    assert read_git_head(tmp_path) == sha                       # detached HEAD
+
+
+def test_build_info_shape():
+    b = build_info()
+    assert b["version"] == __version__
+    assert b["commit"] == "unknown" or re.fullmatch(r"[0-9a-f]{12}", b["commit"])
+    assert b["dirty"] in (None, True, False)
+
+
+def test_every_recording_names_the_code_version(tmp_path):
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    w = Workstation(default_profile(), data_root=tmp_path, library_dir=tmp_path / "lib")
+    props = w._root_props()
+    assert props["app_version"] == __version__
+    assert props["app_commit"] == build_info()["commit"]
+    assert props["app_commit_dirty"] in ("yes", "no", "unknown")

@@ -55,7 +55,8 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.theme = Theme(settings.value("ui/theme", "light"))
         self.theme.apply(QApplication.instance())
-        self.setWindowTitle(f"{APP_NAME} {__version__} — Electrophysiology Acquisition Workstation")
+        from ..version import version_string
+        self.setWindowTitle(f"{APP_NAME} {version_string()} — Electrophysiology Acquisition Workstation")
         self.resize(1680, 980)
         self._error_shown = ""
         if ws.sim_model is None:
@@ -594,8 +595,13 @@ class MainWindow(QMainWindow):
             w.show()
 
     def _about(self):
+        from ..version import build_info
+        b = build_info()
+        mod = {None: "unknown (git not installed)", True: "yes, files changed since this commit", False: "no"}[b["dirty"]]
         QMessageBox.about(self, APP_NAME,
                           f"<b>{APP_NAME}</b> {__version__}<br>Electrophysiology acquisition workstation.<br><br>"
+                          f"Commit: {b['commit']}<br>Modified: {mod}<br>"
+                          f"These values are stored in every recorded file (app_version, app_commit).<br><br>"
                           f"Settings: {paths.config_dir()}<br>Logs: {paths.logs_dir()}<br>"
                           f"Data: {self.ws.experiment.data_root}")
 

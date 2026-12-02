@@ -76,7 +76,10 @@ def main(argv=None) -> int:
 
     win = MainWindow(ws, settings)
     win.show()
-    log.info("%s started (log: %s)", APP_NAME, log_path)
+    from lda.version import build_info
+    b = build_info()
+    log.info("%s %s started (commit %s, modified: %s, describe: %s; log: %s)", APP_NAME, b["version"], b["commit"],
+             "unknown" if b["dirty"] is None else b["dirty"], b["describe"] or "-", log_path)
     return app.exec()
 
 

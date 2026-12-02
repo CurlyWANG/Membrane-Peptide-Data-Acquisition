@@ -1,67 +1,136 @@
-# Changelog
+# 更新记录（CHANGELOG）
 
-## 1.0.0-alpha.4 — safety and data-integrity fixes from code review
+- 版本号规则、发布步骤、回退方法见 [docs/VERSIONING.md](docs/VERSIONING.md)。
+- 日期为美东时间。每个版本都有对应的 git 标签 `v<版本号>`。git 历史从 1.0.0-alpha.3 开始，alpha.1 和 alpha.2 只有文字记录。
+- 每个版本的"验证情况"写明这一版实际测试过什么。**到目前为止所有版本都没有在 PCI-6281 真实硬件上运行过。**
 
-Fixed (each has a regression test in tests/test_regressions.py):
-- Disarming now always outputs the safe value; a protocol's end value can no longer override it.
-- Protocol Builder: load, run and save use the same output channel; a protocol whose channel is not
-  configured is refused (no silent fallback to AO0), also when run from the library.
-- TDMS writer thread can no longer die on a write error in the idle flush; the session is marked
-  `error`, the file closed, the UI alerted, and later recordings still work.
-- Channel scaling is frozen per recording; gain changes are stored by sample index
-  (`calibration_json`) and applied piecewise when reading/exporting, never to earlier samples.
-- File-name patterns must contain the counter {n}; the free-number search is bounded (no UI hang).
-- Automatic EP sweep runs a frozen copy of the sequence; Prev/Next and parameters are locked while it
-  runs; completion is recorded for the trial actually executed.
-- Camera folder: files must be unchanged for 3 s, copies are verified, changed files are re-imported,
-  failed imports are retried.
-- Quit waits until every queued sample is written (no 5 s limit).
-- Pre-record backfill never goes past the session end.
-- Protocol end and manual takeover of a recording can no longer race.
-- start_sample / start time are written with the first data, so crashed files can be placed in time.
-- Files from NI-MAX simulated devices are marked simulated.
-- A failed safe-output write after stopping is reported (dialog, event log), not ignored.
-- run_windows.bat recreates a Python environment copied from a Mac.
+## [未发布]
 
-## 1.0.0-alpha.3 — UI rebuilt after the reference layout
+（暂无）
 
-Top bar (Monitor, Record, Stop, Zero Output, Run Protocol, Stop Protocol, AO readback + Arm, sampling rate,
-display window, status), left navigation, session bar (experiment, pipette, trial type and number, operator,
-date, notes), Live/History plot tools, Measured Values + Statistics, Microscope (watched NIS-Elements folder,
-images copied into the pipette folder and logged), Event Log, bottom tabs (Quick Control panels, Protocol
-Builder, Protocol Library, Recording, Metadata), detailed status bar. Blue voltage / purple current traces.
+---
 
-## 1.0.0-alpha.2 — performance fix
+## [1.0.0-alpha.5] — 2026-12-02
 
-Problem: on a Retina Mac (M4 Max) the UI froze while monitoring. Measured: QPainter.drawLines 41 ms per
-call, UI event loop late by 127 ms (median) to 532 ms, acquisition-thread gaps up to 190 ms.
-Cause: trace pens of 1.2/1.6 px and a dashed command trace force Qt's slow stroking path.
-Changes: cosmetic 1-px solid pens for all traces; 20 FPS plot refresh that skips frames without new data;
-two grid tick levels instead of three; ring-buffer reads by slicing instead of fancy indexing; frequently
-changing labels can no longer resize docks; the Record button no longer shows a running timer (status bar does).
-The command trace is now solid (grey) instead of dashed.
+版本管理和数据可追溯性。采集、输出、记录的行为没有变化。
 
-## 1.0.0-alpha.1 — first runnable version
+### 新增
+- 项目纳入 git 版本管理，主分支为 `main`，每个发布版本打标签（如 `v1.0.0-alpha.5`）。alpha.3 和 alpha.4 已按当时安装的代码补录为历史提交。
+- 每个 TDMS 文件的根属性新增：
+  - `app_commit`：代码提交号（前 12 位）；
+  - `app_commit_dirty`：记录时代码是否有未提交的修改（`no` / `yes` / `unknown`）；
+  - `app_describe`：`git describe` 的结果，例如 `v1.0.0-alpha.5`。
+  
+  原有的 `app_version` 保留。由此可以从任何一个数据文件找回记录它的那份代码。
+- 启动日志、窗口标题和 Help → About 显示版本号和提交号。
+- 没有安装 git 的电脑上，只要 `.git` 文件夹随程序一起拷贝，也能读出提交号；此时"是否有修改"显示 `unknown`。
+- `tests/test_version.py`：检查 `lda/__init__.py`、`pyproject.toml`、`CHANGELOG.md` 三处版本号一致，并检查数据文件写入了版本信息。
+- `docs/VERSIONING.md`：版本号规则、发布流程、回退方法，以及如何把程序带到实验室电脑。
+- `.gitignore`（排除 `.venv`、缓存和 TDMS 数据）和 `.gitattributes`（Windows 脚本保持 CRLF 行尾）。
 
-Added
-- Modular core: hardware backends, Acquisition, Output, Recording and Protocol engines, Workstation facade.
-- Simulation backend (membrane + series resistance + capacitance, stochastic pores, Bessel filter, noise,
-  saturation, injectable DAQ error). Uses the same engines, UI and file format as real hardware.
-- NI-DAQmx backend: device discovery, AI continuous + AO clocked by `ai/SampleClock` (not yet run on hardware).
-- Configurable channels (physical channel, name, role, unit, scale/offset, range, terminal mode, plot row,
-  colour, display/record, output limits and safe value) with validation (duplicates, differential pairs,
-  DAQ range, device rate limits). Axopatch 200B / generic amplifier profile with derived scaling.
-- Monitoring independent of Recording and Protocols. Manual, timed, repeated and protocol-linked recording;
-  pre-/post-record; recording ownership rules; protocol markers in manual recordings.
-- Protocols: Bias, I–V sweep, EP Step (manual / automatic), Voltage cycling, Function generator, segment
-  builder with repeat, preview, library (save, duplicate, rename, delete, favourites, import/export), run
-  snapshots in `protocol_runs.jsonl`.
-- Streaming TDMS writer (raw DAQ volts + command as written, optional calibrated), incomplete/completed
-  status, never overwrites; metadata snapshot, markers, sync method/status in every file.
-- Experiment manager: metadata (experiment, pipette, electrolyte, lipid, peptide, custom), New pipette,
-  per-type file counters, events log.
-- Real-time measurements: command, voltage, current, RMS noise, peak-to-peak, ΔI and resistance from the
-  last command step (transient excluded), apparent conductance.
-- UI: dockable panels, live plots with peak-preserving decimation, freeze/history, cursors, event markers,
-  light/dark theme, saved layout. Data viewer with on-demand reading and CSV export.
-- 34 automated tests.
+### 修正
+- `pyproject.toml` 的版本号一直停在 `1.0.0a1`，现改为 `1.0.0a5`，并由测试保证和程序版本一致。
+- README 的标题和"已知限制"仍是 alpha.1 时的内容（例如写着相机功能未实现），已更新为当前状态。
+
+### 升级注意
+- 不需要迁移。旧文件没有 `app_commit` 等属性，Data Viewer 照常打开。
+
+### 验证情况
+- 自动测试 52 项通过（新增 5 项），在 Linux 和你的 Mac 上各运行一次。
+- 在 Mac 上确认：数据文件写入的 `app_commit` 与仓库 HEAD 一致。
+
+---
+
+## [1.0.0-alpha.4] — 2026-12-02
+
+修复代码审查（alpha.3）发现的安全和数据完整性问题。每一项都有回归测试，见 `tests/test_regressions.py`。
+
+### 修正
+- **输出安全：** 取消 Arm 后，所有输出一律回到安全值。此前协议的"结束电压"会覆盖安全值，实测取消 Arm 后输出停在 50 mV。
+- **协议通道：** Protocol Builder 的加载、运行、保存使用同一个输出通道。协议指定的通道在当前硬件配置中不存在时，直接拒绝运行；从 Protocol Library 运行同样如此。此前会静默改用 AO0。
+- **写盘线程：** 所有写盘路径都有异常保护，写入出错不会再让线程退出。出错的录制标记为 `error`、关闭文件并弹窗，之后的录制照常工作。此前线程退出后，录制状态仍显示进行中，之后的所有录制都会无声丢失。
+- **通道换算：** 每个文件冻结开始录制时的通道换算参数。录制中改变 α/β 时，新的换算按样本号写入 `calibration_json`；读取和导出按段换算，不会改动之前的样本。此前写盘前修改换算会把旧数据算错（1000 pA 存成 100 pA）。
+- **文件名规则：** 必须包含 `{n}`，查找空闲编号设有上限。此前规则不含 `{n}` 时程序会无限循环，界面卡死。
+- **自动 EP Sweep：** 运行时使用冻结的序列副本，期间锁定参数和 Prev/Next；完成标记登记的是实际执行的那一项。此前运行中点 Next 会漏掉一项，完成标记也会出错。
+- **相机文件夹导入：** 文件大小和修改时间连续 3 秒不变才导入；复制后核对大小；源文件之后变化会再导入一份新副本；导入失败会重试（最多 5 次）。此前可能导入写了一半的文件，而且不再更新。
+- 退出程序时等待全部数据写完，取消了原来 5 秒的上限。
+- 预录制回填不会超过录制的结束点。
+- 修复"协议结束"与"手动接管录制"同时发生时的竞争问题。
+- 起始样本号和起始时间随第一段数据写入文件，程序崩溃留下的文件也能在时间轴上定位。
+- NI MAX 模拟设备产生的文件标记为模拟数据（`simulated = True`）。
+- 停止后如果无法确认输出已回到安全值，会弹窗报警并写入事件记录。此前这种失败会被忽略。
+- `run_windows.bat` 能识别从 Mac 拷来的 Python 环境，并自动重建。
+
+### 改变的行为（升级注意）
+- 协议运行中取消 Arm，会中止协议，输出回到安全值。
+- 协议的输出通道在当前硬件配置中不存在时，会拒绝运行并提示，需要在 Protocol Builder 里重新选择通道。
+- 设置里的文件名规则必须包含 `{n}`。旧设置中不合法的规则启动时会被忽略，恢复默认 `{trial}-{n:03d}`。
+- 新文件多了 `calibration_json` 属性。旧版软件读取新文件时只会使用文件头里的换算参数。
+- 自动 EP Sweep 运行期间，面板参数和 Prev/Next 不可操作。
+- 退出程序时会等待数据写完，耗时可能比以前长。
+
+### 验证情况
+- 自动测试 47 项通过（新增 13 项），在 Linux 和你的 Mac 上各运行一次；用你现有的设置启动程序并开始监测，无报错。
+- 第 2 项（取消 Arm）和第 5 项（文件名死循环）修复前在旧代码上复现过；其余回归测试是针对新代码写的，没有逐项在旧代码上确认会失败。
+
+---
+
+## [1.0.0-alpha.3] — 2026-12-02
+
+按参考截图重建界面。核心引擎没有改动。
+
+### 新增 / 改变
+- **顶栏：** Monitor、Record、Stop（= Stop All）、Zero Output、Run Protocol（下拉列出已保存的协议）、Stop Protocol，AO 实时值和 Arm 按钮，采样率，显示窗口，以及监测、录制、协议三个状态指示。
+- **左侧导航：** Experiment、Hardware、Protocols、Data Viewer、Settings。
+- **会话栏：** Experiment ID、Pipette No.（加 1 即 New pipette）、Trial Type、Trial No.、Operator、Date、Notes。
+- **波形区：** Live / History、缩放、框选、平移、双光标、Y Scale、通道显示开关。电压曲线为蓝色，电流曲线为紫色。
+- **右侧：** Measured Values（附 α / β / Filter）、Statistics、Microscope（监视 NIS-Elements 保存文件夹，新图片复制到当前 pipette 的 images 文件夹并记录事件）、Event Log。
+- **底部标签页：** Quick Control（Manual Bias、I–V Sweep、EP Step、Function Generator，可从 Panels 打开 Voltage Cycling）、Protocol Builder、Protocol Library、Recording、Metadata。
+- 详细的状态栏、Settings 对话框；Data Viewer 嵌入主窗口。
+
+### 已知问题
+- 代码审查发现 13 项安全和数据完整性问题，全部在 alpha.4 中修复。
+
+### 验证情况
+- 34 项自动测试通过。
+- 在你的 Mac 上用真实窗口实测：运行协议并录制时，界面延迟中位数 0.0 ms、最大 26 ms；采集线程最大间隔 13 ms；AO 缓冲余量保持 250 ms。
+
+---
+
+## [1.0.0-alpha.2] — 2026-12-01
+
+修复 Mac 上监测时界面卡死。（源代码未保存在 git 中。）
+
+### 问题与原因
+- 在你的 M4 Max 上实测：单次绘制 41 ms，界面延迟中位数 127 ms、最大 532 ms，采集线程最长间隔 190 ms，接近 AO 缓冲余量（250 ms）。
+- 原因是 1.2 / 1.6 px 线宽和虚线画笔在 Retina 屏上走了 Qt 的慢速绘制路径。
+
+### 修改
+- 所有曲线改为 1 px 实线（cosmetic pen）；刷新率改为 20 FPS，并跳过没有新数据的帧；网格少画一层细刻度；环形缓冲区读取改为切片；频繁变化的文字不会再撑大侧栏。
+
+### 改变的行为
+- 命令电压曲线由灰色虚线改为灰色实线；Record 按钮不再显示计时，计时移到状态栏。
+
+### 验证情况
+- 修复后界面延迟中位数 0.2 ms、最大 47 ms；采集线程最大间隔 15 ms。
+
+---
+
+## [1.0.0-alpha.1] — 2026-12-01
+
+第一个可运行版本。（源代码未保存在 git 中。）
+
+### 新增
+- 模块化核心：硬件后端、Acquisition / Output / Recording / Protocol 引擎、Workstation。
+- Simulation 后端：膜电阻、串联电阻、电容、随机孔道、Bessel 滤波、噪声、饱和、可注入的 DAQ 错误。与真实硬件共用同一套引擎、界面和文件格式。
+- NI-DAQmx 后端：设备扫描；AI 连续采集，AO 由 `ai/SampleClock` 驱动。尚未在硬件上运行。
+- 可配置通道：物理端口、名称、角色、单位、换算、量程、接线方式、绘图行、颜色、显示/记录、输出限值和安全值，并做冲突校验。Axopatch 200B / 通用放大器配置。
+- 监测与录制、协议相互独立；手动、定时、重复、随协议录制；预录制和后录制；录制归属规则；协议起止标记。
+- 协议：Bias、I–V、EP Step（手动 / 自动）、Voltage Cycling、Function Generator、分段协议编辑器、协议库，每次运行保存参数快照。
+- TDMS 流式写入（原始 DAQ 电压 + 实际输出的命令），`incomplete` / `completed` 状态，从不覆盖已有文件。
+- 实验元数据、New pipette、按类型的文件编号、事件记录。
+- 实时测量：电压、电流、RMS 噪声、峰峰值、ΔI、电阻、表观电导。
+- 界面：可停靠面板、保留峰值的降采样显示、冻结 / 历史浏览、光标、事件标记、深浅主题；Data Viewer，按需读取并可导出 CSV。
+
+### 验证情况
+- 34 项自动测试通过，仅 Simulation 模式。
