@@ -1,0 +1,8 @@
+# Versions used for the automated tests of 1.0.0-alpha.1 (Python 3.12, Linux, offscreen Qt)
+PySide6==6.12.1
+pyqtgraph==0.14.0
+numpy==2.5.4
+scipy==1.18.1
+npTDMS==1.14.0
+nidaqmx==1.7.0
+pytest==9.2.0

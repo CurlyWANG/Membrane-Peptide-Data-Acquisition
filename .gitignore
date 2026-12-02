@@ -1,0 +1,23 @@
+# Python environment (machine specific: created by run_mac.command / run_windows.bat)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Experimental data never belongs in the code repository
+# (recordings go to the data folder set in Settings, default ~/LDA-Data)
+*.tdms
+*.tdms_index
+*.tdms.tmp
+
+# Local backups and editor/OS files
+.backup-*.tar.gz
+.release-msgs/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

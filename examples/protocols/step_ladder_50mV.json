@@ -1,0 +1,59 @@
+{
+  "name": "Step ladder ±50 mV",
+  "kind": "custom",
+  "output_channel": "ao_cmd",
+  "segments": [
+    {
+      "type": "hold",
+      "params": {
+        "level": 0,
+        "duration": 0.5
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 50,
+        "duration": 1
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 0,
+        "duration": 0.5
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": -50,
+        "duration": 1
+      }
+    },
+    {
+      "type": "repeat",
+      "params": {
+        "span": 4,
+        "count": 3
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 0,
+        "duration": 0.5
+      }
+    }
+  ],
+  "record": true,
+  "end_behavior": "zero",
+  "end_value": 0.0,
+  "trial_type": "EP",
+  "notes": "",
+  "favorite": false,
+  "version": 1,
+  "id": "7ba8337a41b2",
+  "modified": "",
+  "schema": "lda-protocol/1"
+}

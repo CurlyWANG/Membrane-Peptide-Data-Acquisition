@@ -1,0 +1,85 @@
+"""Settings: appearance, data folder, file naming and trial types."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+                               QLineEdit, QListWidget, QPushButton, QVBoxLayout)
+
+from ..widgets.common import label
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, ws, theme_name: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        self.resize(560, 460)
+        self.ws = ws
+        em = ws.experiment
+        f = QFormLayout()
+        f.setVerticalSpacing(8)
+        self.theme = QComboBox()
+        self.theme.addItem("Light", "light")
+        self.theme.addItem("Dark", "dark")
+        self.theme.setCurrentIndex(max(0, self.theme.findData(theme_name)))
+        self.root = QLineEdit(str(em.data_root))
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse)
+        rr = QHBoxLayout()
+        rr.addWidget(self.root, 1)
+        rr.addWidget(browse)
+        self.folder_pattern = QLineEdit(em.folder_pattern)
+        self.file_pattern = QLineEdit(em.file_pattern)
+        self.types = QListWidget()
+        self.types.addItems(em.trial_types)
+        self.types.setMaximumHeight(120)
+        self.new_type = QLineEdit()
+        self.new_type.setPlaceholderText("New type, e.g. CV")
+        add, rem = QPushButton("Add"), QPushButton("Remove")
+        add.clicked.connect(self._add_type)
+        rem.clicked.connect(lambda: self.types.takeItem(self.types.currentRow()))
+        tb = QHBoxLayout()
+        tb.addWidget(self.new_type, 1)
+        tb.addWidget(add)
+        tb.addWidget(rem)
+        f.addRow("Theme", self.theme)
+        f.addRow(label("Data", "section"))
+        f.addRow("Data folder", rr)
+        f.addRow("Folder pattern", self.folder_pattern)
+        f.addRow("File pattern", self.file_pattern)
+        f.addRow("", label("Placeholders: {experiment} {pipette:02d} {trial} {n:03d}. Existing files are never "
+                           "overwritten. Simulated recordings get a -SIM suffix.", "faint", wrap=True))
+        f.addRow("Trial types", self.types)
+        f.addRow("", tb)
+        bb = QDialogButtonBox(QDialogButtonBox.Cancel)
+        ok = bb.addButton("Save", QDialogButtonBox.AcceptRole)
+        ok.setObjectName("primary")
+        bb.accepted.connect(self._accept)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(f)
+        lay.addStretch(1)
+        lay.addWidget(bb)
+
+    def _browse(self):
+        d = QFileDialog.getExistingDirectory(self, "Data folder", self.root.text())
+        if d:
+            self.root.setText(d)
+
+    def _add_type(self):
+        t = self.new_type.text().strip()
+        if t and not self.types.findItems(t, 0):
+            self.types.addItem(t)
+        self.new_type.clear()
+
+    def _accept(self):
+        em = self.ws.experiment
+        em.data_root = Path(self.root.text().strip() or em.data_root)
+        em.folder_pattern = self.folder_pattern.text().strip() or em.folder_pattern
+        em.file_pattern = self.file_pattern.text().strip() or em.file_pattern
+        types = [self.types.item(i).text() for i in range(self.types.count())]
+        em.trial_types = types or em.trial_types
+        if self.ws.trial_type not in em.trial_types:
+            self.ws.trial_type = em.trial_types[0]
+        self.theme_name = self.theme.currentData()
+        self.accept()

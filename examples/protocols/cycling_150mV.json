@@ -1,0 +1,52 @@
+{
+  "name": "Voltage cycling ±150 mV",
+  "kind": "cycle",
+  "output_channel": "ao_cmd",
+  "segments": [
+    {
+      "type": "hold",
+      "params": {
+        "level": 0,
+        "duration": 10
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 150,
+        "duration": 60
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": -150,
+        "duration": 60
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 150,
+        "duration": 60
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 0,
+        "duration": 10
+      }
+    }
+  ],
+  "record": true,
+  "end_behavior": "zero",
+  "end_value": 0.0,
+  "trial_type": "EP",
+  "notes": "",
+  "favorite": false,
+  "version": 1,
+  "id": "b7d1981c97e1",
+  "modified": "",
+  "schema": "lda-protocol/1"
+}

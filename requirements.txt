@@ -1,0 +1,10 @@
+# Core (tested versions in requirements-lock.txt)
+PySide6>=6.6
+pyqtgraph>=0.13.7
+numpy>=1.26
+scipy>=1.11
+npTDMS>=1.9
+# NI hardware (Windows lab PC). Also needs the NI-DAQmx driver from ni.com.
+nidaqmx>=1.0; sys_platform == "win32"
+# Tests
+pytest>=8

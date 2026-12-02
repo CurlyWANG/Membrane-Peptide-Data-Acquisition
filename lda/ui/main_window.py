@@ -1,0 +1,724 @@
+"""Main window, laid out after the lab's reference mockup:
+
+    menu bar
+    top bar      Monitor | Record | Stop | Zero Output | Run Protocol | Stop Protocol | AO | rate | window | status
+    nav | session bar
+        | plots                 | Measured Values / Statistics | Microscope / Event Log
+        | Quick Control | Protocol Builder | Protocol Library | Recording | Metadata
+    status bar
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow,
+                               QMessageBox, QPushButton, QSplitter, QStackedWidget, QTabWidget, QToolButton,
+                               QVBoxLayout, QWidget)
+
+from .. import APP_NAME, __version__, paths
+from ..core.models import ProtocolState
+from ..core.workstation import WorkstationError
+from ..hardware.simulated_daq import SimModel
+from .bridge import BusBridge
+from .dialogs.data_viewer import DataViewer
+from .dialogs.hardware_dialog import HardwareDialog
+from .dialogs.metadata_dialog import MetadataDialog
+from .dialogs.settings_dialog import SettingsDialog
+from .panels.event_log import EventLogPanel
+from .panels.measurements import MeasurementsPanel
+from .panels.microscope import MicroscopePanel
+from .panels.quick_control import QuickControl
+from .panels.session_bar import SessionBar
+from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
+from .theme import Theme, icon
+from .widgets.common import caption, fmt_bytes, fmt_duration, vsep
+from .widgets.plot_area import ABBR, PlotArea
+
+RATES = [10_000, 20_000, 25_000, 50_000, 100_000]
+WINDOWS = [1, 2, 5, 10, 20, 30]
+MARKED_EVENTS = {"Protocol started", "Protocol completed", "Protocol aborted", "Recording started",
+                 "Recording stopped", "Hardware error", "Stop all", "Image captured"}
+
+
+def _dot(color: str, text: str) -> str:
+    return f"<span style='color:{color}; font-size:15px'>●</span>&nbsp;{text}"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, ws, settings: QSettings):
+        super().__init__()
+        self.ws = ws
+        self.settings = settings
+        self.theme = Theme(settings.value("ui/theme", "light"))
+        self.theme.apply(QApplication.instance())
+        self.setWindowTitle(f"{APP_NAME} {__version__} — Electrophysiology Acquisition Workstation")
+        self.resize(1680, 980)
+        self._error_shown = ""
+        if ws.sim_model is None:
+            ws.sim_model = SimModel()
+        self.bridge = BusBridge(ws.bus, self)
+        self.bridge.event.connect(self._on_event)
+
+        central = QWidget()
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._build_topbar())
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self._build_nav())
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_experiment_page())
+        self.viewer = DataViewer(self.theme, embedded=True)
+        self.stack.addWidget(self.viewer)
+        body.addWidget(self.stack, 1)
+        root.addLayout(body, 1)
+        self.setCentralWidget(central)
+        self._build_statusbar()
+        self._build_menus()
+        self._apply_profile_to_ui()
+
+        geo = settings.value("ui/geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        for sp, key in ((self.vsplit, "ui/vsplit"), (self.hsplit, "ui/hsplit"), (self.rsplit, "ui/rsplit")):
+            st = settings.value(key)
+            if st is not None:
+                sp.restoreState(st)
+
+        self.plot_timer = QTimer(self, interval=50, timeout=self.plots.refresh)
+        self.plot_timer.start()
+        self.ui_timer = QTimer(self, interval=200, timeout=self._update_ui)
+        self.ui_timer.start()
+        self.poll_timer = QTimer(self, interval=100, timeout=self.ws.poll)
+        self.poll_timer.start()
+        self._update_ui()
+
+    # ==================================================================
+    # Construction
+    # ==================================================================
+    def _build_topbar(self):
+        t = self.theme
+        bar = QWidget(objectName="topBar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(8)
+
+        def big(text, kind, color, name="big", checkable=False, tip=""):
+            b = QPushButton(text, objectName=name, checkable=checkable)
+            b.setIcon(icon(kind, color))
+            b.setToolTip(tip)
+            b.setMinimumHeight(34)
+            lay.addWidget(b)
+            return b
+
+        self.monitor_b = big("Monitor", "play", t["ok"], "monitor", True,
+                             "Start/stop reading the inputs (F5). Monitoring never creates files.")
+        self.monitor_b.clicked.connect(self.toggle_monitoring)
+        self.record_b = big("Record", "record", t["rec"], "record", True,
+                            "Start/stop saving the inputs to a new TDMS file (F9). Output is not affected.")
+        self.record_b.clicked.connect(self.toggle_recording)
+        self.stop_b = big("Stop", "stop", t["muted"], tip="Stop all (F12): stop the protocol, end the recording, "
+                                                          "set outputs to safe values and disarm. Monitoring continues.")
+        self.stop_b.clicked.connect(self.stop_all)
+        self.zero_b = big("Zero Output", "wave", t["accent"], tip="Set every armed output to 0 now")
+        self.zero_b.clicked.connect(self.zero_output)
+        self.run_b = QToolButton(objectName="bar")
+        self.run_b.setText("Run Protocol")
+        self.run_b.setIcon(icon("play", t["accent"]))
+        self.run_b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.run_b.setPopupMode(QToolButton.MenuButtonPopup)
+        self.run_b.setMinimumHeight(34)
+        self.run_b.setToolTip("Run the protocol in the Protocol Builder; the arrow lists saved protocols")
+        self.run_b.clicked.connect(self.run_builder_protocol)
+        from PySide6.QtWidgets import QMenu
+        self.run_menu = QMenu(self.run_b)
+        self.run_menu.aboutToShow.connect(self._fill_run_menu)
+        self.run_b.setMenu(self.run_menu)
+        lay.addWidget(self.run_b)
+        self.stopp_b = big("Stop Protocol", "stop", t["muted"], tip="Stop the running protocol")
+        self.stopp_b.clicked.connect(self.ws.stop_protocol)
+        lay.addSpacing(8)
+
+        ao = QVBoxLayout()
+        ao.setSpacing(2)
+        self.ao_caption = caption("AO")
+        ao.addWidget(self.ao_caption)
+        aor = QHBoxLayout()
+        aor.setSpacing(4)
+        self.ao_value = QLabel("— mV", objectName="aoValue")
+        self.ao_value.setMinimumWidth(100)
+        self.ao_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.ao_value.setToolTip("Value being generated now (read back from the output stream)")
+        self.arm_b = QPushButton("Arm", objectName="arm", checkable=True)
+        self.arm_b.setIcon(icon("bolt", t["armed"]))
+        self.arm_b.setToolTip("Outputs stay at their safe values until armed. Disarming returns them to safe "
+                              "values and stops any protocol.")
+        self.arm_b.clicked.connect(self.toggle_arm)
+        aor.addWidget(self.ao_value)
+        aor.addWidget(self.arm_b)
+        ao.addLayout(aor)
+        lay.addLayout(ao)
+
+        for cap, attr, items, fmt in (("Sampling Rate", "rate_combo", RATES, "{:,} S/s"),
+                                      ("Display Window", "win_combo", WINDOWS, "{} s")):
+            v = QVBoxLayout()
+            v.setSpacing(2)
+            v.addWidget(caption(cap))
+            c = QComboBox()
+            for x in items:
+                c.addItem(fmt.format(x), x)
+            c.setMinimumWidth(118 if attr == "rate_combo" else 76)
+            setattr(self, attr, c)
+            v.addWidget(c)
+            lay.addLayout(v)
+        self.rate_combo.activated.connect(self._rate_changed)
+        self.win_combo.setCurrentIndex(WINDOWS.index(int(self.settings.value("ui/window", 10))))
+        self.win_combo.currentIndexChanged.connect(self._window_changed)
+        grp = QFrame(objectName="statusGroup")
+        gl = QHBoxLayout(grp)
+        gl.setContentsMargins(10, 4, 10, 4)
+        gl.setSpacing(14)
+        self.pill_mon, self.pill_rec, self.pill_proto = QLabel(), QLabel(), QLabel()
+        from PySide6.QtWidgets import QSizePolicy
+        for p in (self.pill_mon, self.pill_rec, self.pill_proto):
+            p.setTextFormat(Qt.RichText)
+            p.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            p.setMinimumWidth(70)
+            gl.addWidget(p, 1)
+        lay.addWidget(grp, 1)
+        return bar
+
+    def _build_nav(self):
+        t = self.theme
+        nav = QWidget(objectName="navBar")
+        nav.setFixedWidth(94)
+        lay = QVBoxLayout(nav)
+        lay.setContentsMargins(6, 10, 6, 10)
+        lay.setSpacing(6)
+        self.nav_group = QButtonGroup(self)
+        self.nav = {}
+        for key, text, kind in (("exp", "Experiment", "home"), ("hw", "Hardware", "chip"),
+                                ("proto", "Protocols", "wave"), ("data", "Data Viewer", "db"),
+                                ("settings", "Settings", "gear")):
+            b = QToolButton(objectName="nav")
+            b.setText(text)
+            b.setIcon(icon(kind, t["accent"] if key == "exp" else t["muted"], 22))
+            b.setIconSize(b.iconSize() * 1.5)
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            b.setFixedWidth(82)
+            b.setCheckable(key in ("exp", "proto", "data"))
+            if b.isCheckable():
+                self.nav_group.addButton(b)
+            b.clicked.connect(lambda _=False, k=key: self.navigate(k))
+            lay.addWidget(b)
+            self.nav[key] = b
+        self.nav["exp"].setChecked(True)
+        lay.addStretch(1)
+        return nav
+
+    def _build_experiment_page(self):
+        t, ws = self.theme, self.ws
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+        recent = json.loads(self.settings.value("experiment/recent") or "[]")
+        self.session = SessionBar(ws, t, recent)
+        self.session.metadata_requested.connect(lambda: self.tabs.setCurrentWidget(self.metadata_tab))
+        self.session.experiment_changed.connect(self._experiment_changed)
+        lay.addWidget(self.session)
+
+        self.plots = PlotArea(ws, t)
+        self.plots.set_window(self.win_combo.currentData())
+        plot_card = QFrame(objectName="card")
+        pl = QVBoxLayout(plot_card)
+        pl.setContentsMargins(4, 2, 4, 4)
+        pl.addWidget(self.plots)
+        self.measure = MeasurementsPanel(ws, t)
+        self.measure.amplifier_changed.connect(self._amplifier_changed)
+        self.measure.setMinimumWidth(230)
+        self.microscope = MicroscopePanel(ws, t, self.settings)
+        self.events = EventLogPanel(ws, t)
+        self.rsplit = QSplitter(Qt.Vertical)
+        self.rsplit.addWidget(self.microscope)
+        self.rsplit.addWidget(self.events)
+        self.rsplit.setSizes([240, 260])
+        self.rsplit.setChildrenCollapsible(False)
+        self.hsplit = QSplitter(Qt.Horizontal)
+        for w in (plot_card, self.measure, self.rsplit):
+            self.hsplit.addWidget(w)
+        self.hsplit.setStretchFactor(0, 1)
+        self.hsplit.setSizes([980, 250, 320])
+        self.hsplit.setHandleWidth(8)
+
+        self.tabs = QTabWidget(objectName="bottomTabs")
+        self.quick = QuickControl(ws, t, self.settings)
+        self.builder = BuilderTab(ws, t)
+        self.library_tab = LibraryTab(ws, t)
+        self.library_tab.open_in_builder.connect(self._open_in_builder)
+        self.library_tab.run_protocol.connect(self._run_saved)
+        self.recording_tab = RecordingTab(ws, t)
+        self.recording_tab.open_file.connect(self.open_in_viewer)
+        self.metadata_tab = MetadataTab(ws, t)
+        self.metadata_tab.saved.connect(self._experiment_changed)
+        self.metadata_tab.custom_requested.connect(self.edit_metadata)
+        for w, name in ((self.quick, "Quick Control"), (self.builder, "Protocol Builder"),
+                        (self.library_tab, "Protocol Library"), (self.recording_tab, "Recording"),
+                        (self.metadata_tab, "Metadata")):
+            self.tabs.addTab(w, name)
+        panels = QToolButton(text="Panels", objectName="flat")
+        panels.setPopupMode(QToolButton.InstantPopup)
+        panels.setToolTip("Show or hide Quick Control panels")
+        panels.clicked.connect(lambda: panels.setMenu(self.quick.panels_menu(panels)))
+        panels.setMenu(self.quick.panels_menu(panels))
+        self.tabs.setCornerWidget(panels)
+        self.tabs.currentChanged.connect(self._tab_changed)
+
+        self.vsplit = QSplitter(Qt.Vertical)
+        self.vsplit.addWidget(self.hsplit)
+        self.vsplit.addWidget(self.tabs)
+        self.vsplit.setSizes([455, 385])
+        self.vsplit.setHandleWidth(8)
+        self.vsplit.setChildrenCollapsible(False)
+        lay.addWidget(self.vsplit, 1)
+        return page
+
+    def _build_statusbar(self):
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        self.st = {}
+        for key in ("hw", "conn", "ai", "ao", "rate", "buf", "drop", "disk"):
+            lab = QLabel()
+            lab.setTextFormat(Qt.RichText)
+            self.st[key] = lab
+            sb.addWidget(lab)
+            if key in ("conn", "ao", "drop"):
+                sb.addWidget(vsep())
+        self.st["sim"] = QLabel()
+        sb.addPermanentWidget(self.st["sim"])
+
+    def _build_menus(self):
+        mb = self.menuBar()
+        self._shortcut("F5", self.toggle_monitoring_key)
+        self._shortcut("F9", self.toggle_recording_key)
+        self._shortcut("F12", self.stop_all)
+        m = mb.addMenu("File")
+        m.addAction("Open data file…", self.open_viewer_dialog, QKeySequence.Open)
+        m.addAction("Show data folder", self._open_data_folder)
+        m.addSeparator()
+        m.addAction("Quit", self.close, QKeySequence.Quit)
+        m = mb.addMenu("Experiment")
+        m.addAction("Metadata", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.metadata_tab)))
+        m.addAction("Custom metadata fields…", self.edit_metadata)
+        m.addAction("New pipette", lambda: self.session.pip.setValue(self.ws.experiment.pipette + 1))
+        m.addAction("Add event…", self.events._custom)
+        m = mb.addMenu("Acquisition")
+        m.addAction("Start/stop monitoring\tF5", self.toggle_monitoring_key)
+        m.addAction("Start/stop recording\tF9", self.toggle_recording_key)
+        m.addAction("Arm / disarm output", lambda: (self.arm_b.toggle(), self.toggle_arm()))
+        m.addAction("Zero output", self.zero_output)
+        m.addAction("Stop all\tF12", self.stop_all)
+        m.addSeparator()
+        m.addAction("Recording options", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.recording_tab)))
+        m.addAction("Hardware configuration…", self.configure_hardware)
+        m = mb.addMenu("Protocol")
+        m.addAction("Run protocol in builder", self.run_builder_protocol)
+        m.addAction("Stop protocol", self.ws.stop_protocol)
+        m.addSeparator()
+        m.addAction("Protocol Builder", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.builder)))
+        m.addAction("Protocol Library", lambda: self.navigate("proto"))
+        m = mb.addMenu("Analysis")
+        a = m.addAction("Measurement cursors")
+        a.setCheckable(True)
+        a.toggled.connect(self.plots.cursor_b.setChecked)
+        m.addAction("Auto scale plots", self.plots.auto_scale)
+        m = mb.addMenu("View")
+        for text, w in (("Measured Values / Statistics", self.measure), ("Microscope", self.microscope),
+                        ("Event Log", self.events)):
+            a = m.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(True)
+            a.toggled.connect(w.setVisible)
+        qm = m.addMenu("Quick Control panels")
+        qm.aboutToShow.connect(lambda: (qm.clear(), [qm.addAction(a) for a in self.quick.panels_menu(qm).actions()]))
+        m.addSeparator()
+        m.addAction("Reset layout", self._reset_layout)
+        m = mb.addMenu("Tools")
+        self.sim_menu = m.addMenu("Simulation")
+        self.act_pores = self.sim_menu.addAction("Simulated pore activity")
+        self.act_pores.setCheckable(True)
+        self.act_pores.setChecked(True)
+        self.act_pores.toggled.connect(lambda on: setattr(self.ws.sim_model, "pores", on))
+        self.sim_menu.addAction("Inject a DAQ error", self._inject_error)
+        m.addAction("Settings…", self.open_settings)
+        m.addAction("Open log folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.logs_dir()))))
+        m = mb.addMenu("Help")
+        m.addAction(f"About {APP_NAME}", self._about)
+
+    def _shortcut(self, key, fn):
+        a = QAction(self)
+        a.setShortcut(QKeySequence(key))
+        a.setShortcutContext(Qt.ApplicationShortcut)
+        a.triggered.connect(fn)
+        self.addAction(a)
+
+    # ==================================================================
+    # Navigation
+    # ==================================================================
+    def navigate(self, key):
+        if key == "hw":
+            self.configure_hardware()
+        elif key == "settings":
+            self.open_settings()
+        elif key == "data":
+            self.stack.setCurrentWidget(self.viewer)
+            self.nav["data"].setChecked(True)
+        else:
+            self.stack.setCurrentIndex(0)
+            if key == "proto":
+                self.tabs.setCurrentWidget(self.library_tab)
+                self.library_tab.refresh()
+            self.nav[key].setChecked(True)
+
+    def _tab_changed(self, _i):
+        if self.stack.currentIndex() == 0:
+            self.nav["proto" if self.tabs.currentWidget() in (self.library_tab, self.builder) else "exp"].setChecked(True)
+        if self.tabs.currentWidget() is self.recording_tab:
+            self.recording_tab.refresh_files()
+        if self.tabs.currentWidget() is self.metadata_tab:
+            self.metadata_tab.load()
+
+    def open_in_viewer(self, path: Path):
+        self.navigate("data")
+        self.viewer.open(Path(path))
+
+    def open_viewer_dialog(self):
+        self.navigate("data")
+        self.viewer.open_dialog()
+
+    # ==================================================================
+    # Actions
+    # ==================================================================
+    def _error(self, title, text):
+        QMessageBox.warning(self, title, text)
+
+    def toggle_monitoring_key(self):
+        self.toggle_monitoring(not self.ws.monitoring)
+
+    def toggle_monitoring(self, on):
+        try:
+            if on:
+                self.ws.start_monitoring()
+                self.plots.rebuild(self.ws.profile)
+            else:
+                if self.ws.recording.active or self.ws.protocols.active:
+                    if QMessageBox.question(self, "Stop monitoring",
+                                            "A recording or protocol is running. Stop monitoring anyway? The "
+                                            "recording will be closed and outputs returned to safe values.") \
+                            != QMessageBox.Yes:
+                        self._update_ui()
+                        return
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    self.ws.stop_monitoring("user")
+                finally:
+                    QApplication.restoreOverrideCursor()
+        except WorkstationError as exc:
+            self._error("Monitoring", str(exc))
+        self._update_ui()
+
+    def toggle_recording_key(self):
+        self.toggle_recording(self.ws.recording.active is None)
+
+    def toggle_recording(self, on):
+        try:
+            if self.ws.recording.active is not None and (not on or self.ws.recording.active.owner == "manual"):
+                self.ws.stop_recording()
+            else:
+                self.ws.start_recording()
+        except WorkstationError as exc:
+            self._error("Recording", str(exc))
+        self.session.update_next()
+        self._update_ui()
+
+    def toggle_arm(self, *_):
+        try:
+            self.ws.arm_output(self.arm_b.isChecked())
+        except WorkstationError as exc:
+            self._error("Output", str(exc))
+        self._update_ui()
+
+    def stop_all(self):
+        self.ws.stop_all()
+        self._update_ui()
+
+    def zero_output(self):
+        problems = self.ws.zero_outputs()
+        if problems:
+            self.statusBar().showMessage("; ".join(problems), 6000)
+
+    def run_builder_protocol(self):
+        p = self.builder.current()
+        p.trial_type = self.ws.trial_type
+        self._run(p)
+
+    def _run_saved(self, p):
+        p.trial_type = p.trial_type or self.ws.trial_type
+        if not self.ws.profile.channel(p.output_channel):
+            p.output_channel = self.ws.profile.amplifier.command_channel or (
+                self.ws.profile.outputs()[0].id if self.ws.profile.outputs() else "")
+        self._run(p)
+
+    def _run(self, p):
+        try:
+            self.ws.run_protocol(p)
+        except WorkstationError as exc:
+            self._error("Run protocol", str(exc))
+
+    def _fill_run_menu(self):
+        self.run_menu.clear()
+        lib = self.ws.library
+        names, favs = lib.names(), lib.favorites()
+        if not names:
+            self.run_menu.addAction("No saved protocols").setEnabled(False)
+        for n in names:
+            self.run_menu.addAction(("★ " if n in favs else "") + n, lambda nn=n: self._run_saved(lib.load(nn)))
+
+    def _open_in_builder(self, p):
+        self.builder.load(p)
+        self.tabs.setCurrentWidget(self.builder)
+
+    def _rate_changed(self, _i):
+        rate = self.rate_combo.currentData()
+        if self.ws.monitoring or rate == self.ws.profile.sample_rate:
+            return
+        p = self.ws.profile.copy()
+        p.sample_rate = float(rate)
+        dev = next((d for d in self.ws.discover() if d.name == p.device), None)
+        errs = p.validate(dev)
+        if errs:
+            self._error("Sampling rate", "\n".join(errs))
+        else:
+            self.ws.set_profile(p)
+            p.save(paths.hardware_dir() / "current.json")
+            self._apply_profile_to_ui()
+        self._sync_rate_combo()
+
+    def _sync_rate_combo(self):
+        r = int(self.ws.profile.sample_rate)
+        i = self.rate_combo.findData(r)
+        if i < 0:
+            self.rate_combo.addItem(f"{r:,} S/s", r)
+            i = self.rate_combo.count() - 1
+        self.rate_combo.setCurrentIndex(i)
+
+    def _window_changed(self, _i):
+        self.plots.set_window(self.win_combo.currentData())
+        self.settings.setValue("ui/window", self.win_combo.currentData())
+
+    def configure_hardware(self):
+        dlg = HardwareDialog(self.ws, self)
+        if dlg.exec() and hasattr(dlg, "result_profile"):
+            old_sim = self.ws.profile.simulated
+            try:
+                self.ws.set_profile(dlg.result_profile)
+            except WorkstationError as exc:
+                self._error("Hardware configuration", str(exc))
+                return
+            self.ws.profile.save(paths.hardware_dir() / "current.json")
+            if old_sim != self.ws.profile.simulated:
+                self.settings.setValue(f"data/root_{'sim' if old_sim else 'real'}", str(self.ws.experiment.data_root))
+                key = "sim" if self.ws.profile.simulated else "real"
+                root = self.settings.value(f"data/root_{key}") or str(paths.default_data_root(self.ws.profile.simulated))
+                self.ws.experiment.data_root = Path(root)
+            self._apply_profile_to_ui()
+
+    def open_settings(self):
+        dlg = SettingsDialog(self.ws, self.theme.name, self)
+        if dlg.exec():
+            self._experiment_changed()
+            if dlg.theme_name != self.theme.name:
+                self.settings.setValue("ui/theme", dlg.theme_name)
+                QMessageBox.information(self, "Theme", "The new theme is applied the next time LDA Studio starts.")
+
+    def _apply_profile_to_ui(self):
+        p = self.ws.profile
+        self.plots.rebuild(p)
+        self.measure.configure(p)
+        self.quick.configure(p)
+        self.builder.configure(p)
+        self.sim_menu.menuAction().setVisible(p.simulated)
+        cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
+        self.ao_caption.setText(f"AO ({cmd.name})" if cmd else "AO")
+        self._sync_rate_combo()
+        self.session.refresh()
+
+    def _amplifier_changed(self, changes):
+        self.ws.set_amplifier(**changes)
+        self.ws.profile.save(paths.hardware_dir() / "current.json")
+
+    def edit_metadata(self):
+        if MetadataDialog(self.ws, self).exec():
+            self._experiment_changed()
+
+    def _experiment_changed(self):
+        self.session.refresh()
+        self.metadata_tab.load()
+        self.recording_tab.refresh_files()
+        self._save_experiment()
+
+    def _open_data_folder(self):
+        root = self.ws.experiment.data_root
+        root.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(root)))
+
+    def _inject_error(self):
+        b = self.ws.backend
+        if self.ws.monitoring and hasattr(b, "inject_error"):
+            b.inject_error()
+
+    def _reset_layout(self):
+        self.hsplit.setSizes([980, 250, 320])
+        self.vsplit.setSizes([455, 385])
+        self.rsplit.setSizes([240, 260])
+        for w in (self.measure, self.microscope, self.events):
+            w.show()
+
+    def _about(self):
+        QMessageBox.about(self, APP_NAME,
+                          f"<b>{APP_NAME}</b> {__version__}<br>Electrophysiology acquisition workstation.<br><br>"
+                          f"Settings: {paths.config_dir()}<br>Logs: {paths.logs_dir()}<br>"
+                          f"Data: {self.ws.experiment.data_root}")
+
+    # ==================================================================
+    # Events and periodic update
+    # ==================================================================
+    def _on_event(self, topic, payload):
+        if topic == "event.added":
+            self.events.append(payload)
+            if payload.get("source") == "user" or payload.get("type") in MARKED_EVENTS:
+                self.plots.add_marker(payload.get("sample_index"), payload.get("type", ""))
+        elif topic == "acquisition.error":
+            safe = "Outputs were set to their safe values." if payload.get("safe_output") else \
+                "Could not confirm that outputs returned to safe values. Check the hardware."
+            QMessageBox.critical(self, "Hardware error",
+                                 f"Acquisition stopped: {payload.get('message', '')}\n\n{safe}\nAny recording was "
+                                 f"closed and marked; data saved before the error is kept.")
+        elif topic in ("recording.data_lost", "recording.error"):
+            msg = payload.get("message", "")
+            if msg != self._error_shown:
+                self._error_shown = msg
+                QMessageBox.critical(self, "Recording problem", msg)
+        elif topic == "ui.error":
+            self._error("Automation stopped", str(payload))
+        elif topic == "acquisition.saturation":
+            self.statusBar().showMessage(f"Input saturated: {', '.join(payload)}", 3000)
+        elif topic == "acquisition.ao_margin_low":
+            self.statusBar().showMessage(f"Output buffer margin fell to {payload:.0f} ms. If this repeats, increase "
+                                         f"the output lead time in Hardware configuration.", 8000)
+        elif topic == "sweep.changed":
+            self.quick.step.update_trial()
+        elif topic in ("recording.started", "ui.recording_finished"):
+            self.session.update_next()
+            self.recording_tab.refresh_files()
+
+    def _update_ui(self):
+        ws, t = self.ws, self.theme
+        st = ws.status()
+        mon, rec, armed, run = st["monitoring"], st["recording"], st["armed"], st["protocol"]
+        active = bool(run and run.state.active)
+        self.monitor_b.setChecked(mon)
+        self.monitor_b.setText("Monitoring" if mon else "Monitor")
+        self.record_b.setChecked(rec is not None)
+        self.record_b.setEnabled(mon)
+        self.record_b.setText("Recording" if rec else "Record")
+        self.arm_b.setChecked(armed)
+        self.arm_b.setEnabled(mon and bool(ws.profile.outputs()))
+        self.arm_b.setText("Armed" if armed else "Arm")
+        self.zero_b.setEnabled(armed)
+        self.run_b.setEnabled(armed and not active)
+        self.stopp_b.setEnabled(active or ws.sweep_auto_running)
+        self.rate_combo.setEnabled(not mon)
+        self.nav["hw"].setEnabled(not mon)
+        p = ws.profile
+        cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
+        v = ws.output_value(cmd.id) if (cmd and mon) else None
+        self.ao_value.setText(f"{v:.1f} {cmd.unit}" if v is not None else f"— {cmd.unit if cmd else ''}")
+
+        if st["error"] and not mon:
+            self.pill_mon.setText(_dot(t["rec"], "Hardware error"))
+            self.pill_mon.setToolTip(st["error"])
+        else:
+            self.pill_mon.setText(_dot(t["ok"], "Monitoring (Live)") if mon else _dot(t["faint"], "Monitoring: Off"))
+        self.pill_rec.setText(_dot(t["rec"], f"Rec: ON {fmt_duration(rec.duration())}") if rec
+                              else _dot(t["faint"], "Rec: OFF"))
+        self.pill_rec.setToolTip(rec.name if rec else "")
+        if active:
+            el = run.elapsed(st["sample_index"]) if run.state != ProtocolState.PREPARING else 0.0
+            self.pill_proto.setText(_dot(t["accent"], f"Protocol: {el:.1f} / {run.duration:.1f} s"))
+            self.pill_proto.setToolTip(f"{run.state.value}: {run.protocol.name}")
+        elif ws.sweep_auto_running:
+            self.pill_proto.setText(_dot(t["accent"], "Protocol: waiting for next trial"))
+        else:
+            self.pill_proto.setText(_dot(t["faint"], "Protocol: Idle"))
+
+        dev = f"{'Simulation' if p.simulated else 'NI-DAQmx'}: " + (
+            f"{ws.device_info.product.split(' (')[0]} ({p.device})" if ws.device_info and not p.simulated else p.device)
+        col = t["rec"] if st["error"] else t["ok"] if mon else t["faint"]
+        self.st["hw"].setText(_dot(col, dev))
+        self.st["conn"].setText(f"<span style='color:{t['ok']}'>✓</span> Connected" if mon else
+                                ("Error" if st["error"] else "Not monitoring"))
+        ins, outs = p.inputs(), p.outputs()
+        self.st["ai"].setText(f"AI: {len(ins)} ch ({', '.join(ABBR.get(c.role, c.name) for c in ins)})")
+        self.st["ao"].setText(f"AO: {len(outs)} ch ({', '.join('V' if c.role == 'Command' and c.unit in ('mV', 'V') else ABBR.get(c.role, c.name) for c in outs)})")
+        self.st["rate"].setText(f"Sampling Rate: {p.sample_rate:,.0f} S/s")
+        backlog = ws.backend.input_backlog() if (mon and ws.backend) else 0
+        self.st["buf"].setText(f"Buffer: {backlog / p.sample_rate:.2f} s ({backlog:,} samples)")
+        self.st["drop"].setText(f"Dropped: {ws.recording.dropped_samples:,}")
+        if st["disk_free"] is not None and ws.disk_total:
+            self.st["disk"].setText(f"Disk: {fmt_bytes(st['disk_free'])} free "
+                                    f"({100 * st['disk_free'] / ws.disk_total:.0f}%)")
+        self.st["sim"].setText(f"Simulation Mode: {'ON' if p.simulated else 'OFF'}")
+
+        self.measure.update_values()
+        self.quick.update_state()
+        self.builder.update_state(armed and mon, active)
+        self.recording_tab.update_state()
+
+    # ==================================================================
+    # Persistence
+    # ==================================================================
+    def _save_experiment(self):
+        self.settings.setValue("experiment/state", json.dumps(self.ws.experiment.state(), default=str))
+        self.settings.setValue("experiment/trial_type", self.ws.trial_type)
+        self.settings.setValue("experiment/recent", json.dumps(self.session.recent_ids[:12]))
+
+    def closeEvent(self, e):
+        ws = self.ws
+        if ws.recording.active or ws.protocols.active:
+            if QMessageBox.question(self, "Quit", "A recording or protocol is running. Stop it and quit?") \
+                    != QMessageBox.Yes:
+                e.ignore()
+                return
+        for tm in (self.plot_timer, self.ui_timer, self.poll_timer):
+            tm.stop()
+        ws.shutdown()
+        ws.poll()
+        deadline = time.time() + 5
+        while ws.recording.last_session and ws.recording.last_session.status == "finalizing" and time.time() < deadline:
+            time.sleep(0.05)
+        s = self.settings
+        s.setValue("ui/geometry", self.saveGeometry())
+        for sp, key in ((self.vsplit, "ui/vsplit"), (self.hsplit, "ui/hsplit"), (self.rsplit, "ui/rsplit")):
+            s.setValue(key, sp.saveState())
+        s.setValue(f"data/root_{'sim' if ws.profile.simulated else 'real'}", str(ws.experiment.data_root))
+        self._save_experiment()
+        s.setValue("recording/options", json.dumps(ws.record_options.__dict__))
+        self.viewer.close()
+        super().closeEvent(e)

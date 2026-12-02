@@ -1,0 +1,25 @@
+{
+  "name": "I-V −200 to +200 mV, 4 s",
+  "kind": "iv",
+  "output_channel": "ao_cmd",
+  "segments": [
+    {
+      "type": "ramp",
+      "params": {
+        "start": -200,
+        "end": 200,
+        "duration": 4.0
+      }
+    }
+  ],
+  "record": true,
+  "end_behavior": "defined",
+  "end_value": 0.0,
+  "trial_type": "IV",
+  "notes": "",
+  "favorite": false,
+  "version": 1,
+  "id": "b55b4b1bf784",
+  "modified": "",
+  "schema": "lda-protocol/1"
+}

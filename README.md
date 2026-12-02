@@ -1,0 +1,82 @@
+# LDA Studio 1.0.0-alpha.1
+
+Electrophysiology acquisition workstation (successor to the LabVIEW program LDA V3).
+Python + PySide6 + PyQtGraph, TDMS storage, NI-DAQmx or Simulation backend.
+
+**Status:** core engines and UI are runnable and tested in Simulation mode. The NI backend has not yet been run
+on real hardware. Do not use it on experiments before `docs/HARDWARE_VALIDATION.md` has been completed.
+
+## Start
+
+macOS (Simulation): double-click `run_mac.command` (first start creates `.venv` and installs packages).
+If macOS blocks it: right-click → Open, or run `bash run_mac.command` in Terminal.
+
+Windows: `run_simulation.bat` (Simulation) or `run_windows.bat` (last used hardware profile).
+For NI hardware install the NI-DAQmx driver first.
+
+Manual:
+```
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt      # Windows: .venv\Scripts\pip ...
+.venv/bin/python main.py --simulation
+.venv/bin/python -m pytest                     # automated tests
+```
+Python 3.11–3.13 (not the macOS system Python 3.9). Tested versions: `requirements-lock.txt`.
+
+## Daily use
+
+1. **Monitor** (F5) reads all inputs and plots them. It never creates files.
+2. **Arm output** before any voltage is applied. At start-up outputs are at their safe values and disarmed.
+3. **Record** (F9) saves to a new TDMS file until you click it again. Output is not affected.
+4. Output panel tabs: Bias, I–V, Step (EP), Cycle, Function, Custom (segment builder). Each protocol tab has
+   **Record with protocol**: on = a file covering exactly the protocol's samples; off = same waveform, no file.
+   If a manual recording is running, the protocol is marked inside it instead of opening a second file.
+5. **Stop all** (F12): stops the protocol, ends the recording, sets outputs to safe values, disarms.
+   Monitoring continues.
+
+Files: `<data folder>/<experiment>/Pipette-01/IV-001.tdms` (+ `events.jsonl`, `protocol_runs.jsonl`,
+`pipette.json`, `../experiment.json`). Simulated files end in `-SIM` and default to `~/LDA-Data/Simulated`.
+Existing files are never overwritten.
+
+Settings, hardware profiles, protocol library and logs: `~/Library/Application Support/LDA Studio` (macOS),
+`%APPDATA%\LDA Studio` (Windows). Help → Open log folder.
+
+## Architecture
+
+```
+lda/hardware   DAQ backends (base interface, simulated, NI-DAQmx), channel/amplifier/profile config
+lda/core       acquisition, output, recording, protocol engine, ring buffer, event bus, workstation facade
+lda/protocols  protocol model, sample-exact streaming waveform generator, library, parameter sweep
+lda/storage    TDMS writer/reader, metadata schema, experiment/file manager
+lda/analysis   statistics, noise, step resistance, display decimation
+lda/ui         main window, panels, dialogs, theme (no hardware or file I/O in button callbacks)
+```
+Changing DAQ hardware means adding a backend in `lda/hardware` and registering it in `lda/hardware/__init__.py`.
+
+Data flow: one acquisition thread reads hardware-timed AI blocks, tags each with its absolute sample index and
+the AO samples written for the same indices, and hands it to the ring buffer (display), recorder and protocol
+engine. A separate thread writes TDMS. The UI only reads copies.
+
+### Timing model (important)
+AO is a continuous stream clocked by the AI sample clock, written a fixed **lead time** ahead (default 250 ms,
+Hardware configuration). Protocol samples are placed at known AO indices, so protocol start/end sample numbers
+are exact by construction and recordings can be cut to exactly those samples. Consequences:
+- manual bias changes and Stop take effect up to one lead time later;
+- samples already sent to the device always play out (Stop All additionally stops the tasks and writes safe
+  values statically);
+- on NI hardware the AI↔AO relationship is **unverified** until the loopback test passes; every file stores
+  `sync_method` and `sync_status`.
+
+## Known limitations (alpha.1)
+- NI backend untested on hardware; PCI-6281 multiplexing skew between AI channels is not corrected.
+- Legacy LDA V3 TDMS layout is unknown: such files open generically in the Data viewer; no dedicated adapter yet.
+- Camera / NIS-Elements folder integration not implemented (no UI shown for it).
+- Amplifier telegraphs are not read; α/β/filter are entered manually. Changing α during a recording is logged as
+  a marker with the new scales; the file's channel `scale` property is the value at the start of the file.
+- Automatic EP-step and repeated-recording intervals are software-timed (each trial/file itself is sample-exact).
+- The output stream must be refilled within the lead time. Long operating-system stalls cause an underflow error,
+  which stops acquisition, closes the recording and sets outputs safe. The status bar warns when margin is low.
+- Software cannot guarantee safe outputs after power loss or a driver crash; true fail-safe needs hardware.
+- Windows executable packaging (PyInstaller) not yet prepared.
+
+Further documents: `docs/HARDWARE_VALIDATION.md`, `docs/DATA_FORMAT.md`, `CHANGELOG.md`.

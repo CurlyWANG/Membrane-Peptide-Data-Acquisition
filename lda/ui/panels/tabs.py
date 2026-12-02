@@ -1,0 +1,571 @@
+"""Bottom tabs other than Quick Control: Protocol Builder, Protocol Library, Recording, Metadata."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pyqtgraph as pg
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout,
+                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+                               QMessageBox, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+
+from ...core.workstation import WorkstationError
+from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, SEGMENT_SPECS, Protocol, Segment
+from ...protocols.waveform_generator import preview, total_samples
+from ...storage.metadata import GROUP_LABELS, METADATA_SCHEMA
+from ..theme import icon
+from ..widgets.common import Card, fmt_duration, ispin, label, spin
+
+
+def _form():
+    f = QFormLayout()
+    f.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    f.setHorizontalSpacing(10)
+    f.setVerticalSpacing(6)
+    return f
+
+
+# ===========================================================================
+class BuilderTab(QWidget):
+    def __init__(self, ws, theme, parent=None):
+        super().__init__(parent)
+        self.ws, self.theme = ws, theme
+        self.protocol = Protocol(name="Untitled protocol", segments=[
+            Segment("hold", {"level": 0, "duration": 0.5}),
+            Segment("ramp", {"start": -100, "end": 100, "duration": 2}),
+            Segment("hold", {"level": 0, "duration": 0.5})])
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(10)
+
+        left = Card("Segments")
+        self.name = QComboBox()
+        self.name.activated.connect(self._load_selected)
+        save, save_as, new = QPushButton("Save"), QPushButton("Save as…"), QPushButton("New")
+        save.clicked.connect(self.save)
+        save_as.clicked.connect(self.save_as)
+        new.clicked.connect(self.new)
+        top = QHBoxLayout()
+        top.addWidget(self.name, 1)
+        for b in (save, save_as, new):
+            top.addWidget(b)
+        left.body.addLayout(top)
+        self.list = QListWidget()
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.list.model().rowsMoved.connect(self._rows_moved)
+        self.list.currentRowChanged.connect(self._select)
+        left.body.addWidget(self.list, 1)
+        sb = QHBoxLayout()
+        addb = QToolButton(text="Add", objectName="bar")
+        addb.setPopupMode(QToolButton.InstantPopup)
+        am = QMenu(addb)
+        for k in SEGMENT_SPECS:
+            am.addAction(SEGMENT_LABELS[k], lambda kk=k: self._add(kk))
+        addb.setMenu(am)
+        sb.addWidget(addb)
+        for text, fn in (("Duplicate", self._dup), ("Delete", self._del), ("Up", lambda: self._move(-1)),
+                         ("Down", lambda: self._move(1))):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            sb.addWidget(b)
+        sb.addStretch(1)
+        left.body.addLayout(sb)
+        lay.addWidget(left, 3)
+
+        mid = Card("Segment")
+        self.editor = QWidget()
+        self.editor_form = _form()
+        self.editor.setLayout(self.editor_form)
+        mid.body.addWidget(self.editor)
+        mid.body.addStretch(1)
+        f = _form()
+        self.channel = QComboBox()
+        self.end = QComboBox()
+        for k, v in END_BEHAVIORS.items():
+            self.end.addItem(v, k)
+        self.end_value = spin(0.0, decimals=2)
+        self.end.currentIndexChanged.connect(self._end_changed)
+        self.end_value.valueChanged.connect(self._end_changed)
+        f.addRow("Output Channel", self.channel)
+        f.addRow("Afterwards", self.end)
+        f.addRow("End value", self.end_value)
+        mid.body.addLayout(f)
+        lay.addWidget(mid, 2)
+
+        right = Card("Preview")
+        self.plot = pg.PlotWidget()
+        self.plot.setBackground(theme["plot_bg"])
+        self.plot.setMouseEnabled(False, False)
+        self.plot.hideButtons()
+        self.plot.setMenuEnabled(False)
+        pen = pg.mkPen(theme["accent"], width=1)
+        pen.setCosmetic(True)
+        self.curve = self.plot.plot([], [], pen=pen)
+        right.body.addWidget(self.plot, 1)
+        self.info = label("", "muted")
+        self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        right.body.addWidget(self.info)
+        rr = QHBoxLayout()
+        self.record = QCheckBox("Record with Protocol")
+        self.record.setChecked(True)
+        self.run_b = QPushButton("Run", objectName="run")
+        self.run_b.setIcon(icon("play", theme["ok"]))
+        self.run_b.clicked.connect(self.run)
+        rr.addWidget(self.record)
+        rr.addStretch(1)
+        rr.addWidget(self.run_b)
+        right.body.addLayout(rr)
+        self.msg = label("", "errorText", wrap=True)
+        right.body.addWidget(self.msg)
+        lay.addWidget(right, 4)
+        self._timer = QTimer(self, singleShot=True, interval=150, timeout=self.update_preview)
+        self.refresh_names()
+        self._show()
+
+    # ---- library integration --------------------------------------------------
+    def configure(self, profile):
+        cur = self.channel.currentData()
+        self.channel.clear()
+        for c in profile.outputs():
+            self.channel.addItem(f"{c.name} ({c.physical.upper()})", c.id)
+        self.channel.setCurrentIndex(max(0, self.channel.findData(cur or profile.amplifier.command_channel)))
+        self._timer.start()
+
+    @property
+    def unit(self):
+        c = self.ws.profile.channel(self.channel.currentData() or "")
+        return c.unit if c else ""
+
+    def refresh_names(self):
+        lib = self.ws.library
+        self.name.blockSignals(True)
+        self.name.clear()
+        names, favs = lib.names(), lib.favorites()
+        if self.protocol.name not in names:
+            self.name.addItem(f"{self.protocol.name} (unsaved)", None)
+        for n in names:
+            self.name.addItem(("★ " if n in favs else "") + n, n)
+        self.name.setCurrentIndex(max(0, self.name.findData(self.protocol.name)))
+        self.name.blockSignals(False)
+
+    def _load_selected(self, _i):
+        n = self.name.currentData()
+        if n:
+            self.load(self.ws.library.load(n))
+
+    def load(self, p: Protocol):
+        self.protocol = p.copy()
+        self.record.setChecked(p.record)
+        self.refresh_names()
+        self._show()
+
+    def new(self):
+        self.load(Protocol(name="Untitled protocol", segments=[Segment("hold", {"level": 0, "duration": 1})]))
+
+    def save(self):
+        if self.protocol.name.startswith("Untitled"):
+            return self.save_as()
+        self._store()
+
+    def save_as(self):
+        name, ok = QInputDialog.getText(self, "Save protocol", "Name", text=self.protocol.name)
+        if ok and name.strip():
+            if self.ws.library.exists(name.strip()) and QMessageBox.question(
+                    self, "Replace protocol", f"Replace the saved protocol '{name.strip()}'?") != QMessageBox.Yes:
+                return
+            self.protocol.name = name.strip()
+            self._store()
+
+    def _store(self):
+        self.protocol.record = self.record.isChecked()
+        self.ws.library.save(self.protocol)
+        self.refresh_names()
+        self.msg.setText("")
+        self.info.setText(f"Saved '{self.protocol.name}' (version {self.protocol.version}).")
+
+    # ---- segments -----------------------------------------------------------------
+    def _show(self, select=0):
+        self.list.blockSignals(True)
+        self.list.clear()
+        for i, s in enumerate(self.protocol.segments, 1):
+            QListWidgetItem(f"{i}.  {s.describe(self.unit)}", self.list)
+        self.list.blockSignals(False)
+        for w, v in ((self.end, None), (self.end_value, None)):
+            w.blockSignals(True)
+        self.end.setCurrentIndex(max(0, self.end.findData(self.protocol.end_behavior)))
+        self.end_value.setValue(self.protocol.end_value)
+        self.end.blockSignals(False)
+        self.end_value.blockSignals(False)
+        self.end_value.setEnabled(self.protocol.end_behavior == "defined")
+        if self.protocol.segments:
+            self.list.setCurrentRow(min(select, len(self.protocol.segments) - 1))
+        else:
+            self._select(-1)
+        self._timer.start()
+
+    def _relabel(self):
+        for i, s in enumerate(self.protocol.segments):
+            it = self.list.item(i)
+            if it:
+                it.setText(f"{i + 1}.  {s.describe(self.unit)}")
+
+    def _select(self, row):
+        while self.editor_form.rowCount():
+            self.editor_form.removeRow(0)
+        if not 0 <= row < len(self.protocol.segments):
+            return
+        seg = self.protocol.segments[row]
+        self.editor_form.addRow(label(f"{row + 1}. {SEGMENT_LABELS[seg.type]}", "section"))
+        for key, lbl, kind, _d in SEGMENT_SPECS[seg.type]:
+            if kind == "int":
+                w = ispin(int(seg.params[key]), 1, 1_000_000)
+            elif kind == "time":
+                w = spin(seg.p(key), lo=0, hi=86400, decimals=4, suffix="s")
+            elif kind == "freq":
+                w = spin(seg.p(key), lo=0.0001, hi=1e6, decimals=4, suffix="Hz")
+            elif kind == "pct":
+                w = spin(seg.p(key), lo=0, hi=100, decimals=1, suffix="%")
+            elif kind == "deg":
+                w = spin(seg.p(key), lo=-360, hi=360, decimals=1, suffix="°")
+            else:
+                w = spin(seg.p(key), decimals=3, suffix=self.unit)
+            w.valueChanged.connect(lambda v, k=key, s=seg: self._param(s, k, v))
+            self.editor_form.addRow(lbl, w)
+
+    def _param(self, seg, key, v):
+        seg.params[key] = v
+        self._relabel()
+        self._timer.start()
+
+    def _add(self, kind):
+        row = self.list.currentRow()
+        pos = row + 1 if row >= 0 else len(self.protocol.segments)
+        self.protocol.segments.insert(pos, Segment(kind))
+        self._show(pos)
+
+    def _dup(self):
+        row = self.list.currentRow()
+        if row >= 0:
+            s = self.protocol.segments[row]
+            self.protocol.segments.insert(row + 1, Segment(s.type, dict(s.params)))
+            self._show(row + 1)
+
+    def _del(self):
+        row = self.list.currentRow()
+        if row >= 0:
+            del self.protocol.segments[row]
+            self._show(max(0, row - 1))
+
+    def _move(self, d):
+        row, segs = self.list.currentRow(), self.protocol.segments
+        if 0 <= row < len(segs) and 0 <= row + d < len(segs):
+            segs[row], segs[row + d] = segs[row + d], segs[row]
+            self._show(row + d)
+
+    def _rows_moved(self, *_):
+        order = [int(self.list.item(i).text().split(".", 1)[0]) - 1 for i in range(self.list.count())]
+        self.protocol.segments = [self.protocol.segments[i] for i in order]
+        self._show(self.list.currentRow())
+
+    def _end_changed(self, *_):
+        self.protocol.end_behavior = self.end.currentData()
+        self.protocol.end_value = self.end_value.value()
+        self.end_value.setEnabled(self.protocol.end_behavior == "defined")
+        self._timer.start()
+
+    def update_preview(self):
+        rate = self.ws.profile.sample_rate
+        try:
+            p = self.current()
+            n = total_samples(p, rate)
+            end = p.end_value if p.end_behavior == "defined" else 0.0 if p.end_behavior == "zero" else None
+            t, y = preview(p, rate, points=1500, end_value=end)
+            self.curve.setData(t, y)
+            lo, hi = p.value_range()
+            self.info.setText(f"{fmt_duration(n / rate)}   {n:,} samples per channel   range {lo:g} … {hi:g} {self.unit}")
+        except Exception as exc:
+            self.curve.setData([], [])
+            self.info.setText(f"Cannot preview: {exc}")
+
+    def current(self) -> Protocol:
+        p = self.protocol.copy()
+        p.output_channel = self.channel.currentData() or ""
+        p.record = self.record.isChecked()
+        return p
+
+    def run(self):
+        p = self.current()
+        p.trial_type = self.ws.trial_type
+        try:
+            self.ws.run_protocol(p)
+            self.msg.setText("")
+        except WorkstationError as exc:
+            self.msg.setText(str(exc))
+
+    def update_state(self, armed, active):
+        self.run_b.setEnabled(armed and not active)
+
+
+# ===========================================================================
+class LibraryTab(QWidget):
+    open_in_builder = Signal(object)
+    run_protocol = Signal(object)
+
+    def __init__(self, ws, theme, parent=None):
+        super().__init__(parent)
+        self.ws = ws
+        self.lib = ws.library
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(10)
+        card = Card("Saved protocols")
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(lambda *_: self._open())
+        self.list.currentRowChanged.connect(self._show)
+        card.body.addWidget(self.list, 1)
+        card.body.addWidget(label(f"Folder: {self.lib.folder}", "faint", wrap=True))
+        lay.addWidget(card, 3)
+        side = Card("Details")
+        self.detail = label("", "muted", wrap=True)
+        side.body.addWidget(self.detail)
+        grid = QGridLayout()
+        for i, (text, fn, name) in enumerate((("Open in Builder", self._open, "primary"), ("Run", self._run, "run"),
+                                              ("Favourite", self._fav, ""), ("Duplicate", self._dup, ""),
+                                              ("Rename…", self._rename, ""), ("Delete", self._delete, ""),
+                                              ("Import…", self._import, ""), ("Export…", self._export, ""))):
+            b = QPushButton(text)
+            if name:
+                b.setObjectName(name)
+            b.clicked.connect(fn)
+            grid.addWidget(b, i // 2, i % 2)
+        side.body.addLayout(grid)
+        side.body.addStretch(1)
+        lay.addWidget(side, 2)
+        self.refresh()
+
+    def refresh(self, select=None):
+        self.list.clear()
+        favs = self.lib.favorites()
+        for n in self.lib.names():
+            it = QListWidgetItem(("★  " if n in favs else "    ") + n)
+            it.setData(256, n)
+            self.list.addItem(it)
+            if n == select:
+                self.list.setCurrentItem(it)
+
+    def _name(self):
+        it = self.list.currentItem()
+        return it.data(256) if it else None
+
+    def _show(self, *_):
+        n = self._name()
+        if not n:
+            self.detail.setText("Select a protocol.")
+            return
+        p = self.lib.load(n)
+        segs = "\n".join(f"• {s.describe()}" for s in p.segments[:8]) + ("\n…" if len(p.segments) > 8 else "")
+        self.detail.setText(f"{p.name}\nVersion {p.version}, modified {p.modified or '—'}\n"
+                            f"Record with protocol: {'yes' if p.record else 'no'}\n\n{segs}")
+
+    def _open(self):
+        n = self._name()
+        if n:
+            self.open_in_builder.emit(self.lib.load(n))
+
+    def _run(self):
+        n = self._name()
+        if n:
+            self.run_protocol.emit(self.lib.load(n))
+
+    def _fav(self):
+        n = self._name()
+        if n:
+            self.lib.set_favorite(n, n not in self.lib.favorites())
+            self.refresh(n)
+
+    def _dup(self):
+        n = self._name()
+        if n:
+            self.refresh(self.lib.duplicate(n))
+
+    def _rename(self):
+        n = self._name()
+        if n:
+            new, ok = QInputDialog.getText(self, "Rename protocol", "New name", text=n)
+            if ok and new.strip() and new.strip() != n:
+                try:
+                    self.lib.rename(n, new.strip())
+                    self.refresh(new.strip())
+                except FileExistsError as exc:
+                    QMessageBox.warning(self, "Rename protocol", str(exc))
+
+    def _delete(self):
+        n = self._name()
+        if n and QMessageBox.question(self, "Delete protocol", f"Delete '{n}' from the library?") == QMessageBox.Yes:
+            self.lib.delete(n)
+            self.refresh()
+
+    def _import(self):
+        fn, _ = QFileDialog.getOpenFileName(self, "Import protocol", "", "Protocol (*.json)")
+        if fn:
+            try:
+                self.refresh(self.lib.import_file(Path(fn)))
+            except Exception as exc:
+                QMessageBox.warning(self, "Import protocol", f"Could not import: {exc}")
+
+    def _export(self):
+        n = self._name()
+        if n:
+            fn, _ = QFileDialog.getSaveFileName(self, "Export protocol", f"{n}.json", "Protocol (*.json)")
+            if fn:
+                self.lib.export_file(n, Path(fn))
+
+
+# ===========================================================================
+class RecordingTab(QWidget):
+    open_file = Signal(object)
+
+    def __init__(self, ws, theme, parent=None):
+        super().__init__(parent)
+        self.ws = ws
+        o = ws.record_options
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(10)
+        opt = Card("Recording mode")
+        f = _form()
+        self.mode = QComboBox()
+        for k, v in (("continuous", "Continuous (until stopped)"), ("timed", "Timed"), ("repeated", "Repeated")):
+            self.mode.addItem(v, k)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(o.mode)))
+        self.duration = spin(o.duration_s, 0.01, 86400, 3, "s")
+        self.count = ispin(o.repeat_count, 1, 100000, "files")
+        self.interval = spin(o.interval_s, 0, 86400, 2, "s")
+        self.pre = spin(o.pre_record_s, 0, 60, 3, "s")
+        self.post = spin(o.post_record_s, 0, 60, 3, "s")
+        for text, w in (("Manual recording", self.mode), ("Duration", self.duration), ("Number of files", self.count),
+                        ("Pause between files", self.interval), ("Pre-record", self.pre),
+                        ("Post-record (protocols)", self.post)):
+            f.addRow(text, w)
+            (w.currentIndexChanged if isinstance(w, QComboBox) else w.valueChanged).connect(self._apply)
+        opt.body.addLayout(f)
+        opt.body.addWidget(label("Pre-record uses samples already in memory. Pauses between repeated files are "
+                                 "software-timed; each file's own range is sample-exact.", "faint", wrap=True))
+        opt.body.addStretch(1)
+        lay.addWidget(opt, 2)
+        st = Card("Current recording")
+        self.status = label("", "", wrap=True)
+        st.body.addWidget(self.status)
+        st.body.addStretch(1)
+        lay.addWidget(st, 2)
+        files = Card("Files of this pipette")
+        self.files = QListWidget()
+        self.files.itemDoubleClicked.connect(lambda it: self.open_file.emit(Path(it.data(256))))
+        files.body.addWidget(self.files, 1)
+        fb = QHBoxLayout()
+        o_b, f_b, r_b = QPushButton("Open in Data Viewer"), QPushButton("Show folder"), QPushButton("Refresh")
+        o_b.clicked.connect(lambda: self.files.currentItem() and self.open_file.emit(Path(self.files.currentItem().data(256))))
+        f_b.clicked.connect(self._show_folder)
+        r_b.clicked.connect(self.refresh_files)
+        for b in (o_b, f_b, r_b):
+            fb.addWidget(b)
+        fb.addStretch(1)
+        files.body.addLayout(fb)
+        lay.addWidget(files, 3)
+        self._apply()
+        self.refresh_files()
+
+    def _apply(self, *_):
+        o = self.ws.record_options
+        o.mode = self.mode.currentData()
+        o.duration_s, o.repeat_count, o.interval_s = self.duration.value(), self.count.value(), self.interval.value()
+        o.pre_record_s, o.post_record_s = self.pre.value(), self.post.value()
+        self.duration.setEnabled(o.mode != "continuous")
+        self.count.setEnabled(o.mode == "repeated")
+        self.interval.setEnabled(o.mode == "repeated")
+
+    def refresh_files(self):
+        self.files.clear()
+        folder = self.ws.experiment.folder()
+        if not folder.exists():
+            return
+        for p in sorted(folder.glob("*.tdms"), key=os.path.getmtime, reverse=True)[:200]:
+            it = QListWidgetItem(f"{p.name}    {p.stat().st_size / 1e6:.1f} MB")
+            it.setData(256, str(p))
+            self.files.addItem(it)
+
+    def _show_folder(self):
+        folder = self.ws.experiment.folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def update_state(self):
+        rec = self.ws.recording.active
+        last = self.ws.recording.last_session
+        if rec is not None:
+            self.status.setText(f"Recording {rec.name}\nOwner: {rec.owner}   Mode: {rec.mode}\n"
+                                f"Duration {fmt_duration(rec.duration())}   {rec.queued_samples:,} samples\n"
+                                f"Data integrity: {rec.integrity}")
+        elif last is not None:
+            self.status.setText(f"Not recording.\nLast file: {last.name} ({last.status}, {last.integrity})")
+        else:
+            self.status.setText(f"Not recording.\nNext file: {self.ws.next_file_name()}")
+
+
+# ===========================================================================
+class MetadataTab(QWidget):
+    saved = Signal()
+    custom_requested = Signal()
+
+    def __init__(self, ws, theme, parent=None):
+        super().__init__(parent)
+        self.ws = ws
+        self.fields = {}
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        for g in ("experiment", "pipette", "electrolyte", "lipid", "peptide"):
+            card = Card(GROUP_LABELS[g])
+            f = _form()
+            for key, lbl, _inh in METADATA_SCHEMA[g]:
+                e = QLineEdit()
+                self.fields[(g, key)] = e
+                f.addRow(lbl, e)
+            card.body.addLayout(f)
+            card.body.addStretch(1)
+            row.addWidget(card, 1)
+        outer.addLayout(row, 1)
+        b = QHBoxLayout()
+        b.addWidget(label("Every recording stores a snapshot of these values; changes while monitoring are "
+                          "logged with their sample index.", "faint"))
+        b.addStretch(1)
+        custom = QPushButton("Custom fields…")
+        custom.clicked.connect(self.custom_requested)
+        save = QPushButton("Save metadata", objectName="primary")
+        save.clicked.connect(self.save)
+        b.addWidget(custom)
+        b.addWidget(save)
+        outer.addLayout(b)
+        self.load()
+
+    def load(self):
+        md = self.ws.experiment.metadata
+        for (g, k), e in self.fields.items():
+            e.setText(str(md.get(g, {}).get(k, "")))
+
+    def save(self):
+        em = self.ws.experiment
+        md = em.snapshot()
+        for (g, k), e in self.fields.items():
+            v = e.text().strip()
+            if (g, k) == ("pipette", "number"):
+                try:
+                    v = int(v)
+                except ValueError:
+                    v = em.pipette
+            md[g][k] = v
+        em.update(md, self.ws.sample_index if self.ws.monitoring else None)
+        self.saved.emit()

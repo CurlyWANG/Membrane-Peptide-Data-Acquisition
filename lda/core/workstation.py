@@ -1,0 +1,497 @@
+"""Workstation: the single entry point the UI talks to.
+
+Coordinates hardware, acquisition, output, recording, protocols and the experiment
+manager. Methods are called from the UI thread; engine callbacks arriving from
+worker threads only touch thread-safe state or queue work for poll().
+"""
+from __future__ import annotations
+
+import collections
+import json
+import logging
+import shutil
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from .. import __version__
+from ..hardware import HardwareError, backend_class
+from ..hardware.config import HardwareProfile, default_profile
+from ..protocols.library import ProtocolLibrary
+from ..protocols.models import Protocol
+from ..protocols.parameter_sweep import ParameterSweep
+from ..storage.file_manager import ExperimentManager
+from .acquisition import AcquisitionEngine
+from .event_bus import EventBus
+from .models import ProtocolState
+from .output import OutputEngine, OutputError
+from .protocol_engine import ProtocolEngine, ProtocolError
+from .recording import RecordingEngine
+
+log = logging.getLogger(__name__)
+
+
+class WorkstationError(RuntimeError):
+    pass
+
+
+@dataclass
+class RecordOptions:
+    mode: str = "continuous"        # continuous | timed | repeated
+    duration_s: float = 10.0
+    repeat_count: int = 3
+    interval_s: float = 5.0         # gap between the end of one file and the start of the next
+    pre_record_s: float = 0.0
+    post_record_s: float = 0.0
+
+
+class Workstation:
+    def __init__(self, profile: Optional[HardwareProfile] = None, data_root: Optional[Path] = None,
+                 library_dir: Optional[Path] = None):
+        self.bus = EventBus()
+        self.output = OutputEngine(self.bus)
+        self.acquisition = AcquisitionEngine(self.bus)
+        self.recording = RecordingEngine(self.bus)
+        self.protocols = ProtocolEngine(self.bus, self.output, self.recording)
+        self.acquisition.add_sink(self.recording.consume)
+        self.acquisition.add_sink(self.protocols.on_block)
+
+        self.profile = profile or default_profile()
+        root = Path(data_root) if data_root else Path.home() / "LDA-Data" / "Simulated"
+        self.experiment = ExperimentManager(root, simulated=self.profile.simulated)
+        self.library = ProtocolLibrary(library_dir or Path.home() / ".lda-protocols")
+        self.sweep = ParameterSweep()
+        self.record_options = RecordOptions()
+        self.trial_type = "IV"
+
+        self.backend = None
+        self.sim_model = None                 # SimModel shared by simulated backends (set by the UI)
+        self.device_info = None
+        self.monitoring = False
+        self.last_error = ""
+        self.disk_free: Optional[int] = None
+        self.disk_total: Optional[int] = None
+        self._disk_checked = 0.0
+        self._deferred: collections.deque = collections.deque()
+        self._sweep_auto: Optional[dict] = None
+        self._repeat: Optional[dict] = None
+        self._run_history: collections.deque = collections.deque(maxlen=200)
+
+        self.bus.subscribe("acquisition.error", self._on_acquisition_error)
+        self.bus.subscribe("recording.error", self._on_recording_error)
+        self.bus.subscribe("recording.data_lost", self._on_recording_error)
+        self.bus.subscribe("output.changed", self._on_output_changed)
+        self.bus.subscribe("recording.finished", self._on_recording_finished)
+        self.bus.subscribe("protocol.state", self._on_protocol_state)
+
+    # ==================================================================
+    # Configuration
+    # ==================================================================
+    @property
+    def simulated(self) -> bool:
+        return self.profile.simulated
+
+    def set_profile(self, profile: HardwareProfile) -> None:
+        if self.monitoring:
+            raise WorkstationError("Stop monitoring before changing the hardware configuration.")
+        errs = profile.validate()
+        if errs:
+            raise WorkstationError("\n".join(errs))
+        self.profile = profile
+        self.experiment.simulated = profile.simulated
+        self.bus.publish("profile.changed", profile)
+
+    def set_amplifier(self, **changes) -> list[str]:
+        """Update amplifier settings (alpha, beta, filter_khz) while running.
+
+        Linked channel scales are re-derived. The change is logged as an event and as a
+        marker (with the new scales) in the active recording; raw DAQ volts in the file are
+        unaffected, so earlier and later samples can each be rescaled correctly.
+        """
+        amp = self.profile.amplifier
+        old = {k: getattr(amp, k) for k in changes}
+        for k, v in changes.items():
+            setattr(amp, k, v)
+        changed = amp.apply_to(self.profile.channels)
+        diff = ", ".join(f"{k} {old[k]:g} → {changes[k]:g}" for k in changes if old[k] != changes[k])
+        if diff:
+            scales = {c.id: c.scale for c in self.profile.channels}
+            sample = self.acquisition.next_index if self.monitoring else None
+            self.recording.add_marker(sample, "amplifier_change", diff, {"scales": scales})
+            self.add_event("Amplifier changed", diff, sample, internal=True)
+        return changed
+
+    def discover(self):
+        return backend_class(self.profile.backend).discover()
+
+    # ==================================================================
+    # Monitoring
+    # ==================================================================
+    def start_monitoring(self) -> None:
+        if self.monitoring:
+            return
+        p = self.profile
+        devices = self.discover()
+        dev = next((d for d in devices if d.name == p.device), None)
+        if dev is None:
+            if p.simulated:
+                dev = devices[0] if devices else None
+            else:
+                found = ", ".join(d.name for d in devices) or "none"
+                raise WorkstationError(
+                    f"Device '{p.device}' was not found (NI devices found: {found}). Check the driver and "
+                    f"cabling, or switch to the Simulation profile. LDA Studio never substitutes simulated "
+                    f"data for a missing device.")
+        errs = p.validate(dev)
+        if errs:
+            raise WorkstationError("Hardware configuration is invalid:\n" + "\n".join(errs))
+        self.device_info = dev
+        cls = backend_class(p.backend)
+        self.backend = cls(p, model=self.sim_model) if p.simulated else cls(p)
+        self.output.configure(p)
+        self.recording.configure(p, self.acquisition, self._root_props())
+        self.protocols.configure(p)
+        try:
+            self.acquisition.start(self.backend, p, self.output)
+        except HardwareError as exc:
+            raise WorkstationError(str(exc)) from exc
+        self.monitoring = True
+        self.last_error = ""
+        self.bus.publish("monitoring", True)
+
+    def stop_monitoring(self, reason: str = "monitoring stopped") -> None:
+        if not self.monitoring:
+            return
+        self._sweep_auto = None
+        self._repeat = None
+        self.protocols.stop(reason)
+        self.recording.stop(reason)
+        if self.output.outputs and self.acquisition.running:
+            self.output.disarm(reason)
+            time.sleep(min(1.0, self.profile.ao_lead_ms / 1000.0 + 0.06))  # let safe values play out
+        self.acquisition.stop()
+        self.recording.force_finish(reason)
+        if self.backend is not None and self.output.outputs:
+            self.backend.emergency_safe(self.output.safe_raw())
+        if self.protocols.run and self.protocols.run.state.active:
+            self.protocols.run.state = ProtocolState.ABORTED
+            self.protocols.run.message = reason
+            self.bus.publish("protocol.state", self.protocols.run)
+        self.monitoring = False
+        self.bus.publish("monitoring", False)
+
+    @property
+    def sample_index(self) -> int:
+        return self.acquisition.next_index
+
+    # ==================================================================
+    # Output
+    # ==================================================================
+    def arm_output(self, armed: bool) -> None:
+        if armed:
+            if not self.monitoring:
+                raise WorkstationError("Start monitoring before arming the output.")
+            self.output.arm()
+            self.add_event("Output armed", "", internal=True)
+        else:
+            self._sweep_auto = None
+            if self.monitoring:
+                self.output.disarm("user")
+            self.add_event("Output disarmed", "Outputs returned to safe values", internal=True)
+
+    def set_output(self, channel_id: str, value: float) -> None:
+        try:
+            self.output.set_hold(channel_id, value, "manual")
+        except OutputError as exc:
+            raise WorkstationError(str(exc)) from exc
+
+    def zero_outputs(self) -> list[str]:
+        """Set every output not driven by a protocol to 0 (requires arming). Returns problems."""
+        if not self.monitoring or not self.output.armed:
+            return ["Output is not armed; outputs are already at their safe values."]
+        problems = []
+        for c in self.output.outputs:
+            try:
+                self.output.set_hold(c.id, 0.0, "zero output")
+            except OutputError as exc:
+                problems.append(f"{c.name}: {exc}")
+        return problems
+
+    def import_image(self, path: Path) -> dict:
+        from ..hardware.cameras.folder_watch import import_image
+        dest, info = import_image(Path(path), self.experiment.folder() / "images")
+        return self.add_event("Image captured", dest.name, extra_info=info)
+
+    def output_value(self, channel_id: str) -> Optional[float]:
+        """Value being generated now (at the newest acquired sample)."""
+        if not self.monitoring:
+            return None
+        return self.output.value_at(channel_id, max(0, self.acquisition.next_index - 1))
+
+    # ==================================================================
+    # Recording
+    # ==================================================================
+    def _root_props(self) -> dict:
+        p = self.profile
+        if p.simulated:
+            sync = "simulated"
+        else:
+            sync = "verified (loopback test confirmed by user)" if p.sync_verified else "unverified"
+        sync_method = getattr(self.backend, "sync_method", "") or f"AO clocked by /{p.device}/ai/SampleClock"
+        return {"app": "LDA Studio", "app_version": __version__, "simulated": p.simulated,
+                "backend": p.backend, "device": p.device, "hardware_profile": p.name,
+                "hardware_json": json.dumps(p.to_dict(), ensure_ascii=False),
+                "sync_method": sync_method, "sync_status": sync}
+
+    def _metadata_snapshot(self, mode: str, protocol: Optional[Protocol] = None) -> dict:
+        md = self.experiment.snapshot()
+        a, p = self.profile.amplifier, self.profile
+        md["acquisition"] = {
+            "sampling_rate": p.sample_rate, "amplifier": a.model, "alpha": a.alpha, "beta": a.beta,
+            "filter_khz": a.filter_khz, "command_mv_per_v": a.command_mv_per_v, "hardware_profile": p.name,
+            "device": p.device, "recording_mode": mode,
+            "channels": [{"id": c.id, "name": c.name, "physical": c.physical, "direction": c.direction,
+                          "unit": c.unit, "scale": c.scale, "offset": c.offset, "role": c.role}
+                         for c in p.inputs() + p.outputs()],
+        }
+        if protocol is not None:
+            md["acquisition"]["protocol"] = protocol.name
+        return md
+
+    def next_file_name(self, trial_type: Optional[str] = None) -> str:
+        return self.experiment.next_file(trial_type or self.trial_type).name
+
+    def start_recording(self, trial_type: Optional[str] = None) -> None:
+        if not self.monitoring:
+            raise WorkstationError("Start monitoring before recording.")
+        active = self.recording.active
+        if active is not None:
+            if active.owner == "protocol":
+                self.recording.transfer_to_manual()
+                self.add_event("Recording", f"{active.name} continues as a manual recording", internal=True)
+                return
+            raise WorkstationError("A recording is already running.")
+        self._check_disk()
+        opts = self.record_options
+        mode = opts.mode
+        trial = trial_type or self.trial_type
+        path = self.experiment.claim_file(trial)
+        try:
+            s = self.recording.create(path, "manual", mode, self._metadata_snapshot(mode),
+                                      {"trial_type": trial})
+        except Exception as exc:
+            raise WorkstationError(f"Could not create {path.name}: {exc}") from exc
+        rate = self.profile.sample_rate
+        start = max(0, self.acquisition.next_index - int(opts.pre_record_s * rate))
+        end = None
+        if mode in ("timed", "repeated"):
+            end = self.acquisition.next_index + int(round(opts.duration_s * rate))
+        self.recording.begin(s, start, end)
+        if mode == "repeated":
+            if self._repeat is None:
+                self._repeat = {"remaining": max(0, opts.repeat_count - 1), "session": s, "due": None,
+                                "trial": trial}
+            else:
+                self._repeat["session"] = s
+        self.add_event("Recording started", path.name, internal=True)
+
+    def stop_recording(self, reason: str = "user") -> None:
+        self._repeat = None
+        s = self.recording.stop(reason)
+        if s is not None:
+            self.add_event("Recording stopped", s.name, internal=True)
+
+    # ==================================================================
+    # Protocols
+    # ==================================================================
+    def run_protocol(self, protocol: Protocol) -> str:
+        self._check_disk(force=True)
+        self.protocols.pre_record_s = self.record_options.pre_record_s
+        self.protocols.post_record_s = self.record_options.post_record_s
+
+        def create_session(proto: Protocol, snap: dict):
+            path = self.experiment.claim_file(proto.trial_type)
+            return self.recording.create(path, "protocol", "protocol",
+                                         self._metadata_snapshot("protocol", proto),
+                                         {"trial_type": proto.trial_type, "protocol_name": proto.name})
+        try:
+            run = self.protocols.start(protocol, self.monitoring, self.disk_free, create_session)
+        except ProtocolError as exc:
+            raise WorkstationError(str(exc)) from exc
+        except Exception as exc:  # file creation and similar
+            raise WorkstationError(f"Protocol not started: {exc}") from exc
+        return run.run_id
+
+    def stop_protocol(self) -> None:
+        self._sweep_auto = None
+        self.protocols.stop("user")
+
+    def run_sweep_current(self, channel_id: str) -> str:
+        return self.run_protocol(self.sweep.protocol(channel_id))
+
+    def start_sweep_auto(self, channel_id: str) -> None:
+        run_id = self.run_sweep_current(channel_id)
+        self._sweep_auto = {"channel": channel_id, "run_id": run_id, "due": None}
+
+    @property
+    def sweep_auto_running(self) -> bool:
+        return self._sweep_auto is not None
+
+    def cancel_sweep_auto(self) -> None:
+        self._sweep_auto = None
+
+    # ==================================================================
+    # Safety
+    # ==================================================================
+    def stop_all(self) -> None:
+        """Stop protocol, end recording, return outputs to safe values and disarm."""
+        self._sweep_auto = None
+        self._repeat = None
+        self.protocols.stop("stop all")
+        self.recording.stop("stop all")
+        if self.monitoring:
+            self.output.disarm("stop all")
+        self.add_event("Stop all", "Protocol stopped, recording ended, outputs set to safe values", internal=True)
+
+    def _on_acquisition_error(self, _topic, payload) -> None:
+        msg = payload.get("message", "Acquisition error")
+        self.last_error = msg
+        self._sweep_auto = None
+        self._repeat = None
+        self.protocols.fail(msg)
+        self.recording.force_finish("hardware error")
+        self.output.armed = False
+        self.monitoring = False
+        self._deferred.append(("event", "Hardware error", msg, payload.get("sample")))
+        self.bus.publish("monitoring", False)
+
+    def _on_recording_error(self, _topic, payload) -> None:
+        s = payload.get("session")
+        run = self.protocols.run
+        if run and run.state.active and (run.session is s or run.marked_session is s):
+            self.protocols.stop("recording error")
+        self._deferred.append(("event", "Recording problem", payload.get("message", ""), None))
+
+    def _on_output_changed(self, _topic, payload) -> None:
+        label = f"{payload['name']} → {payload['value']:g} {payload['unit']} ({payload['source']})"
+        self.recording.add_marker(payload["sample"], "output_change", label,
+                                  {"channel": payload["channel"], "value": payload["value"]})
+        self._deferred.append(("event", "Output changed", label, payload["sample"]))
+
+    def _on_protocol_state(self, _topic, run) -> None:
+        if run.state == ProtocolState.RUNNING:
+            where = f" → {run.recording_name}" if run.recording_name else ""
+            self._deferred.append(("event", "Protocol started", f"{run.protocol.name}{where}", run.start_sample))
+
+    def _on_recording_finished(self, _topic, s) -> None:
+        self._deferred.append(("recording_finished", s))
+
+    # ==================================================================
+    # Events & housekeeping
+    # ==================================================================
+    def add_event(self, kind: str, description: str = "", sample: Optional[int] = None,
+                  internal: bool = False, extra_info: Optional[dict] = None) -> dict:
+        if sample is None and self.monitoring:
+            sample = self.acquisition.next_index
+        rec = self.recording.active
+        extra = {"source": "system" if internal else "user"}
+        if extra_info:
+            extra.update(extra_info)
+        ev = self.experiment.add_event(kind, description, sample, rec.name if rec else None, extra)
+        if rec is not None and not internal:
+            self.recording.add_marker(sample, "event", kind, {"description": description, "event_id": ev["id"]})
+        self.bus.publish("event.added", ev)
+        return ev
+
+    def _check_disk(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and now - self._disk_checked < 5:
+            return
+        self._disk_checked = now
+        p = self.experiment.data_root
+        while not p.exists() and p != p.parent:
+            p = p.parent
+        try:
+            du = shutil.disk_usage(p)
+            self.disk_free, self.disk_total = du.free, du.total
+        except OSError:
+            self.disk_free = self.disk_total = None
+
+    def poll(self) -> None:
+        """Housekeeping on the UI thread (~10 Hz). Nothing time-critical happens here."""
+        self._check_disk()
+        while self._deferred:
+            item = self._deferred.popleft()
+            if item[0] == "event":
+                _, kind, desc, sample = item
+                self.add_event(kind, desc, sample, internal=True)
+            elif item[0] == "recording_finished":
+                s = item[1]
+                self.bus.publish("ui.recording_finished", s)
+                rep = self._repeat
+                if rep and rep.get("session") is s:
+                    if rep["remaining"] > 0 and s.status == "completed" and s.stop_reason == "":
+                        rep["due"] = time.time() + self.record_options.interval_s
+                    else:
+                        self._repeat = None
+        while self.protocols.finished_runs:
+            run = self.protocols.finished_runs.popleft()
+            self._run_history.append(run)
+            self.experiment.log_protocol_run({
+                "run_id": run.run_id, "name": run.protocol.name, "state": run.state.value,
+                "start_sample": run.start_sample, "end_sample": run.end_sample,
+                "recording": run.recording_name, "message": run.message, "protocol": run.snapshot})
+            self.add_event(f"Protocol {run.state.value.lower()}", run.protocol.name, run.end_sample, internal=True)
+            auto = self._sweep_auto
+            if auto and auto.get("run_id") == run.run_id:
+                self.sweep.completed.add(self.sweep.index)
+                if run.state == ProtocolState.COMPLETED and self.sweep.next():
+                    auto["due"] = time.time() + self.sweep.settings.interval
+                    self.bus.publish("sweep.changed", self.sweep)
+                else:
+                    self._sweep_auto = None
+                    self.bus.publish("sweep.changed", self.sweep)
+        now = time.time()
+        auto = self._sweep_auto
+        if auto and auto.get("due") and now >= auto["due"] and not self.protocols.active:
+            try:
+                auto["run_id"] = self.run_sweep_current(auto["channel"])
+                auto["due"] = None
+            except WorkstationError as exc:
+                self._sweep_auto = None
+                self.bus.publish("ui.error", f"Automatic sweep stopped: {exc}")
+        rep = self._repeat
+        if rep and rep.get("due") and now >= rep["due"] and self.recording.active is None and self.monitoring:
+            rep["remaining"] -= 1
+            rep["due"] = None
+            try:
+                self.start_recording(rep["trial"])
+            except WorkstationError as exc:
+                self._repeat = None
+                self.bus.publish("ui.error", f"Repeated recording stopped: {exc}")
+
+    def status(self) -> dict:
+        acq = self.acquisition
+        rec = self.recording.active
+        run = self.protocols.run
+        return {
+            "monitoring": self.monitoring,
+            "simulated": self.simulated,
+            "sample_index": acq.next_index,
+            "rate": self.profile.sample_rate,
+            "n_inputs": len(self.profile.inputs()),
+            "input_fill": acq.stats.get("input_fill", 0.0),
+            "saturated": acq.stats.get("saturated", set()),
+            "armed": self.output.armed,
+            "recording": rec,
+            "protocol": run,
+            "disk_free": self.disk_free,
+            "error": self.last_error,
+        }
+
+    def shutdown(self) -> None:
+        try:
+            self.stop_monitoring("application closed")
+        except Exception:
+            log.exception("Shutdown failed")

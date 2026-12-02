@@ -1,0 +1,84 @@
+"""LDA Studio entry point.
+
+    python main.py                 # last used hardware profile (Simulation on first start)
+    python main.py --simulation    # force the Simulation profile for this session
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="LDA Studio")
+    ap.add_argument("--simulation", action="store_true", help="use the Simulation profile for this session")
+    ap.add_argument("--profile", type=Path, help="hardware profile JSON to load")
+    args = ap.parse_args(argv)
+
+    from lda import APP_NAME, paths
+    log_path = paths.setup_logging()
+    log = logging.getLogger("lda")
+
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtWidgets import QApplication
+    import pyqtgraph as pg
+
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName(APP_NAME)
+    pg.setConfigOptions(antialias=False, useOpenGL=False)
+
+    from lda.core.workstation import RecordOptions, Workstation
+    from lda.hardware.config import HardwareProfile, default_profile
+    from lda.ui.main_window import MainWindow
+
+    settings = QSettings(str(paths.config_dir() / "settings.ini"), QSettings.IniFormat)
+
+    profile = None
+    current = paths.hardware_dir() / "current.json"
+    source = args.profile or (current if current.exists() else None)
+    if source and not args.simulation:
+        try:
+            profile = HardwareProfile.load(source)
+        except Exception as exc:
+            log.error("Could not load hardware profile %s: %s", source, exc)
+    if profile is None:
+        profile = default_profile("simulated")
+    # alpha.3 colours: blue voltage, purple current (only if the user never changed them)
+    for c in profile.channels:
+        new = {"#2563A8": "#1F5FC8", "#C2410C": "#8E35CF"}.get(c.color.upper()) if c.role in ("Voltage", "Current") else None
+        if new:
+            c.color = new
+    profile.save(current)
+
+    key = "sim" if profile.simulated else "real"
+    data_root = Path(settings.value(f"data/root_{key}") or paths.default_data_root(profile.simulated))
+    ws = Workstation(profile, data_root=data_root, library_dir=paths.protocols_dir())
+    try:
+        state = json.loads(settings.value("experiment/state") or "{}")
+        root_for_mode = ws.experiment.data_root
+        ws.experiment.restore(state)
+        ws.experiment.data_root = root_for_mode
+        ws.experiment.simulated = profile.simulated
+        ws.trial_type = settings.value("experiment/trial_type") or ws.trial_type
+        opts = json.loads(settings.value("recording/options") or "{}")
+        ws.record_options = RecordOptions(**{k: v for k, v in opts.items() if k in RecordOptions.__dataclass_fields__})
+    except Exception as exc:
+        log.warning("Could not restore previous session: %s", exc)
+    ws.library.install_examples(ROOT / "examples" / "protocols")
+
+    win = MainWindow(ws, settings)
+    win.show()
+    log.info("%s started (log: %s)", APP_NAME, log_path)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,28 @@
+{
+  "name": "Seal test 10 mV",
+  "kind": "custom",
+  "output_channel": "ao_cmd",
+  "segments": [
+    {
+      "type": "square",
+      "params": {
+        "amplitude": 5,
+        "offset": 5,
+        "frequency": 20,
+        "duty": 50,
+        "phase": 0,
+        "duration": 2
+      }
+    }
+  ],
+  "record": false,
+  "end_behavior": "zero",
+  "end_value": 0.0,
+  "trial_type": "EP",
+  "notes": "",
+  "favorite": false,
+  "version": 1,
+  "id": "833b3117a421",
+  "modified": "",
+  "schema": "lda-protocol/1"
+}

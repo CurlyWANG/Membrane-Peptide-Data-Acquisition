@@ -1,0 +1,10 @@
+# Normalise line endings in the repository; check out Windows scripts with CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.command text eol=lf
+*.png binary
+*.jpg binary
+*.tif binary
+*.tdms binary
+*.zip binary
