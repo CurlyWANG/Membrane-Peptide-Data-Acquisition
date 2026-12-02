@@ -6,7 +6,8 @@
 
 ## [未发布]
 
-（暂无）
+### 文档
+- 代码上传到 GitHub 公开仓库 https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition 。README 和 `docs/VERSIONING.md` §7、§9 改为新地址；下载不需要登录，原来关于登录和 token 的说明已删除。程序代码没有改动，版本号不变。
 
 ---
 

@@ -115,7 +115,7 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 
 ## 7. 在实验室 Windows 电脑上安装和更新程序
 
-代码保存在 GitHub 私有仓库 `MrWZ93/LDA-Studio` 中：https://github.com/MrWZ93/LDA-Studio 。以下三种方式任选其一。
+代码保存在 GitHub 公开仓库 `CurlyWANG/Membrane-Peptide-Data-Acquisition` 中：https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition 。仓库是公开的，下载和更新都**不需要登录 GitHub**。以下三种方式任选其一。
 
 **方式 A：git clone（推荐）**
 优点：更新只需一条命令，程序能检测本地有没有改动。
@@ -123,21 +123,21 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 2. 在要放程序的位置打开 PowerShell，运行：
 
    ```
-   git clone https://github.com/MrWZ93/LDA-Studio.git
+   git clone https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition.git LDA-Studio
    ```
 
-   第一次会弹出浏览器窗口，要求登录 GitHub。
+   最后的 `LDA-Studio` 是本地文件夹名，可以换成别的名字。
 3. 进入 `LDA-Studio` 文件夹，双击 `run_windows.bat`。第一次运行会创建 `.venv` 并安装依赖，需要联网，耗时几分钟。
 4. 以后更新：在程序文件夹里运行 `git pull`，然后启动程序。
    - 要使用某个指定版本：`git switch --detach v1.0.0-alpha.6`；
    - 回到最新版本：`git switch main`。
 
 **方式 B：下载 ZIP（不需要安装 git）**
-1. 用浏览器登录 github.com，打开仓库页面。
+1. 用浏览器打开仓库页面（不需要登录）。
 2. 下载：
    - 最新版本：点绿色的 **Code** 按钮 → **Download ZIP**；
    - 指定版本：点 **Tags**，选择版本，再下载 ZIP。
-3. 解压到**一个新文件夹**，例如 `LDA-Studio-1.0.0-alpha.6`，不要覆盖旧版本。然后双击 `run_windows.bat`。
+3. 解压到**一个新文件夹**，不要覆盖旧版本。解压出的文件夹名类似 `Membrane-Peptide-Data-Acquisition-main`，可以改名，例如 `LDA-Studio-1.0.0-alpha.6`。然后双击 `run_windows.bat`。
 4. 从 alpha.6 起，程序能从 ZIP 中读出提交号，数据文件照常记录；`app_commit_dirty` 显示 `unknown`。
 
 **方式 C：U 盘拷贝**
@@ -145,12 +145,9 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 
 无论用哪种方式，启动后都打开 Help → About，确认版本号和提交号与预期一致。
 
-**共用电脑的注意事项**
-- 用浏览器下载 ZIP 后，退出 GitHub 登录。
-- 用 git clone 时，登录信息会保存在 Windows 凭据管理器里，之后能使用这台电脑的人都可以访问你的 GitHub 账号。更安全的做法：
-  1. 在 GitHub 上依次进入 Settings → Developer settings → Fine-grained tokens，生成一个 token：只授权 `LDA-Studio` 这一个仓库，权限选 Contents: Read-only；
-  2. clone 时选择用 token 登录，代替账号密码。
-- 不再使用这台电脑时，在 GitHub 上删除这个 token 即可。
+**注意事项**
+- 实验室电脑只下载、不上传，所以不要在上面登录 GitHub，也不要保存 GitHub 账号或 token。修改代码和上传只在你自己的电脑上做。
+- 仓库是公开的，任何人都能看到代码、文档和提交记录，包括提交者的名字和邮箱。不要把实验数据、密码或含个人信息的文件提交进仓库。实验数据（`*.tdms`）已在 `.gitignore` 中排除。
 
 ## 8. 实验室测试后的反馈
 
@@ -171,4 +168,5 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
   两者的提交时间是补录的时间，版本的实际日期以 CHANGELOG 为准。
 - alpha.1 和 alpha.2 的源代码没有保存，只有 CHANGELOG 中的文字记录。
 - alpha.5 之前录制的文件没有 `app_commit` 属性，只能通过 `app_version` 对应版本。
-- 从 alpha.6 起，代码同步保存在 GitHub 私有仓库中（包括全部版本标签）。
+- 2026-12-02（alpha.6 发布后）起，代码同步保存在 GitHub 公开仓库 `CurlyWANG/Membrane-Peptide-Data-Acquisition` 中，包括全部版本标签。
+  - 建仓库时 GitHub 自动生成了一个只有两行 README 的初始提交。这个提交已合并进 `main`，没有删除；合并时保留本项目的 README。

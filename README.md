@@ -12,8 +12,9 @@ on real hardware. Do not use it on experiments before `docs/HARDWARE_VALIDATION.
 
 ## Get the code
 
-Private GitHub repository `MrWZ93/LDA-Studio`: `git clone https://github.com/MrWZ93/LDA-Studio.git`, or
-Code → Download ZIP on GitHub. Installing and updating on the lab PC: [docs/VERSIONING.md](docs/VERSIONING.md) §7.
+Public GitHub repository https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition (no login needed to download):
+`git clone https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition.git LDA-Studio`, or Code → Download ZIP.
+Installing and updating on the lab PC: [docs/VERSIONING.md](docs/VERSIONING.md) §7.
 
 ## Start
 
