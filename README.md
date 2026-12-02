@@ -41,6 +41,24 @@ Existing files are never overwritten.
 Settings, hardware profiles, protocol library and logs: `~/Library/Application Support/LDA Studio` (macOS),
 `%APPDATA%\LDA Studio` (Windows). Help → Open log folder.
 
+## Channels: which AI/AO is what
+
+Hardware (left bar; stop monitoring first) opens the configuration:
+- **Device**: backend (Simulation or NI-DAQmx), Scan, device name (e.g. Dev1), sampling rate.
+- **Inputs**: one row per analog input. *Name* is free text. *Physical* is the DAQ terminal (ai0…).
+  *Role* says what the signal is (Voltage, Current, Position, Custom): it sets the V/I label and which
+  input Measured Values uses. *Unit*, *Scale* (units per DAQ volt) and *Offset* convert DAQ volts to
+  physical units. *Range* and *Terminal* (RSE / NRSE / Differential) must match the wiring. *Plot* puts
+  channels with the same number in one plot. *Record* decides whether the channel is saved.
+- **Outputs**: one row per analog output (ao0, ao1). Role *Command* = membrane voltage command.
+  *Min/Max* are hard limits in physical units; *Safe value* is what the output returns to.
+- **Amplifier**: which input is the current output and the voltage monitor, which output drives the
+  command, and α / β / command scale (mV per V) / Vm gain. "Apply scaling to channels" writes the scales.
+- **Check**, then **Apply**. "Save profile as…" keeps a named profile (e.g. one per rig).
+
+Default profile: AI0 Membrane Voltage (Voltage, mV, 100 mV/V), AI1 Membrane Current (Current, pA,
+1000 pA/V at α=1, β=1), AO0 Voltage Command (Command, mV, 100 mV/V, limits ±1000 mV, safe 0 mV).
+
 ## Architecture
 
 ```

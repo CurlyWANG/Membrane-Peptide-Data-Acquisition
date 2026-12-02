@@ -62,8 +62,10 @@ class RecordingSession:
     first_wall: Optional[float] = None
     stop_reason: str = ""
     created: float = field(default_factory=time.time)
+    calib: list = field(default_factory=list)      # [[abs_sample or None, {channel_id: [scale, offset]}], ...]
     _buffer: list = field(default_factory=list)
     _buffered: int = 0
+    _buf_start: int = 0
 
     @property
     def name(self) -> str:
@@ -113,8 +115,10 @@ class RecordingEngine:
         with self._lock:
             if self.active:
                 raise RuntimeError("A recording is already active.")
+            calib0 = [[None, {c.id: [c.scale, c.offset] for c in self.ai + self.ao}]]
             props = dict(self.extra_root)
             props.update(root_props)
+            props["calibration_json"] = json.dumps(calib0)
             props.update({
                 "sample_rate": self.rate, "recording_owner": owner, "recording_mode": mode,
                 "metadata_json": json.dumps(metadata, ensure_ascii=False, default=str),
@@ -123,6 +127,7 @@ class RecordingEngine:
             w = TdmsSessionWriter(path, props, self.ai, self.ao, self.rate, self.profile.store_calibrated)
             w.open()                                     # FileExistsError / OSError propagate
             s = RecordingSession(Path(path), owner, mode, w, self.rate)
+            s.calib = calib0
             self._active = s
             self.last_session = s
         self.bus.publish("recording.created", s)
@@ -144,6 +149,22 @@ class RecordingEngine:
             if s.active:
                 s.end_sample = int(end)
         self._maybe_finish_idle(s)
+
+    def protocol_end(self, s: RecordingSession, end: int) -> None:
+        """Set the end of a protocol-owned session, unless the user took it over meanwhile."""
+        with self._lock:
+            if s.active and s.owner == "protocol":
+                s.end_sample = int(end)
+        self._maybe_finish_idle(s)
+
+    def add_calibration(self, sample: Optional[int], params: dict) -> None:
+        """Scale/offset change from sample index `sample` on (e.g. amplifier gain changed)."""
+        with self._lock:
+            s = self.active
+            if not s:
+                return
+            s.calib.append([sample, {k: list(v) for k, v in params.items()}])
+            self._q.put(("calib", s, None, None))
 
     def transfer_to_manual(self) -> Optional[RecordingSession]:
         with self._lock:
@@ -216,9 +237,9 @@ class RecordingEngine:
             s = self._active
             if not s or s.status != "recording" or s.start_sample is None:
                 return
-            if s.next_expected < block.start:
-                self._backfill(s, block.start)
             end = s.end_sample if s.end_sample is not None else math.inf
+            if s.next_expected < min(block.start, end):
+                self._backfill(s, int(min(block.start, end)))
             lo, hi = max(block.start, s.next_expected), min(block.end, end)
             if hi > lo:
                 a, b = lo - block.start, hi - block.start
@@ -270,14 +291,46 @@ class RecordingEngine:
         self.bus.publish("recording.stopping", s)
 
     # ---- writer thread --------------------------------------------------------
+    @property
+    def writer_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    @property
+    def idle(self) -> bool:
+        """True when every queued sample has been written and every session finalized."""
+        return self._q.unfinished_tasks == 0
+
+    def _fail(self, s: RecordingSession, exc: Exception, pending: dict) -> None:
+        log.error("Recording write failed for %s: %s", s.name, exc)
+        was_final = s.status == "finalizing"
+        s.status = "error"
+        s.integrity = "write_error"
+        s.issues.append(f"Write error: {exc}")
+        s.stop_reason = s.stop_reason or "write error"
+        pending.pop(s.id, None)
+        s._buffer.clear()
+        try:
+            s.writer.close()
+        except Exception:
+            pass
+        with self._lock:
+            if self._active is s:
+                self._active = None
+        self.bus.publish("recording.error", {"session": s, "message": f"{s.name}: {exc}"})
+        if was_final:
+            self.bus.publish("recording.finished", s)
+
     def _writer_loop(self) -> None:
         pending: dict[str, RecordingSession] = {}
-        while True:
+        while True:                      # this thread must never die: every path is guarded
             try:
                 item = self._q.get(timeout=self.flush_seconds)
             except queue.Empty:
                 for s in list(pending.values()):
-                    self._flush(s)
+                    try:
+                        self._flush(s)
+                    except Exception as exc:
+                        self._fail(s, exc, pending)
                 continue
             kind, s, start, data = item
             try:
@@ -286,11 +339,16 @@ class RecordingEngine:
                         self._queued_bytes -= data.nbytes
                     if s.status == "error":
                         continue
+                    if not s._buffer:
+                        s._buf_start = start
                     s._buffer.append(data)
                     s._buffered += data.shape[1]
                     pending[s.id] = s
                     if s._buffered >= self.rate * self.flush_seconds:
                         self._flush(s)
+                elif kind == "calib":
+                    if s.status != "error":
+                        s.writer.update_root({"calibration_json": json.dumps(s.calib)})
                 elif kind == "finalize":
                     pending.pop(s.id, None)
                     if s.status != "error":
@@ -299,30 +357,39 @@ class RecordingEngine:
                         s.status = "completed"
                     self.bus.publish("recording.finished", s)
             except Exception as exc:
-                log.exception("Recording write failed")
-                s.status = "error"
-                s.integrity = "write_error"
-                s.issues.append(f"Write error: {exc}")
-                pending.pop(s.id, None)
-                try:
-                    s.writer.close()
-                except Exception:
-                    pass
-                with self._lock:
-                    if self._active is s:
-                        self._active = None
-                self.bus.publish("recording.error", {"session": s, "message": str(exc)})
+                self._fail(s, exc, pending)
+            finally:
+                self._q.task_done()
+
+    def _segments(self, s: RecordingSession, start: int, n: int) -> list:
+        """Calibration pieces for absolute samples [start, start+n): [(column, {cid: [scale, offset]})]."""
+        out = []
+        for sample, params in s.calib:
+            col = 0 if sample is None else sample - start
+            if col <= 0:
+                out = [(0, params)]
+            elif col < n:
+                out.append((col, params))
+        return out
 
     def _flush(self, s: RecordingSession) -> None:
         if not s._buffer or s.status == "error":
             return
         data = np.hstack(s._buffer)
+        start = s._buf_start
         s._buffer.clear()
         s._buffered = 0
         start_time = None
-        if s.writer.samples == 0 and s.first_wall is not None:
-            start_time = np.datetime64(int(s.first_wall * 1e6), "us")
-        s.writer.write(data, start_time)
+        if s.writer.samples == 0:
+            # Written with the first data so that even a file left incomplete by a crash can be
+            # placed on the acquisition time base.
+            first = {"start_sample": s.start_sample if s.start_sample is not None else start}
+            if s.first_wall is not None:
+                start_time = np.datetime64(int(s.first_wall * 1e6), "us")
+                first["start_time_estimate"] = _dt.datetime.fromtimestamp(s.first_wall).astimezone().isoformat(
+                    timespec="microseconds")
+            s.writer.update_root(first)
+        s.writer.write(data, start_time, self._segments(s, start, data.shape[1]))
 
     def _final_props(self, s: RecordingSession) -> dict:
         status = "completed" if s.integrity == "ok" else f"completed_with_issues"
@@ -335,6 +402,7 @@ class RecordingEngine:
             "start_time_estimate": _dt.datetime.fromtimestamp(s.first_wall).astimezone().isoformat(
                 timespec="microseconds") if s.first_wall else "",
             "markers_json": json.dumps(s.markers, ensure_ascii=False, default=str),
+            "calibration_json": json.dumps(s.calib),
             "protocols_json": json.dumps(s.protocols, ensure_ascii=False, default=str),
             "gaps_json": json.dumps(s.gaps),
             "issues": "; ".join(s.issues),

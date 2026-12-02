@@ -146,8 +146,13 @@ class MetadataDialog(QDialog):
         md["custom"] = custom
         from pathlib import Path
         em.data_root = Path(self.root.text().strip() or em.data_root)
-        em.folder_pattern = self.folder_pattern.text().strip() or em.folder_pattern
-        em.file_pattern = self.file_pattern.text().strip() or em.file_pattern
+        try:
+            em.set_patterns(self.folder_pattern.text().strip() or em.folder_pattern,
+                            self.file_pattern.text().strip() or em.file_pattern)
+        except ValueError as exc:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "File naming", str(exc))
+            return
         types = [self.types.item(i).text() for i in range(self.types.count())]
         em.trial_types = types or em.trial_types
         em.update(md, self.ws.sample_index if self.ws.monitoring else None)

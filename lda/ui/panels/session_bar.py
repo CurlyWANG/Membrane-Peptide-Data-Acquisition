@@ -103,7 +103,10 @@ class SessionBar(QWidget):
         self.trial.addItems(e.trial_types)
         self.trial.addItem("Add type…")
         self.trial.setCurrentIndex(max(0, self.trial.findText(self.ws.trial_type)))
-        self.trial_no.setValue(e.next_number(self.ws.trial_type))
+        try:
+            self.trial_no.setValue(e.next_number(self.ws.trial_type))
+        except (ValueError, RuntimeError):
+            pass
         for w in (self.exp, self.pip, self.trial, self.trial_no):
             w.blockSignals(False)
         if not self.operator.hasFocus():
@@ -113,7 +116,10 @@ class SessionBar(QWidget):
 
     def update_next(self):
         self.trial_no.blockSignals(True)
-        self.trial_no.setValue(self.ws.experiment.next_number(self.ws.trial_type))
+        try:
+            self.trial_no.setValue(self.ws.experiment.next_number(self.ws.trial_type))
+        except (ValueError, RuntimeError):
+            pass
         self.trial_no.blockSignals(False)
 
     def _sample(self):

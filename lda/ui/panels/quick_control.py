@@ -423,10 +423,17 @@ class StepPanel(QuickPanel):
         self.run()
 
     def update_state(self, armed, active):
-        ok = armed and not active and not self.ws.sweep_auto_running
+        auto = self.ws.sweep_auto_running
+        ok = armed and not active and not auto
         self.run_b.setEnabled(ok)
         self.rep_b.setEnabled(ok and self.last_index is not None)
+        # While an automatic sweep runs, its sequence is frozen: no editing, no Prev/Next.
+        for w in (self.start, self.end, self.inc, self.dur, self.ret, self.pulse, self.ramp, self.mode, self.channel):
+            w.setEnabled(not auto)
         self.update_trial()
+        if auto:
+            self.prev_b.setEnabled(False)
+            self.next_b.setEnabled(False)
 
     def extra_options(self, f):
         iv = spin(self.ws.sweep.settings.interval, lo=0, hi=3600, decimals=2, suffix="s")

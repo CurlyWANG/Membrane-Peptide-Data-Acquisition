@@ -69,14 +69,21 @@ class MicroscopePanel(Card):
 
     def _poll(self):
         for p in self.watcher.poll():
-            self._import(p)
+            self._import(p, watched=True)
 
-    def _import(self, path: Path):
+    def _import(self, path: Path, watched: bool = False):
         try:
-            ev = self.ws.import_image(path)
+            ev = self.ws.import_image(path, updated=watched and self.watcher.is_update(path))
         except OSError as exc:
-            self.status.setText(f"Import failed: {exc}")
+            if watched:
+                n = self.watcher.mark_failed(path)
+                self.status.setText(f"Import of {path.name} failed ({exc}); "
+                                    + ("will retry." if n < 5 else "giving up after 5 attempts."))
+            else:
+                self.status.setText(f"Import failed: {exc}")
             return
+        if watched:
+            self.watcher.mark_done(path, tuple(ev["signature"]))
         self.show_image(Path(ev["image_file"]))
         self.status.setText(f"Imported {Path(ev['image_file']).name}")
 

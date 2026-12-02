@@ -26,6 +26,26 @@ EVENT_TYPES = ["Pipette immersed", "Membrane formed", "Peptide added", "Voltage 
                "Image captured", "Membrane breakdown", "Note"]
 
 
+MAX_FILE_NUMBER = 99_999
+
+
+def validate_patterns(folder_pattern: str, file_pattern: str) -> list[str]:
+    """Problems with naming patterns. The file pattern must change with the counter {n}."""
+    errs = []
+    kw = dict(experiment="Exp", pipette=1, trial="IV")
+    try:
+        a, b = file_pattern.format(n=1, **kw), file_pattern.format(n=2, **kw)
+        if a == b or "{n" not in file_pattern:
+            errs.append("The file pattern must contain the counter {n} (e.g. {trial}-{n:03d}).")
+    except (KeyError, IndexError, ValueError) as exc:
+        errs.append(f"File pattern is not valid: {exc}")
+    try:
+        folder_pattern.format(**kw)
+    except (KeyError, IndexError, ValueError) as exc:
+        errs.append(f"Folder pattern is not valid: {exc}")
+    return errs
+
+
 def _safe_name(s: str) -> str:
     s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(s)).strip().strip(".")
     return s or "Untitled"
@@ -56,8 +76,9 @@ class ExperimentManager:
         self.metadata = merge_metadata(empty_metadata(), d.get("metadata", {}))
         self.trial_types = d.get("trial_types") or list(DEFAULT_TRIAL_TYPES)
         self.counters = {k: int(v) for k, v in (d.get("counters") or {}).items()}
-        self.folder_pattern = d.get("folder_pattern", self.folder_pattern)
-        self.file_pattern = d.get("file_pattern", self.file_pattern)
+        fp, fl = d.get("folder_pattern", self.folder_pattern), d.get("file_pattern", self.file_pattern)
+        if not validate_patterns(fp, fl):
+            self.folder_pattern, self.file_pattern = fp, fl
 
     # ---- identity ----------------------------------------------------------
     @property
@@ -87,17 +108,29 @@ class ExperimentManager:
         f = self.folder()
         return (f / f"{stem}.tdms").exists() or (f / f"{stem}-SIM.tdms").exists()
 
-    def next_file(self, trial: str) -> Path:
+    def _free_number(self, trial: str) -> int:
+        errs = validate_patterns(self.folder_pattern, self.file_pattern)
+        if errs:
+            raise ValueError(errs[0])
         n = max(1, self.counters.get(trial, 1))
         while self._taken(trial, n):
             n += 1
-        return self._candidate(trial, n)
+            if n > MAX_FILE_NUMBER:
+                raise RuntimeError(f"No free file number for {trial} below {MAX_FILE_NUMBER}.")
+        return n
+
+    def set_patterns(self, folder_pattern: str, file_pattern: str) -> None:
+        errs = validate_patterns(folder_pattern, file_pattern)
+        if errs:
+            raise ValueError("\n".join(errs))
+        self.folder_pattern, self.file_pattern = folder_pattern, file_pattern
+
+    def next_file(self, trial: str) -> Path:
+        return self._candidate(trial, self._free_number(trial))
 
     def claim_file(self, trial: str) -> Path:
         with self._lock:
-            n = max(1, self.counters.get(trial, 1))
-            while self._taken(trial, n):
-                n += 1
+            n = self._free_number(trial)
             self.counters[trial] = n + 1
             path = self._candidate(trial, n)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -105,10 +138,7 @@ class ExperimentManager:
             return path
 
     def next_number(self, trial: str) -> int:
-        n = max(1, self.counters.get(trial, 1))
-        while self._taken(trial, n):
-            n += 1
-        return n
+        return self._free_number(trial)
 
     def set_counter(self, trial: str, n: int) -> None:
         """Requested next number; existing files are still skipped (never overwritten)."""

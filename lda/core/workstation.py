@@ -77,6 +77,8 @@ class Workstation:
         self._sweep_auto: Optional[dict] = None
         self._repeat: Optional[dict] = None
         self._run_history: collections.deque = collections.deque(maxlen=200)
+        self._sweep_runs: dict = {}
+        self.device_simulated = False
 
         self.bus.subscribe("acquisition.error", self._on_acquisition_error)
         self.bus.subscribe("recording.error", self._on_recording_error)
@@ -118,6 +120,7 @@ class Workstation:
         if diff:
             scales = {c.id: c.scale for c in self.profile.channels}
             sample = self.acquisition.next_index if self.monitoring else None
+            self.recording.add_calibration(sample, {c.id: (c.scale, c.offset) for c in self.profile.channels})
             self.recording.add_marker(sample, "amplifier_change", diff, {"scales": scales})
             self.add_event("Amplifier changed", diff, sample, internal=True)
         return changed
@@ -147,6 +150,8 @@ class Workstation:
         if errs:
             raise WorkstationError("Hardware configuration is invalid:\n" + "\n".join(errs))
         self.device_info = dev
+        self.device_simulated = bool(p.simulated or (dev is not None and dev.simulated))
+        self.experiment.simulated = self.device_simulated
         cls = backend_class(p.backend)
         self.backend = cls(p, model=self.sim_model) if p.simulated else cls(p)
         self.output.configure(p)
@@ -173,7 +178,17 @@ class Workstation:
         self.acquisition.stop()
         self.recording.force_finish(reason)
         if self.backend is not None and self.output.outputs:
-            self.backend.emergency_safe(self.output.safe_raw())
+            ok = False
+            try:
+                ok = bool(self.backend.emergency_safe(self.output.safe_raw()))
+            except Exception as exc:
+                log.error("Safe output after stop failed: %s", exc)
+            if not ok:
+                msg = ("Could not confirm that the analog outputs were set to their safe values after stopping. "
+                       "Check the outputs with a meter before touching the sample.")
+                self.last_error = msg
+                self.add_event("Safe output not confirmed", msg, internal=True)
+                self.bus.publish("safety.unconfirmed", msg)
         if self.protocols.run and self.protocols.run.state.active:
             self.protocols.run.state = ProtocolState.ABORTED
             self.protocols.run.message = reason
@@ -197,7 +212,7 @@ class Workstation:
         else:
             self._sweep_auto = None
             if self.monitoring:
-                self.output.disarm("user")
+                self.output.disarm("disarm")
             self.add_event("Output disarmed", "Outputs returned to safe values", internal=True)
 
     def set_output(self, channel_id: str, value: float) -> None:
@@ -218,10 +233,11 @@ class Workstation:
                 problems.append(f"{c.name}: {exc}")
         return problems
 
-    def import_image(self, path: Path) -> dict:
+    def import_image(self, path: Path, updated: bool = False) -> dict:
         from ..hardware.cameras.folder_watch import import_image
         dest, info = import_image(Path(path), self.experiment.folder() / "images")
-        return self.add_event("Image captured", dest.name, extra_info=info)
+        kind = "Image updated" if updated else "Image captured"
+        return self.add_event(kind, dest.name, extra_info=info)
 
     def output_value(self, channel_id: str) -> Optional[float]:
         """Value being generated now (at the newest acquired sample)."""
@@ -234,12 +250,14 @@ class Workstation:
     # ==================================================================
     def _root_props(self) -> dict:
         p = self.profile
-        if p.simulated:
+        if p.simulated or getattr(self, "device_simulated", False):
             sync = "simulated"
         else:
             sync = "verified (loopback test confirmed by user)" if p.sync_verified else "unverified"
         sync_method = getattr(self.backend, "sync_method", "") or f"AO clocked by /{p.device}/ai/SampleClock"
-        return {"app": "LDA Studio", "app_version": __version__, "simulated": p.simulated,
+        return {"app": "LDA Studio", "app_version": __version__,
+                "simulated": bool(p.simulated or getattr(self, "device_simulated", False)),
+                "device_simulated": bool(getattr(self, "device_simulated", False)),
                 "backend": p.backend, "device": p.device, "hardware_profile": p.name,
                 "hardware_json": json.dumps(p.to_dict(), ensure_ascii=False),
                 "sync_method": sync_method, "sync_status": sync}
@@ -328,11 +346,33 @@ class Workstation:
         self.protocols.stop("user")
 
     def run_sweep_current(self, channel_id: str) -> str:
-        return self.run_protocol(self.sweep.protocol(channel_id))
+        if self._sweep_auto is not None:
+            raise WorkstationError("An automatic sweep is running. Stop it first.")
+        index = self.sweep.index
+        run_id = self.run_protocol(self.sweep.protocol(channel_id))
+        self._sweep_runs[run_id] = index
+        return run_id
+
+    def _run_sweep_item(self, auto: dict) -> str:
+        from ..protocols.models import step_trial
+        st, i = auto["settings"], auto["index"]
+        p = step_trial(auto["channel"], auto["values"][i], st.duration, st.return_value, st.shape,
+                       record=st.record, trial_type=st.trial_type, index=i + 1)
+        run_id = self.run_protocol(p)
+        self._sweep_runs[run_id] = i
+        auto["run_id"] = run_id
+        return run_id
 
     def start_sweep_auto(self, channel_id: str) -> None:
-        run_id = self.run_sweep_current(channel_id)
-        self._sweep_auto = {"channel": channel_id, "run_id": run_id, "due": None}
+        """Run the selected and all following trials. Values and settings are frozen now; the panel
+        cannot change them (or the trial index) until the sweep finishes or is stopped."""
+        import copy as _copy
+        if self._sweep_auto is not None:
+            raise WorkstationError("An automatic sweep is already running.")
+        auto = {"channel": channel_id, "values": list(self.sweep.values), "index": self.sweep.index,
+                "settings": _copy.deepcopy(self.sweep.settings), "due": None, "run_id": None}
+        self._run_sweep_item(auto)
+        self._sweep_auto = auto
 
     @property
     def sweep_auto_running(self) -> bool:
@@ -443,21 +483,25 @@ class Workstation:
                 "start_sample": run.start_sample, "end_sample": run.end_sample,
                 "recording": run.recording_name, "message": run.message, "protocol": run.snapshot})
             self.add_event(f"Protocol {run.state.value.lower()}", run.protocol.name, run.end_sample, internal=True)
+            executed = self._sweep_runs.pop(run.run_id, None)
+            if executed is not None and run.state == ProtocolState.COMPLETED:
+                self.sweep.completed.add(executed)
             auto = self._sweep_auto
             if auto and auto.get("run_id") == run.run_id:
-                self.sweep.completed.add(self.sweep.index)
-                if run.state == ProtocolState.COMPLETED and self.sweep.next():
-                    auto["due"] = time.time() + self.sweep.settings.interval
-                    self.bus.publish("sweep.changed", self.sweep)
+                if run.state == ProtocolState.COMPLETED and auto["index"] + 1 < len(auto["values"]):
+                    auto["index"] += 1
+                    self.sweep.index = auto["index"]
+                    auto["due"] = time.time() + auto["settings"].interval
                 else:
                     self._sweep_auto = None
-                    self.bus.publish("sweep.changed", self.sweep)
+            if executed is not None:
+                self.bus.publish("sweep.changed", self.sweep)
         now = time.time()
         auto = self._sweep_auto
         if auto and auto.get("due") and now >= auto["due"] and not self.protocols.active:
             try:
-                auto["run_id"] = self.run_sweep_current(auto["channel"])
                 auto["due"] = None
+                self._run_sweep_item(auto)
             except WorkstationError as exc:
                 self._sweep_auto = None
                 self.bus.publish("ui.error", f"Automatic sweep stopped: {exc}")

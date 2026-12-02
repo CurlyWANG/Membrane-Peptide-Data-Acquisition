@@ -1,0 +1,271 @@
+"""Regression tests for the issues found in the alpha.3 code review (one test per issue)."""
+import json
+import time
+
+import numpy as np
+import pytest
+
+from lda.core.models import DataBlock, ProtocolState
+from lda.core.recording import RecordingEngine
+from lda.core.event_bus import EventBus
+from lda.core.ring_buffer import RingBuffer
+from lda.core.workstation import Workstation, WorkstationError
+from lda.hardware.cameras.folder_watch import FolderWatcher, import_image
+from lda.hardware.config import ChannelConfig, default_profile
+from lda.protocols.models import Protocol, Segment, step_trial
+from lda.storage.file_manager import ExperimentManager, validate_patterns
+from lda.storage.tdms_reader import RecordingFile
+
+RATE = 20_000
+
+
+def wait(cond, timeout=10.0, ws=None):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if ws is not None:
+            ws.poll()
+        if cond():
+            return True
+        time.sleep(0.01)
+    raise AssertionError("condition not met in time")
+
+
+def profile(two_ao=False):
+    p = default_profile()
+    p.sample_rate = RATE
+    p.ao_lead_ms = 100
+    if two_ao:
+        p.channels.append(ChannelConfig(id="ao_aux", name="Piezo Command", direction="output", physical="ao1",
+                                        role="Custom", unit="V", scale=1.0, out_min=-1, out_max=1, display=False))
+    return p
+
+
+@pytest.fixture
+def ws(tmp_path):
+    w = Workstation(profile(), data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    w.start_monitoring()
+    yield w
+    w.shutdown()
+
+
+# ---- engine-level helpers -------------------------------------------------------
+class FakeAcq:
+    def __init__(self, rows, cap=200_000):
+        self.ring = RingBuffer(rows, cap)
+        self.next_index = 0
+
+
+def engine(tmp_path, p=None):
+    p = p or profile()
+    acq = FakeAcq(len(p.inputs()) + len(p.outputs()))
+    eng = RecordingEngine(EventBus())
+    eng.flush_seconds = 0.1
+    eng.configure(p, acq, {})
+    return eng, acq, p
+
+
+def feed(eng, acq, start, n, ai_value=1.0):
+    ai = np.full((2, n), ai_value)
+    ao = np.zeros((1, n))
+    acq.ring.append(start, np.vstack((ai, ao)))
+    acq.next_index = start + n
+    eng.consume(DataBlock(start, ai, ao, RATE, time.time()))
+
+
+# 1 -------------------------------------------------------------------------------------
+def test_builder_uses_one_channel_for_load_run_and_save(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from lda.ui.panels.tabs import BuilderTab
+    from lda.ui.theme import Theme
+    QApplication.instance() or QApplication([])
+    w = Workstation(profile(two_ao=True), data_root=tmp_path / "d", library_dir=tmp_path / "lib")
+    b = BuilderTab(w, Theme("light"))
+    b.configure(w.profile)
+    b.load(Protocol(name="aux", output_channel="ao_aux", segments=[Segment("hold", {"level": 0.5, "duration": 0.1})]))
+    assert b.current().output_channel == "ao_aux"            # what Run uses
+    b.channel.setCurrentIndex(b.channel.findData("ao_cmd"))
+    b.protocol.name = "aux"
+    b._store()
+    assert json.loads((tmp_path / "lib" / "aux.json").read_text())["output_channel"] == "ao_cmd"
+    # a channel that does not exist is shown as such and refused, never replaced by AO0
+    w2 = Workstation(profile(), data_root=tmp_path / "d2", library_dir=tmp_path / "lib2")
+    b2 = BuilderTab(w2, Theme("light"))
+    b2.configure(w2.profile)
+    b2.load(Protocol(name="x", output_channel="ao_aux", segments=[Segment("hold")]))
+    assert b2.current().output_channel == "ao_aux"
+    b2.run()
+    assert "not configured" in b2.msg.text() and w2.protocols.run is None
+
+
+# 2 -------------------------------------------------------------------------------------
+def test_disarm_forces_safe_value_even_with_defined_end_value(ws):
+    ws.arm_output(True)
+    ws.run_protocol(step_trial("ao_cmd", 200, 1.0, 50, record=False))     # end behaviour: 50 mV
+    wait(lambda: ws.protocols.run.state == ProtocolState.RUNNING, ws=ws)
+    ws.arm_output(False)
+    wait(lambda: ws.output_value("ao_cmd") == 0.0)
+    time.sleep(0.3)
+    assert ws.output_value("ao_cmd") == 0.0 and not ws.output.armed
+    # protocol that finished normally, then disarm
+    ws.arm_output(True)
+    ws.run_protocol(step_trial("ao_cmd", 100, 0.05, 50, record=False))
+    wait(lambda: ws.output_value("ao_cmd") == 50.0, ws=ws)
+    ws.arm_output(False)
+    wait(lambda: ws.output_value("ao_cmd") == 0.0)
+
+
+# 3 -------------------------------------------------------------------------------------
+def test_write_error_on_idle_flush_marks_session_and_keeps_writer_alive(tmp_path):
+    eng, acq, p = engine(tmp_path)
+    s = eng.create(tmp_path / "a.tdms", "manual", "continuous", {}, {})
+    eng.begin(s, 0)
+
+    def boom(*a, **k):
+        raise OSError("disk full (simulated)")
+    s.writer.write = boom
+    feed(eng, acq, 0, 100)                       # below the flush size -> written by the idle flush
+    wait(lambda: s.status == "error")
+    assert eng.writer_alive and eng.active is None
+    s2 = eng.create(tmp_path / "b.tdms", "manual", "continuous", {}, {})   # recorder still usable
+    eng.begin(s2, 100, 200)
+    feed(eng, acq, 100, 100)
+    wait(lambda: s2.status == "completed")
+
+
+# 4 -------------------------------------------------------------------------------------
+def test_scale_change_never_rescales_earlier_samples(tmp_path):
+    eng, acq, p = engine(tmp_path)
+    im = p.channel("ai_im")
+    assert im.scale == 1000.0
+    s = eng.create(tmp_path / "c.tdms", "manual", "continuous", {}, {})
+    eng.begin(s, 0)
+    feed(eng, acq, 0, 100, ai_value=1.0)
+    im.scale = 100.0                             # live gain change before anything was written
+    eng.add_calibration(100, {"ai_im": (100.0, 0.0)})
+    feed(eng, acq, 100, 100, ai_value=1.0)
+    eng.stop()
+    wait(lambda: s.status == "completed")
+    with RecordingFile(s.path) as f:
+        x = f.read(f.channel("Raw/Membrane Current"))
+        assert np.allclose(x[:100], 1000.0) and np.allclose(x[100:], 100.0)
+        assert f.channel("Raw/Membrane Current").props["scale"] == 1000.0
+
+
+# 5 -------------------------------------------------------------------------------------
+def test_file_pattern_without_counter_is_rejected_and_never_hangs(tmp_path):
+    assert validate_patterns("{experiment}", "recording")
+    assert not validate_patterns("{experiment}/Pipette-{pipette:02d}", "{trial}-{n:03d}")
+    em = ExperimentManager(tmp_path, simulated=False)
+    with pytest.raises(ValueError):
+        em.set_patterns(em.folder_pattern, "recording")
+    em.file_pattern = "recording"                # forced past validation (e.g. edited settings file)
+    t0 = time.time()
+    with pytest.raises(ValueError):
+        em.next_file("IV")
+    assert time.time() - t0 < 1
+    em2 = ExperimentManager(tmp_path, simulated=False)
+    em2.restore({"file_pattern": "recording"})
+    assert em2.file_pattern == "{trial}-{n:03d}"
+
+
+# 6 -------------------------------------------------------------------------------------
+def test_auto_sweep_runs_frozen_sequence_even_if_selection_changes(ws):
+    s = ws.sweep.settings
+    s.start, s.end, s.increment, s.duration, s.interval, s.record = 50, 150, 50, 0.1, 0.05, False
+    ws.sweep.reset()
+    ws.arm_output(True)
+    ws.start_sweep_auto("ao_cmd")
+    ws.sweep.next()                              # user clicks Next during trial 1
+    with pytest.raises(WorkstationError):
+        ws.run_sweep_current("ao_cmd")           # manual run refused while automatic sweep runs
+    wait(lambda: not ws.sweep_auto_running and not ws.protocols.active, timeout=15, ws=ws)
+    levels = [r.protocol.segments[0].p("level") for r in ws._run_history]
+    assert levels == [50, 100, 150]
+    assert ws.sweep.completed == {0, 1, 2}
+
+
+# 7 -------------------------------------------------------------------------------------
+def test_folder_watch_waits_for_stable_file_and_reimports_changes(tmp_path):
+    src, dest = tmp_path / "nis", tmp_path / "images"
+    src.mkdir()
+    w = FolderWatcher(src, stable_s=0.5)
+    f = src / "img.tif"
+    f.write_bytes(b"x" * 10)
+    assert w.poll(now=0.0) == []
+    assert w.poll(now=0.3) == []                  # not stable long enough yet
+    ready = w.poll(now=0.6)
+    assert ready == [f]
+    out, info = import_image(f, dest)
+    w.mark_done(f, tuple(info["signature"]))
+    assert out.stat().st_size == 10
+    with open(f, "ab") as fh:                     # the camera program keeps writing
+        fh.write(b"y" * 10)
+    assert w.poll(now=1.0) == []
+    ready = w.poll(now=1.6)
+    assert ready == [f] and w.is_update(f)
+    out2, info2 = import_image(f, dest)
+    assert out2.stat().st_size == 20
+    assert w.mark_failed(f) == 1                 # failures are retried, not marked done
+
+
+# earlier review items ---------------------------------------------------------------------
+def test_backfill_never_goes_past_session_end(tmp_path):
+    eng, acq, p = engine(tmp_path)
+    feed(eng, acq, 0, 500)                         # data already in memory, no session yet
+    s = eng.create(tmp_path / "d.tdms", "protocol", "protocol", {}, {})
+    eng.begin(s, 100, 200)                         # range entirely in the past
+    feed(eng, acq, 500, 100)
+    wait(lambda: s.status == "completed")
+    with RecordingFile(s.path) as f:
+        assert f.channels[0].length == 100
+
+
+def test_protocol_end_does_not_override_manual_takeover(tmp_path):
+    eng, acq, p = engine(tmp_path)
+    s = eng.create(tmp_path / "e.tdms", "protocol", "protocol", {}, {})
+    eng.begin(s, 0, 1000)
+    eng.transfer_to_manual()
+    eng.protocol_end(s, 200)
+    assert s.end_sample is None and s.owner == "manual"
+    eng.stop()
+
+
+def test_incomplete_file_already_has_start_sample(tmp_path):
+    eng, acq, p = engine(tmp_path)
+    s = eng.create(tmp_path / "f.tdms", "manual", "continuous", {}, {})
+    eng.begin(s, 1234)
+    feed(eng, acq, 1234, 100)
+    wait(lambda: s.writer.samples > 0)
+    with RecordingFile(s.path) as f:              # still incomplete, as after a crash
+        assert f.status == "incomplete" and f.start_sample == 1234
+    eng.stop()
+    wait(lambda: eng.idle)
+
+
+def test_ni_simulated_device_marks_files_simulated(tmp_path):
+    p = default_profile("nidaqmx", "Dev1")
+    w = Workstation(p, data_root=tmp_path, library_dir=tmp_path / "lib")
+    w.device_simulated = True
+    props = w._root_props()
+    assert props["simulated"] is True and props["sync_status"] == "simulated"
+
+
+def test_failed_safe_output_after_stop_is_reported(tmp_path):
+    w = Workstation(profile(), data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    w.start_monitoring()
+    seen = []
+    w.bus.subscribe("safety.unconfirmed", lambda t, m: seen.append(m))
+    w.backend.emergency_safe = lambda values: False
+    w.stop_monitoring("test")
+    assert seen and "Could not confirm" in w.last_error
+    assert any(e["type"] == "Safe output not confirmed" for e in w.experiment.events)
+
+
+def test_recorder_reports_idle_only_after_everything_is_written(tmp_path):
+    eng, acq, p = engine(tmp_path)
+    s = eng.create(tmp_path / "g.tdms", "manual", "continuous", {}, {})
+    eng.begin(s, 0)
+    feed(eng, acq, 0, 50_000)
+    eng.stop()
+    wait(lambda: eng.idle)
+    assert s.status == "completed"

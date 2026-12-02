@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.0.0-alpha.4 — safety and data-integrity fixes from code review
+
+Fixed (each has a regression test in tests/test_regressions.py):
+- Disarming now always outputs the safe value; a protocol's end value can no longer override it.
+- Protocol Builder: load, run and save use the same output channel; a protocol whose channel is not
+  configured is refused (no silent fallback to AO0), also when run from the library.
+- TDMS writer thread can no longer die on a write error in the idle flush; the session is marked
+  `error`, the file closed, the UI alerted, and later recordings still work.
+- Channel scaling is frozen per recording; gain changes are stored by sample index
+  (`calibration_json`) and applied piecewise when reading/exporting, never to earlier samples.
+- File-name patterns must contain the counter {n}; the free-number search is bounded (no UI hang).
+- Automatic EP sweep runs a frozen copy of the sequence; Prev/Next and parameters are locked while it
+  runs; completion is recorded for the trial actually executed.
+- Camera folder: files must be unchanged for 3 s, copies are verified, changed files are re-imported,
+  failed imports are retried.
+- Quit waits until every queued sample is written (no 5 s limit).
+- Pre-record backfill never goes past the session end.
+- Protocol end and manual takeover of a recording can no longer race.
+- start_sample / start time are written with the first data, so crashed files can be placed in time.
+- Files from NI-MAX simulated devices are marked simulated.
+- A failed safe-output write after stopping is reported (dialog, event log), not ignored.
+- run_windows.bat recreates a Python environment copied from a Mac.
+
 ## 1.0.0-alpha.3 — UI rebuilt after the reference layout
 
 Top bar (Monitor, Record, Stop, Zero Output, Run Protocol, Stop Protocol, AO readback + Arm, sampling rate,

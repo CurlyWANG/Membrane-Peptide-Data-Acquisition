@@ -82,6 +82,7 @@ class BuilderTab(QWidget):
         mid.body.addStretch(1)
         f = _form()
         self.channel = QComboBox()
+        self.channel.currentIndexChanged.connect(self._channel_changed)
         self.end = QComboBox()
         for k, v in END_BEHAVIORS.items():
             self.end.addItem(v, k)
@@ -126,11 +127,27 @@ class BuilderTab(QWidget):
 
     # ---- library integration --------------------------------------------------
     def configure(self, profile):
-        cur = self.channel.currentData()
+        self._fill_channels(self.protocol.output_channel or profile.amplifier.command_channel)
+        self._timer.start()
+
+    def _fill_channels(self, want: str):
+        """Channel list of the current profile; a protocol's channel that is not configured is shown
+        as such (and refused at run time) instead of being silently replaced."""
+        profile = self.ws.profile
+        self.channel.blockSignals(True)
         self.channel.clear()
         for c in profile.outputs():
             self.channel.addItem(f"{c.name} ({c.physical.upper()})", c.id)
-        self.channel.setCurrentIndex(max(0, self.channel.findData(cur or profile.amplifier.command_channel)))
+        i = self.channel.findData(want) if want else -1
+        if want and i < 0:
+            self.channel.addItem(f"{want} (not configured)", want)
+            i = self.channel.count() - 1
+        self.channel.setCurrentIndex(max(0, i))
+        self.channel.blockSignals(False)
+        self.protocol.output_channel = self.channel.currentData() or ""
+
+    def _channel_changed(self, *_):
+        self.protocol.output_channel = self.channel.currentData() or ""
         self._timer.start()
 
     @property
@@ -158,6 +175,7 @@ class BuilderTab(QWidget):
     def load(self, p: Protocol):
         self.protocol = p.copy()
         self.record.setChecked(p.record)
+        self._fill_channels(p.output_channel)
         self.refresh_names()
         self._show()
 
@@ -179,8 +197,9 @@ class BuilderTab(QWidget):
             self._store()
 
     def _store(self):
-        self.protocol.record = self.record.isChecked()
-        self.ws.library.save(self.protocol)
+        p = self.current()                      # exactly what Run would execute
+        self.ws.library.save(p)
+        self.protocol = p
         self.refresh_names()
         self.msg.setText("")
         self.info.setText(f"Saved '{self.protocol.name}' (version {self.protocol.version}).")
@@ -298,6 +317,9 @@ class BuilderTab(QWidget):
     def run(self):
         p = self.current()
         p.trial_type = self.ws.trial_type
+        if self.ws.profile.channel(p.output_channel) is None:
+            self.msg.setText(f"Output channel '{p.output_channel}' is not configured in this hardware profile.")
+            return
         try:
             self.ws.run_protocol(p)
             self.msg.setText("")

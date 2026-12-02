@@ -73,10 +73,15 @@ class SettingsDialog(QDialog):
         self.new_type.clear()
 
     def _accept(self):
+        from PySide6.QtWidgets import QMessageBox
         em = self.ws.experiment
+        try:
+            em.set_patterns(self.folder_pattern.text().strip() or em.folder_pattern,
+                            self.file_pattern.text().strip() or em.file_pattern)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Settings", str(exc))
+            return
         em.data_root = Path(self.root.text().strip() or em.data_root)
-        em.folder_pattern = self.folder_pattern.text().strip() or em.folder_pattern
-        em.file_pattern = self.file_pattern.text().strip() or em.file_pattern
         types = [self.types.item(i).text() for i in range(self.types.count())]
         em.trial_types = types or em.trial_types
         if self.ws.trial_type not in em.trial_types:

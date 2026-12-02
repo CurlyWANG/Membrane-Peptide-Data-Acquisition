@@ -57,6 +57,11 @@ class RecordingFile:
                 self.channels.append(ChannelRef(g.name, ch.name, unit, scale, offset, len(ch), rate, p))
         if not self.rate and self.channels:
             self.rate = self.channels[0].rate
+        # calibration_json: [[abs_sample or None, {channel_id: [scale, offset]}], ...]
+        self._calib = []
+        for sample, params in self.json_prop("calibration_json", []) or []:
+            fs = 0 if sample is None else max(0, int(sample) - self.start_sample)
+            self._calib.append((fs, params))
 
     def close(self) -> None:
         self._f.close()
@@ -101,7 +106,22 @@ class RecordingFile:
         if end <= start:
             return np.empty(0)
         data = np.asarray(self._f[ref.group][ref.name][start:end], dtype=np.float64)
-        return data * ref.scale + ref.offset if physical else data
+        if not physical:
+            return data
+        cid = ref.props.get("channel_id")
+        pieces = [(fs, p[cid]) for fs, p in self._calib if cid in p] if (self.is_lda and cid) else []
+        if not pieces:
+            return data * ref.scale + ref.offset
+        out = np.empty_like(data)
+        for k, (fs, (scale, offset)) in enumerate(pieces):
+            a = max(fs, start) - start
+            b = (min(pieces[k + 1][0], end) if k + 1 < len(pieces) else end) - start
+            if b > a:
+                out[a:b] = data[a:b] * scale + offset
+        first = pieces[0][0] - start
+        if first > 0:                                   # before the first entry: header scale
+            out[:first] = data[:first] * ref.scale + ref.offset
+        return out
 
     def envelope(self, ref: ChannelRef, start: int, end: int, bins: int,
                  chunk: int = 2_000_000) -> tuple[np.ndarray, np.ndarray]:

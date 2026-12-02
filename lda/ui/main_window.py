@@ -470,9 +470,12 @@ class MainWindow(QMainWindow):
 
     def _run_saved(self, p):
         p.trial_type = p.trial_type or self.ws.trial_type
-        if not self.ws.profile.channel(p.output_channel):
-            p.output_channel = self.ws.profile.amplifier.command_channel or (
-                self.ws.profile.outputs()[0].id if self.ws.profile.outputs() else "")
+        ch = self.ws.profile.channel(p.output_channel)
+        if ch is None or ch.direction != "output" or not ch.enabled:
+            self._error("Run protocol", f"'{p.name}' drives output channel '{p.output_channel}', which is not "
+                                        f"configured in this hardware profile. Open it in the Protocol Builder and "
+                                        f"choose an output channel explicitly.")
+            return
         self._run(p)
 
     def _run(self, p):
@@ -615,6 +618,8 @@ class MainWindow(QMainWindow):
             if msg != self._error_shown:
                 self._error_shown = msg
                 QMessageBox.critical(self, "Recording problem", msg)
+        elif topic == "safety.unconfirmed":
+            QMessageBox.critical(self, "Safe output not confirmed", str(payload))
         elif topic == "ui.error":
             self._error("Automation stopped", str(payload))
         elif topic == "acquisition.saturation":
@@ -710,8 +715,13 @@ class MainWindow(QMainWindow):
             tm.stop()
         ws.shutdown()
         ws.poll()
-        deadline = time.time() + 5
-        while ws.recording.last_session and ws.recording.last_session.status == "finalizing" and time.time() < deadline:
+        # Wait until every queued sample is on disk (no fixed timeout); only a dead writer ends the wait.
+        t0, shown = time.time(), False
+        while not ws.recording.idle and ws.recording.writer_alive:
+            if not shown and time.time() - t0 > 0.5:
+                self.statusBar().showMessage("Writing the remaining recorded data to disk…")
+                shown = True
+            QApplication.processEvents()
             time.sleep(0.05)
         s = self.settings
         s.setValue("ui/geometry", self.saveGeometry())

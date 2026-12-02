@@ -1,8 +1,11 @@
 """Import images saved by external camera software (e.g. NIS-Elements).
 
-A file counts as finished when its size and modification time are unchanged over two
-consecutive polls. Files already in the folder when watching starts are ignored.
-Imported files are copied (never moved or modified) and never overwrite existing files.
+There is no reliable "file complete" signal from NIS-Elements, so a file is imported only
+when its size and modification time have not changed for `stable_s` seconds (default 3 s),
+and the copy is verified afterwards (source unchanged during the copy, copy size equal).
+If a source file changes again after import (e.g. a long ND2 still being written), it is
+imported again as a new copy. Failed imports are retried; nothing is marked done until the
+copy has been verified. Files already in the folder when watching starts are ignored.
 The file modification time is NOT the exposure time; events record which timestamp is used.
 """
 from __future__ import annotations
@@ -10,24 +13,43 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import shutil
+import time
 from pathlib import Path
 
 PREVIEW_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 IMPORT_EXT = PREVIEW_EXT | {".nd2"}
+MAX_RETRIES = 5
+
+
+class ImportCheckError(OSError):
+    pass
+
+
+def _sig(path: str):
+    st = os.stat(path)
+    return st.st_size, st.st_mtime
 
 
 class FolderWatcher:
-    def __init__(self, folder: Path | None = None):
+    def __init__(self, folder: Path | None = None, stable_s: float = 3.0):
         self.folder: Path | None = None
-        self._known: set[str] = set()
-        self._pending: dict[str, tuple[int, float]] = {}
+        self.stable_s = stable_s
+        self._done: dict[str, tuple] = {}         # path -> signature of the imported version
+        self._seen: dict[str, tuple] = {}         # path -> (signature, first time seen with it)
+        self._failures: dict[str, int] = {}
         if folder:
             self.set_folder(folder)
 
     def set_folder(self, folder: Path | None) -> None:
         self.folder = Path(folder) if folder else None
-        self._pending.clear()
-        self._known = {e.path for e in self._scan()}
+        self._seen.clear()
+        self._failures.clear()
+        self._done = {}
+        for e in self._scan():
+            try:
+                self._done[e.path] = _sig(e.path)     # pre-existing files are not imported
+            except OSError:
+                pass
 
     def _scan(self):
         if not self.folder or not self.folder.is_dir():
@@ -38,23 +60,39 @@ class FolderWatcher:
         except OSError:
             return []
 
-    def poll(self) -> list[Path]:
-        done = []
+    def poll(self, now: float | None = None) -> list[Path]:
+        """Files that are new (or changed since import) and have been stable for stable_s."""
+        now = time.monotonic() if now is None else now
+        ready = []
         for e in self._scan():
-            if e.path in self._known:
-                continue
             try:
-                st = e.stat()
+                sig = _sig(e.path)
             except OSError:
                 continue
-            sig = (st.st_size, st.st_mtime)
-            if st.st_size > 0 and self._pending.get(e.path) == sig:
-                self._known.add(e.path)
-                self._pending.pop(e.path, None)
-                done.append(Path(e.path))
-            else:
-                self._pending[e.path] = sig
-        return sorted(done, key=lambda p: p.stat().st_mtime)
+            if sig[0] == 0 or self._done.get(e.path) == sig:
+                continue
+            if self._failures.get(e.path, 0) >= MAX_RETRIES:
+                continue
+            prev = self._seen.get(e.path)
+            if prev is None or prev[0] != sig:
+                self._seen[e.path] = (sig, now)
+            elif now - prev[1] >= self.stable_s:
+                ready.append(Path(e.path))
+        return sorted(ready, key=lambda p: p.stat().st_mtime)
+
+    def mark_done(self, path: Path, sig: tuple) -> None:
+        self._done[str(path)] = sig
+        self._seen.pop(str(path), None)
+        self._failures.pop(str(path), None)
+
+    def mark_failed(self, path: Path) -> int:
+        n = self._failures.get(str(path), 0) + 1
+        self._failures[str(path)] = n
+        self._seen.pop(str(path), None)
+        return n
+
+    def is_update(self, path: Path) -> bool:
+        return str(path) in self._done
 
     def latest(self) -> Path | None:
         files = [Path(e.path) for e in self._scan()]
@@ -62,6 +100,7 @@ class FolderWatcher:
 
 
 def import_image(src: Path, dest_dir: Path) -> tuple[Path, dict]:
+    """Copy and verify. Raises OSError (ImportCheckError) if the source changed during the copy."""
     src = Path(src)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / src.name
@@ -69,13 +108,20 @@ def import_image(src: Path, dest_dir: Path) -> tuple[Path, dict]:
     while dest.exists():
         i += 1
         dest = dest_dir / f"{src.stem}_{i}{src.suffix}"
+    before = _sig(str(src))
     shutil.copy2(src, dest)
-    mtime = _dt.datetime.fromtimestamp(src.stat().st_mtime).astimezone()
+    after = _sig(str(src))
+    if before != after or dest.stat().st_size != after[0]:
+        dest.unlink(missing_ok=True)
+        raise ImportCheckError(f"{src.name} changed while it was being copied; will retry.")
+    mtime = _dt.datetime.fromtimestamp(after[1]).astimezone()
     info = {
         "source_path": str(src),
+        "source_size": after[0],
         "image_file": str(dest),
         "file_modified": mtime.isoformat(timespec="milliseconds"),
         "imported": _dt.datetime.now().astimezone().isoformat(timespec="milliseconds"),
         "timestamp_source": "file modification time (not camera exposure time)",
+        "signature": list(after),
     }
     return dest, info

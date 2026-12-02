@@ -18,6 +18,7 @@ crash stays readable; file_status stays "incomplete" in that case.
 """
 from __future__ import annotations
 
+import copy
 import os
 from pathlib import Path
 
@@ -50,8 +51,10 @@ class TdmsSessionWriter:
                  rate: float, store_calibrated: bool = False):
         self.path = Path(path)
         self.root_props = dict(root_props)
-        self.ai_channels = ai_channels
-        self.ao_channels = ao_channels
+        # Frozen copies: later edits to the live channel objects (e.g. a gain change before the
+        # first flush) must not change how already-acquired samples are described.
+        self.ai_channels = copy.deepcopy(ai_channels)
+        self.ao_channels = copy.deepcopy(ao_channels)
         self.rate = rate
         self.store_calibrated = store_calibrated
         self._fh = None
@@ -84,7 +87,7 @@ class TdmsSessionWriter:
             p["wf_start_time"] = start_time
         return _clean(p)
 
-    def write(self, data: np.ndarray, start_time=None) -> None:
+    def write(self, data: np.ndarray, start_time=None, segments=None) -> None:
         """data rows: recorded inputs (raw V) followed by outputs (raw V)."""
         n_ai = len(self.ai_channels)
         objs = []
@@ -102,9 +105,16 @@ class TdmsSessionWriter:
             props = self._channel_props(c, "Command", start_time) if first else {}
             objs.append(ChannelObject("Command", c.name, np.ascontiguousarray(data[n_ai + j]), props))
         if self.store_calibrated:
+            n = data.shape[1]
+            segments = segments or [(0, {})]
             for i, c in enumerate(self.ai_channels):
                 props = self._channel_props(c, "Calibrated", start_time) if first else {}
-                objs.append(ChannelObject("Calibrated", c.name, c.to_physical(data[i]), props))
+                phys = np.empty(n)
+                for k, (col, params) in enumerate(segments):
+                    stop = segments[k + 1][0] if k + 1 < len(segments) else n
+                    scale, offset = params.get(c.id, (c.scale, c.offset))
+                    phys[col:stop] = data[i, col:stop] * scale + offset
+                objs.append(ChannelObject("Calibrated", c.name, phys, props))
         self._writer.write_segment(objs)
         self._first_data = False
         self.samples += data.shape[1]

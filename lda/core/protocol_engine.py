@@ -195,9 +195,9 @@ class ProtocolEngine:
     def _on_end(self, run: ProtocolRun, prog: OutputProgram) -> None:
         run.end_sample = prog.end_sample
         s = run.session
-        if s is not None and s.owner == "protocol":
-            post = int(self.post_record_s * self.rate)
-            self.recording.set_end(s, prog.end_sample + post)
+        if s is not None:
+            # applies only while the session is still protocol-owned (checked under the recorder's lock)
+            self.recording.protocol_end(s, prog.end_sample + int(self.post_record_s * self.rate))
         kind = "protocol_aborted" if prog.aborted else "protocol_end"
         self.recording.add_marker(prog.end_sample, kind, run.protocol.name,
                                   {"run_id": run.run_id, "final_value": prog.final_value})

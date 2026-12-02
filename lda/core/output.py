@@ -162,8 +162,8 @@ class OutputEngine:
 
     def _end_value(self, prog: OutputProgram, last: float) -> float:
         c = self.outputs[self.index[prog.channel_id]]
-        if prog.abort_reason and prog.abort_reason != "user":
-            return c.safe_value
+        if not self.armed or (prog.abort_reason and prog.abort_reason != "user"):
+            return c.safe_value               # disarm, Stop All, errors: never the protocol's end value
         b = prog.end_behavior
         if b == "previous":
             v = prog.prev_value
@@ -189,6 +189,8 @@ class OutputEngine:
             self._pending.clear()
 
             prog = self.program
+            if prog is not None and not prog.finished and not self.armed and not prog.abort_reason:
+                prog.abort_reason = "disarm"
             if prog is not None and not prog.finished:
                 i = self.index[prog.channel_id]
                 if prog.start_sample is None:
@@ -214,6 +216,12 @@ class OutputEngine:
                     prog.finished = True
                     callbacks.append(prog.on_end)
 
+            if not self.armed:
+                # Safety invariant: while disarmed every output generates its safe value, whatever a
+                # protocol, its end behaviour or a pending manual change asked for.
+                for c in self.outputs:
+                    self.hold[c.id] = c.safe_value
+                    phys[self.index[c.id], :] = c.safe_value
             raw = np.empty_like(phys)
             for c in self.outputs:
                 i = self.index[c.id]
