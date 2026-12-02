@@ -204,7 +204,7 @@ class Card(QFrame):
         self._hl = hl
         outer.addWidget(self.header)
         body = QWidget()
-        body.setStyleSheet("background: transparent;")
+        body.setObjectName("cardBody")
         self.body = _QVBoxLayout(body)
         self.body.setContentsMargins(*margins)
         self.body.setSpacing(spacing)

@@ -44,8 +44,8 @@ Python 3.11–3.13 (not the macOS system Python 3.9). Tested versions: `requirem
 5. **Stop all** (F12): stops the protocol, ends the recording, sets outputs to safe values, disarms.
    Monitoring continues.
 
-Files: `<data folder>/<experiment>/Pipette-01/IV-001.tdms` (+ `events.jsonl`, `protocol_runs.jsonl`,
-`pipette.json`, `../experiment.json`). Simulated files end in `-SIM` and default to `~/LDA-Data/Simulated`.
+Files: `<data folder>/<experiment>/Pipette-01__Program 38__150 mM KCl__DPhPC__Alamethicin 0.5 µM/0000-IV bare-000.tdms` (+ `events.jsonl`, `protocol_runs.jsonl`,
+`pipette.json`, `../experiment.json`, and `.recording-order.sqlite` for numbering across restarts). Simulated files end in `-SIM` and default to `~/LDA-Data/Simulated`.
 Existing files are never overwritten.
 
 Settings, hardware profiles, protocol library and logs: `~/Library/Application Support/LDA Studio` (macOS),

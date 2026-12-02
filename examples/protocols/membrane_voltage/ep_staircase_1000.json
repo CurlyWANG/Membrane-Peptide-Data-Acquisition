@@ -1,0 +1,159 @@
+{
+  "name": "EP staircase 0 to 1000 mV (50 mV steps)",
+  "kind": "custom",
+  "output_channel": "ao_cmd",
+  "segments": [
+    {
+      "type": "hold",
+      "params": {
+        "level": 0,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 50,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 100,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 150,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 200,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 250,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 300,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 350,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 400,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 450,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 500,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 550,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 600,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 650,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 700,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 750,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 800,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 850,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 900,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 950,
+        "duration": 2
+      }
+    },
+    {
+      "type": "hold",
+      "params": {
+        "level": 1000,
+        "duration": 2
+      }
+    }
+  ],
+  "record": true,
+  "end_behavior": "zero",
+  "trial_type": "EP",
+  "id": "ep_staircase_1000",
+  "schema": "lda-protocol/1"
+}

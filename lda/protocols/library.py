@@ -107,12 +107,19 @@ class ProtocolLibrary:
     def export_file(self, name: str, dest: Path) -> None:
         shutil.copyfile(self.path_for(name), dest)
 
-    def install_examples(self, example_dir: Path) -> int:
-        """Copy example protocols into an empty library. Returns number installed."""
-        if any(self.folder.glob("*.json")) or not Path(example_dir).exists():
+    def install_examples(self, example_dir: Path, *, empty_only: bool = True) -> int:
+        """Install bundled protocols without replacing a user file or an existing name."""
+        example_dir = Path(example_dir)
+        if (empty_only and any(self.folder.glob("*.json"))) or not example_dir.exists():
             return 0
         n = 0
-        for p in Path(example_dir).glob("*.json"):
-            shutil.copyfile(p, self.folder / p.name)
+        names = set(self.names())
+        for p in example_dir.glob("*.json"):
+            name = json.loads(p.read_text(encoding="utf-8"))["name"]
+            dest = self.folder / p.name
+            if dest.exists() or name in names:
+                continue
+            shutil.copyfile(p, dest)
+            names.add(name)
             n += 1
         return n

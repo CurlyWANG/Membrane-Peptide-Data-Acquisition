@@ -1,4 +1,4 @@
-"""Session bar: experiment, pipette, trial type and number, operator, date, notes."""
+"""Session bar: experiment, pipette, trial type and number, trial label, operator and date."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -45,9 +45,9 @@ class SessionBar(QWidget):
                             "peptide details are kept, pipette-specific fields are cleared.")
         self.pip.valueChanged.connect(self._pip_changed)
         self.trial = QComboBox()
-        self.trial.setToolTip("File prefix for recordings")
+        self.trial.setToolTip("Recording type · AP = Approach, LT = Lift, DT = Detection")
         self.trial.activated.connect(self._trial_selected)
-        self.trial_no = PadSpin(3)
+        self.trial_no = PadSpin(3, 0)
         self.trial_no.setToolTip("Number of the next file of this trial type. Existing files are never "
                                  "overwritten: a number already on disk is skipped.")
         self.trial_no.valueChanged.connect(self._trial_no_changed)
@@ -57,16 +57,17 @@ class SessionBar(QWidget):
         self.date = QLineEdit()
         self.date.setReadOnly(True)
         self.date.setFixedWidth(140)
-        self.notes = QLineEdit()
-        self.notes.setPlaceholderText("Notes")
-        self.notes.editingFinished.connect(lambda: self._set_md("experiment", "notes", self.notes.text()))
+        self.trial_label = QLineEdit()
+        self.trial_label.setPlaceholderText("e.g. bare, 1st site")
+        self.trial_label.setToolTip("Optional text after the trial type in the recording filename")
+        self.trial_label.textChanged.connect(self._label_changed)
         edit = QToolButton(objectName="flat")
         edit.setIcon(icon("pencil", theme["muted"]))
         edit.setToolTip("Edit all experiment metadata")
         edit.clicked.connect(self.metadata_requested)
 
         for text, w in (("Experiment ID:", self.exp), ("Pipette No.", self.pip), ("Trial Type", self.trial),
-                        ("Trial No.", self.trial_no)):
+                        ("Label", self.trial_label), ("Trial No.", self.trial_no)):
             lay.addWidget(QLabel(text))
             lay.addWidget(w)
             lay.addSpacing(6)
@@ -78,8 +79,7 @@ class SessionBar(QWidget):
             lay.addSpacing(6)
         lay.addWidget(vsep())
         lay.addSpacing(4)
-        lay.addWidget(QLabel("Notes"))
-        lay.addWidget(self.notes, 1)
+        lay.addStretch(1)
         lay.addWidget(edit)
         self._clock = QTimer(self, interval=1000, timeout=self._tick)
         self._clock.start()
@@ -111,8 +111,10 @@ class SessionBar(QWidget):
             w.blockSignals(False)
         if not self.operator.hasFocus():
             self.operator.setText(str(md["experiment"].get("operator", "")))
-        if not self.notes.hasFocus():
-            self.notes.setText(str(md["experiment"].get("notes", "")))
+        self.trial_label.setText(e.trial_label)
+
+    def _label_changed(self, text):
+        self.ws.experiment.trial_label = text
 
     def update_next(self):
         self.trial_no.blockSignals(True)

@@ -27,7 +27,7 @@ from .event_bus import EventBus
 from .models import ProtocolState
 from .output import OutputEngine, OutputError
 from .protocol_engine import ProtocolEngine, ProtocolError
-from .recording import RecordingEngine
+from .recording import RecordingEngine, RecordingSeries
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ class WorkstationError(RuntimeError):
 
 @dataclass
 class RecordOptions:
-    mode: str = "continuous"        # continuous | timed | repeated
+    mode: str = "continuous"        # continuous | timed | repeated | segmented
     duration_s: float = 10.0
     repeat_count: int = 3
     interval_s: float = 5.0         # gap between the end of one file and the start of the next
@@ -299,18 +299,31 @@ class Workstation:
         self._check_disk()
         opts = self.record_options
         mode = opts.mode
+        segmented = mode == "segmented"
+        length = int(round(opts.duration_s * self.profile.sample_rate))
+        if segmented and (length < 1 or opts.repeat_count < 1):
+            raise WorkstationError("Choose a positive file duration and number of files.")
         trial = trial_type or self.trial_type
-        path = self.experiment.claim_file(trial)
         try:
+            path = self.experiment.claim_file(trial)
             s = self.recording.create(path, "manual", mode, self._metadata_snapshot(mode),
-                                      {"trial_type": trial})
+                                      {"trial_type": trial, "trial_label": self.experiment.trial_label})
         except Exception as exc:
-            raise WorkstationError(f"Could not create {path.name}: {exc}") from exc
+            raise WorkstationError(f"Could not create the {trial} recording: {exc}") from exc
         rate = self.profile.sample_rate
         start = max(0, self.acquisition.next_index - int(opts.pre_record_s * rate))
         end = None
         if mode in ("timed", "repeated"):
             end = self.acquisition.next_index + int(round(opts.duration_s * rate))
+        if segmented:
+            # Freeze the naming context so a later label or pipette edit cannot redirect the series.
+            naming = ExperimentManager(self.experiment.data_root, self.experiment.simulated)
+            naming.restore(self.experiment.state())
+            naming.trial_label = self.experiment.trial_label
+            s.series = RecordingSeries(length, opts.repeat_count, path,
+                                       lambda: naming.claim_file(trial, save_metadata=False))
+            start = self.acquisition.next_index
+            end = start + length * opts.repeat_count
         self.recording.begin(s, start, end)
         if mode == "repeated":
             if self._repeat is None:
@@ -338,7 +351,8 @@ class Workstation:
             path = self.experiment.claim_file(proto.trial_type)
             return self.recording.create(path, "protocol", "protocol",
                                          self._metadata_snapshot("protocol", proto),
-                                         {"trial_type": proto.trial_type, "protocol_name": proto.name})
+                                         {"trial_type": proto.trial_type, "trial_label": self.experiment.trial_label,
+                                          "protocol_name": proto.name})
         try:
             run = self.protocols.start(protocol, self.monitoring, self.disk_free, create_session)
         except ProtocolError as exc:
@@ -444,7 +458,10 @@ class Workstation:
         extra = {"source": "system" if internal else "user"}
         if extra_info:
             extra.update(extra_info)
-        ev = self.experiment.add_event(kind, description, sample, rec.name if rec else None, extra)
+        filename = rec.name if rec else None
+        if rec and rec.series and rec.start_sample is not None and sample is not None:
+            filename = rec.series.path_at(rec.series.index(sample - rec.start_sample)).name
+        ev = self.experiment.add_event(kind, description, sample, filename, extra)
         if rec is not None and not internal:
             self.recording.add_marker(sample, "event", kind, {"description": description, "event_id": ev["id"]})
         self.bus.publish("event.added", ev)

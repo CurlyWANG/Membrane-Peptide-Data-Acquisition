@@ -363,6 +363,11 @@ class LibraryTab(QWidget):
                 b.setObjectName(name)
             b.clicked.connect(fn)
             grid.addWidget(b, i // 2, i % 2)
+        self.back_b = QPushButton("Return to 0 mV")
+        self.back_b.setToolTip("Ramp from the current holding voltage to zero over the selected ramp duration")
+        self.back_b.clicked.connect(self._return_ramp)
+        grid.addWidget(self.back_b, 4, 0, 1, 2)
+        self.back_b.hide()
         side.body.addLayout(grid)
         side.body.addStretch(1)
         lay.addWidget(side, 2)
@@ -384,12 +389,18 @@ class LibraryTab(QWidget):
 
     def _show(self, *_):
         n = self._name()
+        self.back_b.hide()
         if not n:
             self.detail.setText("Select a protocol.")
             return
         p = self.lib.load(n)
+        ch = self.ws.profile.channel(p.output_channel)
+        ramp_hold = (len(p.segments) == 1 and p.segments[0].type == "ramp" and
+                     p.segments[0].p("start") == 0 and p.end_behavior == "hold")
+        self.back_b.setVisible(bool(ramp_hold and ch and ch.unit == "mV"))
         segs = "\n".join(f"• {s.describe()}" for s in p.segments[:8]) + ("\n…" if len(p.segments) > 8 else "")
         self.detail.setText(f"{p.name}\nVersion {p.version}, modified {p.modified or '—'}\n"
+                            f"Afterwards: {END_BEHAVIORS.get(p.end_behavior, p.end_behavior)}\n"
                             f"Record with protocol: {'yes' if p.record else 'no'}\n\n{segs}")
 
     def _open(self):
@@ -401,6 +412,19 @@ class LibraryTab(QWidget):
         n = self._name()
         if n:
             self.run_protocol.emit(self.lib.load(n))
+
+    def _return_ramp(self):
+        name = self._name()
+        if not name:
+            return
+        outbound = self.lib.load(name)
+        channel = outbound.output_channel
+        start = self.ws.output.hold_value(channel)
+        back = Protocol(name=f"Return {start:g} mV to 0 mV", output_channel=channel,
+                        segments=[Segment("ramp", {"start": start, "end": 0,
+                                                   "duration": outbound.segments[0].duration})],
+                        end_behavior="zero", record=outbound.record, trial_type=outbound.trial_type)
+        self.run_protocol.emit(back)
 
     def _fav(self):
         n = self._name()
@@ -460,7 +484,7 @@ class RecordingTab(QWidget):
         opt = Card("Recording mode")
         f = _form()
         self.mode = QComboBox()
-        for k, v in (("continuous", "Continuous (until stopped)"), ("timed", "Timed"), ("repeated", "Repeated")):
+        for k, v in (("continuous", "Continuous (until stopped)"), ("timed", "Timed"), ("segmented", "Timed series (no gaps)"), ("repeated", "Repeated")):
             self.mode.addItem(v, k)
         self.mode.setCurrentIndex(max(0, self.mode.findData(o.mode)))
         self.duration = spin(o.duration_s, 0.01, 86400, 3, "s")
@@ -468,13 +492,14 @@ class RecordingTab(QWidget):
         self.interval = spin(o.interval_s, 0, 86400, 2, "s")
         self.pre = spin(o.pre_record_s, 0, 60, 3, "s")
         self.post = spin(o.post_record_s, 0, 60, 3, "s")
-        for text, w in (("Manual recording", self.mode), ("Duration", self.duration), ("Number of files", self.count),
+        for text, w in (("Manual recording", self.mode), ("Duration per file", self.duration), ("Number of files", self.count),
                         ("Pause between files", self.interval), ("Pre-record", self.pre),
                         ("Post-record (protocols)", self.post)):
             f.addRow(text, w)
             (w.currentIndexChanged if isinstance(w, QComboBox) else w.valueChanged).connect(self._apply)
         opt.body.addLayout(f)
-        opt.body.addWidget(label("Pre-record uses samples already in memory. Pauses between repeated files are "
+        opt.body.addWidget(label("Timed series saves consecutive files while voltage controls and protocols remain available. "
+                                 "Pre-record uses samples already in memory. Pauses between repeated files are "
                                  "software-timed; each file's own range is sample-exact.", "faint", wrap=True))
         opt.body.addStretch(1)
         lay.addWidget(opt, 2)
@@ -506,10 +531,12 @@ class RecordingTab(QWidget):
         o.duration_s, o.repeat_count, o.interval_s = self.duration.value(), self.count.value(), self.interval.value()
         o.pre_record_s, o.post_record_s = self.pre.value(), self.post.value()
         self.duration.setEnabled(o.mode != "continuous")
-        self.count.setEnabled(o.mode == "repeated")
+        self.count.setEnabled(o.mode in ("segmented", "repeated"))
+        self.pre.setEnabled(o.mode != "segmented")
         self.interval.setEnabled(o.mode == "repeated")
 
     def refresh_files(self):
+        self._preview_key = None
         self.files.clear()
         folder = self.ws.experiment.folder()
         if not folder.exists():
@@ -528,13 +555,20 @@ class RecordingTab(QWidget):
         rec = self.ws.recording.active
         last = self.ws.recording.last_session
         if rec is not None:
-            self.status.setText(f"Recording {rec.name}\nOwner: {rec.owner}   Mode: {rec.mode}\n"
+            progress = ""
+            if rec.series and rec.start_sample is not None:
+                index = rec.series.writer_index
+                progress = f"File {index + 1} of {rec.series.count} · "
+            self.status.setText(f"{progress}Recording {rec.name}\nOwner: {rec.owner}   Mode: {rec.mode}\n"
                                 f"Duration {fmt_duration(rec.duration())}   {rec.queued_samples:,} samples\n"
                                 f"Data integrity: {rec.integrity}")
-        elif last is not None:
-            self.status.setText(f"Not recording.\nLast file: {last.name} ({last.status}, {last.integrity})")
         else:
-            self.status.setText(f"Not recording.\nNext file: {self.ws.next_file_name()}")
+            key = (self.ws.trial_type, self.ws.experiment.trial_label, self.ws.experiment.simulated)
+            if key != self._preview_key:
+                self._next_name = self.ws.next_file_name()
+                self._preview_key = key
+            previous = f"Last file: {last.name} ({last.status}, {last.integrity})\n" if last else ""
+            self.status.setText(f"Not recording.\n{previous}Next file: {self._next_name}")
 
 
 # ===========================================================================

@@ -70,7 +70,7 @@ def test_manual_record_start_stop_keeps_monitoring(ws):
         assert n == s.end_sample - s.start_sample
         assert f.props["sample_count"] == n
         assert {c.group for c in f.channels} == {"Raw", "Command"}
-    assert s.path.name == "IV-001-SIM.tdms"
+    assert s.path.name == "0000-IV-000-SIM.tdms"
 
 
 def test_protocol_with_record_is_sample_exact(ws):
@@ -179,7 +179,7 @@ def test_existing_files_are_never_overwritten(ws):
     (folder / "IV-001-SIM.tdms").write_bytes(b"keep")
     ws.start_recording("IV")
     s = ws.recording.active
-    assert s.path.name == "IV-002-SIM.tdms"
+    assert s.path.name == "0001-IV-000-SIM.tdms"
     ws.stop_recording()
     wait(lambda: finished(ws))
     assert (folder / "IV-001-SIM.tdms").read_bytes() == b"keep"
@@ -206,3 +206,82 @@ def test_hardware_error_finalizes_recording_and_reports(ws):
     with RecordingFile(ws.recording.last_session.path) as f:
         assert f.channels[0].length > 0
         assert "hardware error" in f.props.get("stop_reason", "")
+
+
+def test_pipette_recording_names(tmp_path):
+    from lda.storage.file_manager import ExperimentManager
+    em = ExperimentManager(tmp_path)
+    md = em.snapshot()
+    md["pipette"]["program"] = "38"
+    md["electrolyte"].update(composition="KCl", concentration="150 mM")
+    md["lipid"]["type"] = "DPhPC"
+    md["peptide"].update(type="Alamethicin", concentration="0.5")
+    em.update(md)
+    folder = em.folder()
+    assert folder.name == "Pipette-01__Program 38__150 mM KCl__DPhPC__Alamethicin 0.5 µM"
+    for trial, label, name in [
+            ("IV", "bare", "0000-IV bare-000"),
+            ("AP", "1st site", "0001-Approach 1st site-000"),
+            ("LT", "", "0002-Lift-000"),
+            ("IV", "sealed", "0003-IV sealed-001")]:
+        em.trial_label = label
+        assert em.next_file(trial) == em.claim_file(trial) == folder / (name + ".tdms")
+    md["peptide"]["concentration"] = "0.1"
+    em.update(md)
+    other = ExperimentManager(tmp_path)
+    other.restore(em.state())
+    assert other.claim_file("DT") == folder / "0004-Detection 0.1 µM-000.tdms"
+    em.new_pipette()
+    assert em.next_file("IV").parent != folder
+    assert em.next_file("IV").name == "0000-IV-000.tdms"
+
+
+def test_timed_series_captures_voltage_changes_across_file_boundaries(ws):
+    ws.record_options.mode = "segmented"
+    ws.record_options.duration_s = 0.15
+    ws.record_options.repeat_count = 10
+    ws.arm_output(True)
+    ws.start_recording("DT")
+    session = ws.recording.active
+    ws.set_output("ao_cmd", 50)
+    wait(lambda: ws.output_value("ao_cmd") == 50, ws=ws)
+    ws.run_protocol(step_trial("ao_cmd", 150, 0.35, 0, record=True))
+    wait(lambda: ws.protocols.run.state == ProtocolState.RUNNING, ws=ws)
+    ws.add_event("Note", "during step")
+    wait(lambda: finished(ws), ws=ws)
+    files = tdms_files(ws)
+    assert len(files) == 10
+    all_commands, markers = [], []
+    start = session.start_sample
+    for i, path in enumerate(files):
+        with RecordingFile(path) as f:
+            assert f.status == "completed" and f.props["series_file"] == i + 1
+            assert f.props["start_sample"] == start + i * 3000
+            assert f.props["end_sample"] == start + (i + 1) * 3000
+            assert f.props["sample_count"] == 3000
+            for marker in f.markers:
+                assert marker["file_sample"] == marker["sample"] - f.props["start_sample"]
+                assert 0 <= marker["file_sample"] <= 3000
+                markers.append(marker)
+            all_commands.extend(f.read(f.channel("Command/Voltage Command"), physical=False))
+    assert {0, 0.5, 1.5} <= set(all_commands)
+    assert sum(m["kind"] == "protocol_start" for m in markers) == 1
+    assert sum(m["kind"] == "protocol_end" for m in markers) == 1
+    assert sum(m["label"] == "Note" for m in markers) == 1
+    assert ws.monitoring and ws.output.armed
+
+
+def test_stop_timed_series_keeps_partial_file(ws):
+    ws.record_options.mode = "segmented"
+    ws.record_options.duration_s = 0.4
+    ws.record_options.repeat_count = 10
+    ws.start_recording()
+    session = ws.recording.active
+    wait(lambda: session.queued_samples >= 10_000)
+    ws.stop_recording()
+    wait(lambda: finished(ws))
+    files = tdms_files(ws)
+    assert len(files) == 2
+    with RecordingFile(files[-1]) as f:
+        assert 0 < f.props["sample_count"] < 8000
+        assert f.props["stop_reason"] == "user"

@@ -328,10 +328,12 @@ class StepPanel(QuickPanel):
         sl.setContentsMargins(0, 0, 0, 0)
         self.pulse = QRadioButton("Pulse")
         self.ramp = QRadioButton("Ramp")
+        self.ladder = QRadioButton("Step")
+        self.ladder.setToolTip("Hold each level for Duration, then step directly to the next level.")
         self.pulse.setChecked(sw.shape != "ramp")
         self.ramp.setChecked(sw.shape == "ramp")
         self.shape_img = QLabel()
-        for w in (self.pulse, self.ramp):
+        for w in (self.pulse, self.ramp, self.ladder):
             sl.addWidget(w)
         sl.addWidget(self.shape_img)
         sl.addStretch(1)
@@ -345,7 +347,7 @@ class StepPanel(QuickPanel):
         self.grid.addWidget(self.mode, 4, 1, 1, 4)
         for w in (self.start, self.end, self.inc, self.dur, self.ret):
             w.valueChanged.connect(self.changed)
-        for w in (self.pulse, self.ramp):
+        for w in (self.pulse, self.ramp, self.ladder):
             w.toggled.connect(self.changed)
         self.mode.currentIndexChanged.connect(self.changed)
         self.finish(run_text=None)
@@ -356,7 +358,7 @@ class StepPanel(QuickPanel):
         btns.setSpacing(4)
         self.prev_b = QPushButton("Prev")
         self.prev_b.setIcon(icon("prev", self.theme["text"]))
-        self.run_b = StateButton("Run Current", labels=("Run All",), objectName="run")
+        self.run_b = StateButton("Run Current", labels=("Run All", "Run Steps"), objectName="run")
         self.run_b.setIcon(icon("play", self.theme["ok"]))
         self.next_b = QPushButton("Next")
         self.next_b.setIcon(icon("next", self.theme["text"]))
@@ -378,13 +380,25 @@ class StepPanel(QuickPanel):
         s.start, s.end, s.increment = self.start.value(), self.end.value(), self.inc.value()
         s.duration, s.return_value = self.dur.value(), self.ret.value()
         s.shape = "ramp" if self.ramp.isChecked() else "pulse"
-        self.shape_img.setPixmap(shape_icon(s.shape, self.theme["accent"]))
+        ladder = self.ladder.isChecked()
+        self.shape_img.setPixmap(shape_icon("step" if ladder else s.shape, self.theme["accent"]))
         self.run_b.setText("Run All" if self.mode.currentIndex() == 1 else "Run Current")
+        if ladder:
+            self.run_b.setText("Run Steps")
+        self.mode.setEnabled(not ladder and not self.ws.sweep_auto_running)
         self.update_trial()
 
     def update_trial(self):
         sw = self.ws.sweep
         try:
+            if self.ladder.isChecked():
+                count = len(sw.staircase_levels)
+                self.status.setText(f"{count} levels · {sw.settings.duration:g} s each · "
+                                    f"{count * sw.settings.duration:g} s total")
+                self.prev_b.setEnabled(False)
+                self.next_b.setEnabled(False)
+                self.rep_b.setEnabled(False)
+                return
             vals = sw.values
             sw.clamp()
             self.status.setText(f"Current: {sw.current_value:g} {self.unit}  ({sw.index + 1} / {len(vals)})"
@@ -407,6 +421,10 @@ class StepPanel(QuickPanel):
         self.changed()
         self._settings_common()
         try:
+            if self.ladder.isChecked():
+                self.ws.run_protocol(self.ws.sweep.staircase(self.channel_id))
+                self.flash("")
+                return
             if self.mode.currentIndex() == 1:
                 self.ws.start_sweep_auto(self.channel_id)
             else:
@@ -428,8 +446,9 @@ class StepPanel(QuickPanel):
         self.run_b.setEnabled(ok)
         self.rep_b.setEnabled(ok and self.last_index is not None)
         # While an automatic sweep runs, its sequence is frozen: no editing, no Prev/Next.
-        for w in (self.start, self.end, self.inc, self.dur, self.ret, self.pulse, self.ramp, self.mode, self.channel):
+        for w in (self.start, self.end, self.inc, self.dur, self.ret, self.pulse, self.ramp, self.ladder, self.channel):
             w.setEnabled(not auto)
+        self.mode.setEnabled(not auto and not self.ladder.isChecked())
         self.update_trial()
         if auto:
             self.prev_b.setEnabled(False)

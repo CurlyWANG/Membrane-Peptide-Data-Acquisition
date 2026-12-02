@@ -24,6 +24,7 @@ def test_main_window_runs_protocol(tmp_path):
     w.toggle_monitoring(True)
     w.arm_b.setChecked(True)
     w.toggle_arm()
+    w.session.trial_label.setText("bare")
     iv = w.quick.iv
     iv.by_dur.setChecked(True)
     iv.dur.setValue(0.2)
@@ -37,7 +38,7 @@ def test_main_window_runs_protocol(tmp_path):
             break
         time.sleep(0.01)
     assert ws.protocols.run.state == ProtocolState.COMPLETED
-    assert ws.recording.last_session.path.name.startswith("IV-001")
+    assert ws.recording.last_session.path.name == "0000-IV bare-000-SIM.tdms"
     w._update_ui()
     w.plots.refresh()
     for key in ("data", "proto", "exp"):
@@ -90,3 +91,77 @@ def test_command_port_and_monitor_scaling(tmp_path, factor, ao_volts):
     finally:
         ws.monitoring = False
         w.close()
+
+
+def test_library_voltage_presets_and_manual_return(tmp_path):
+    from pathlib import Path
+    import numpy as np
+    from PySide6.QtWidgets import QApplication
+    from lda.core.workstation import Workstation
+    from lda.protocols.waveform_generator import render
+    from lda.ui.panels.tabs import LibraryTab
+    from lda.ui.theme import Theme
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    examples = Path(__file__).resolve().parents[1] / "examples" / "protocols"
+    ws.library.install_examples(examples)
+    assert ws.library.install_examples(examples / "membrane_voltage", empty_only=False) == 3
+    assert ws.library.install_examples(examples / "membrane_voltage", empty_only=False) == 0
+    step = ws.library.load("EP staircase 0 to 1000 mV (50 mV steps)")
+    np.testing.assert_array_equal(render(step, 100), np.repeat(np.arange(0, 1001, 50), 200))
+    tab = LibraryTab(ws, Theme())
+    tab.run_protocol.connect(ws.run_protocol)
+    ws.start_monitoring()
+    try:
+        ws.arm_output(True)
+        tab.refresh("EP ramp 0 to 500 mV and hold")
+        assert not tab.back_b.isHidden()
+        tab._run()
+
+        def wait_for_hold(value):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                ws.poll()
+                if not ws.protocols.active and ws.output_value("ao_cmd") == value:
+                    return
+                app.processEvents()
+                time.sleep(0.01)
+            pytest.fail(f"Output did not settle at {value} mV")
+
+        wait_for_hold(500)
+        time.sleep(0.1)
+        assert ws.output_value("ao_cmd") == 500
+        tab.back_b.click()
+        assert ws.protocols.run.protocol.segments[0].p("start") == 500
+        wait_for_hold(0)
+    finally:
+        ws.shutdown()
+        tab.close()
+
+
+def test_ep_step_runs_one_continuous_staircase(tmp_path):
+    import numpy as np
+    from PySide6.QtWidgets import QApplication
+    from lda.core.workstation import Workstation
+    from lda.ui.panels.quick_control import StepPanel
+    from lda.ui.theme import Theme
+    from lda.protocols.waveform_generator import render
+    from types import SimpleNamespace
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    panel = StepPanel(SimpleNamespace(ws=ws, theme=Theme()))
+    panel.configure(ws.profile)
+    panel.start.setValue(0)
+    panel.ladder.click()
+    panel.update_state(True, False)
+    assert panel.run_b.text() == "Run Steps" and not panel.next_b.isEnabled()
+    assert not panel.mode.isEnabled()
+    captured = []
+    ws.run_protocol = captured.append
+    panel.run_b.click()
+    protocol, = captured
+    np.testing.assert_array_equal(render(protocol, 100), np.repeat(np.arange(0, 1001, 50), 200))
+    assert protocol.end_behavior == "defined" and protocol.end_value == 0
+    assert protocol.record and protocol.trial_type == "EP"

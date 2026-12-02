@@ -6,11 +6,24 @@
 
 ## [未发布]
 
+### 常用膜电压协议
+- EP 面板新增 Step，可直接设置起点、终点、步长、每档时长及结束电压。Run Steps 将所有台阶作为一条连续协议输出。
+- Protocol Library 增加 0 至 1000 mV 的连续 50 mV 阶梯，以及 0 至 500 / 1000 mV 的单次 Ramp。Ramp 到达终点后保持，点击 Return to 0 mV 才从当前设定电压扫回零。
+
+### 连续定时分文件
+- Recording 页新增 Timed series (no gaps)，按每个文件的时长和数量连续录制。分段依据采样点，手动电压、协议和事件标记可以跨文件边界，提前结束会保存最后一段。
+
+### Pipette 与记录命名
+- 新 Pipette 的目录名包含 Program、溶液浓度和组成、Lipid、Peptide 及其浓度。已有数据的 Pipette 继续写入同一目录。
+- 每根 Pipette 的记录按四位流水号排序，各 Trial Type 分别从 000 计数。Trial Type 旁可填写文件标签，例如 `0000-IV bare-000.tdms`。AP、LT、DT 在文件名中分别展开为 Approach、Lift、Detection，Detection 附带当次的肽浓度。
+- 日期旁的 Notes 已移除，实验和 Pipette 的备注仍在 Metadata 中编辑。
+
 ### 电压与显示
 - 电压控制以目标膜电压（mV）输入。Hardware → Amplifier 提供 100 和 20 mV/V 两个后面板接口选项。启用自动换算时，保存配置即应用所选倍率。AI 电压监视器按自身增益换算。
 - 右侧显示各启用端口的最新原始电压（V）。AO 显示写给采集卡的命令样本，AI 显示采集样本。实时图默认等高，可拖动图间分隔条调整。
 
 ### UI 修复
+- 修复 Manual Bias 的 Apply 在 Arm 后底色透明、文字与卡片背景重合的问题。
 - Monitor、Record、Arm 和 EP Step 按最长状态文本预留空间，随字体和 DPI 计算，不固定按钮像素宽度。AO 读数按配置的输出范围预留空间，避免电压变化推移相邻按钮。
 - Quick Control 根据内容决定最小宽度，空间不足时滚动，避免 Run Current 等按钮文字被压缩。
 - 主内容支持滚动访问；首次显示及恢复窗口时适配当前屏幕可用区域；横向分区不再允许拖动至完全折叠。

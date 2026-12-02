@@ -89,7 +89,7 @@ def test_small_window_keeps_content_reachable(window):
     assert w.width() == 1024 and w.height() == 700
     scroll = w.centralWidget()
     assert isinstance(scroll, QScrollArea)
-    for widget in [w.win_combo, w.session.notes, w.tabs]:
+    for widget in [w.win_combo, w.session.trial_label, w.tabs]:
         scroll.ensureWidgetVisible(widget)
         settle(app)
         assert scroll.viewport().rect().intersects(widget.rect().translated(widget.mapTo(scroll.viewport(), widget.rect().topLeft())))
@@ -183,3 +183,26 @@ def test_initial_window_fits_available_screen(window):
     available = w.screen().availableGeometry()
     assert w.frameGeometry().width() <= available.width()
     assert w.frameGeometry().height() <= available.height()
+
+
+def test_manual_bias_apply_stays_readable_when_armed(window):
+    from PySide6.QtGui import QColor
+
+    app, w = window
+    bias = w.quick.by_key["bias"]
+    button = bias.apply_b
+    QTest.mouseClick(w.monitor_b, Qt.LeftButton)
+    settle(app)
+    geometry = button.geometry()
+    assert not button.isEnabled()
+    QTest.mouseClick(w.arm_b, Qt.LeftButton)
+    settle(app)
+    assert button.isEnabled() and button.isVisible()
+    assert button.geometry() == geometry
+    # Sample the painted interior, away from both the border and the label.
+    image = button.grab().toImage()
+    x = int(5 * image.devicePixelRatio())
+    assert image.pixelColor(x, image.height() // 2) == QColor(w.theme["accent"])
+    bias.target.setValue(100)
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert w.ws.output.hold_value(bias.channel_id) == 100

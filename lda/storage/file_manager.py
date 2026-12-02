@@ -1,7 +1,7 @@
 """Experiment Manager: folder layout, automatic file naming, counters and event log.
 
 Default layout (configurable patterns):
-    <data root>/<experiment id>/Pipette-01/IV-001.tdms
+    <data root>/<experiment id>/Pipette-01/0000-IV-000.tdms
                                           events.jsonl
                                           protocol_runs.jsonl
                                           pipette.json
@@ -15,6 +15,8 @@ import copy
 import datetime as _dt
 import json
 import re
+import sqlite3
+from contextlib import closing
 import threading
 import uuid
 from pathlib import Path
@@ -22,11 +24,9 @@ from pathlib import Path
 from .metadata import empty_metadata, inherit_for_new_pipette, merge_metadata
 
 DEFAULT_TRIAL_TYPES = ["IV", "AP", "EP", "LT", "DT"]
+TRIAL_NAMES = {"AP": "Approach", "LT": "Lift", "DT": "Detection"}
 EVENT_TYPES = ["Pipette immersed", "Membrane formed", "Peptide added", "Voltage changed",
                "Image captured", "Membrane breakdown", "Note"]
-
-
-MAX_FILE_NUMBER = 99_999
 
 
 def validate_patterns(folder_pattern: str, file_pattern: str) -> list[str]:
@@ -57,6 +57,9 @@ class ExperimentManager:
         self.simulated = simulated
         self.metadata = empty_metadata()
         self.trial_types = list(DEFAULT_TRIAL_TYPES)
+        self.trial_label = ""
+        self._counter_folder = None
+        self._folders = {}
         self.counters: dict[str, int] = {}
         self.folder_pattern = "{experiment}/Pipette-{pipette:02d}"
         self.file_pattern = "{trial}-{n:03d}"
@@ -66,7 +69,7 @@ class ExperimentManager:
     # ---- state persistence (across program restarts) -------------------
     def state(self) -> dict:
         return {"data_root": str(self.data_root), "metadata": self.metadata, "trial_types": self.trial_types,
-                "counters": self.counters, "folder_pattern": self.folder_pattern,
+                "counter_folder": self._counter_folder, "counters": self.counters, "folder_pattern": self.folder_pattern,
                 "file_pattern": self.file_pattern}
 
     def restore(self, d: dict) -> None:
@@ -76,9 +79,12 @@ class ExperimentManager:
         self.metadata = merge_metadata(empty_metadata(), d.get("metadata", {}))
         self.trial_types = d.get("trial_types") or list(DEFAULT_TRIAL_TYPES)
         self.counters = {k: int(v) for k, v in (d.get("counters") or {}).items()}
+        self._counter_folder = d.get("counter_folder")
         fp, fl = d.get("folder_pattern", self.folder_pattern), d.get("file_pattern", self.file_pattern)
         if not validate_patterns(fp, fl):
             self.folder_pattern, self.file_pattern = fp, fl
+        if self.counters and self._counter_folder is None:
+            self._counter_folder = str(self.folder())
 
     # ---- identity ----------------------------------------------------------
     @property
@@ -92,32 +98,82 @@ class ExperimentManager:
         except (TypeError, ValueError):
             return 1
 
-    def folder(self) -> Path:
+    def _base_folder(self) -> Path:
         rel = self.folder_pattern.format(experiment=_safe_name(self.experiment_id), pipette=self.pipette)
         return self.data_root / Path(*[_safe_name(p) for p in Path(rel).parts])
 
-    # ---- file naming -------------------------------------------------------
-    def _candidate(self, trial: str, n: int) -> Path:
-        stem = _safe_name(self.file_pattern.format(trial=trial, n=n, pipette=self.pipette,
-                                                   experiment=self.experiment_id))
-        return self.folder() / (stem + ("-SIM" if self.simulated else "") + ".tdms")
+    def _concentration(self) -> str:
+        peptide = self.metadata["peptide"]
+        value = str(peptide.get("concentration", "")).strip()
+        unit = str(peptide.get("unit", "")).strip()
+        if value and unit and re.fullmatch(r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?", value):
+            return f"{value} {unit}"
+        return value
 
-    def _taken(self, trial: str, n: int) -> bool:
-        stem = _safe_name(self.file_pattern.format(trial=trial, n=n, pipette=self.pipette,
-                                                   experiment=self.experiment_id))
-        f = self.folder()
-        return (f / f"{stem}.tdms").exists() or (f / f"{stem}-SIM.tdms").exists()
+    def folder(self) -> Path:
+        base = self._base_folder()
+        if base in self._folders:
+            return self._folders[base]
+        # Reopen the same pipette after restart, including older plain folders.
+        if base.parent.is_dir():
+            for path in sorted(base.parent.iterdir()):
+                if path != base and not path.name.startswith(base.name + "__"):
+                    continue
+                if path.is_dir() and ((path / "pipette.json").exists() or (path / "images").is_dir()
+                                      or (path / ".recording-order.sqlite").exists() or any(path.glob("*.tdms"))):
+                    self._folders[base] = path
+                    return path
+        md = self.metadata
+        program = str(md["pipette"].get("program", "")).strip()
+        solution = " ".join(str(md["electrolyte"].get(k, "")).strip()
+                            for k in ("concentration", "composition")).strip()
+        peptide = f'{md["peptide"].get("type", "")} {self._concentration()}'.strip()
+        if program and not program.lower().startswith("program "):
+            program = f"Program {program}"
+        fields = [program, solution, md["lipid"].get("type"), peptide]
+        suffix = "__".join(_safe_name(v) for v in fields if v)
+        return base.with_name(base.name + "__" + suffix) if suffix else base
 
-    def _free_number(self, trial: str) -> int:
-        errs = validate_patterns(self.folder_pattern, self.file_pattern)
-        if errs:
-            raise ValueError(errs[0])
-        n = max(1, self.counters.get(trial, 1))
-        while self._taken(trial, n):
+    def _numbers(self, folder, trial, db=None):
+        errors = validate_patterns(self.folder_pattern, self.file_pattern)
+        if errors:
+            raise ValueError(errors[0])
+        sequence = 0
+        display = TRIAL_NAMES.get(trial, trial)
+        n = self.counters.get(trial, 0) if self._counter_folder == str(folder) else 0
+        if db is not None:
+            sequence = db.execute("SELECT COALESCE(MAX(seq)+1,0) FROM claims").fetchone()[0]
+            used = {r[0] for r in db.execute("SELECT number FROM claims WHERE trial=?", (display,))}
+        else:
+            used = set()
+        legacy = 0
+        for path in folder.glob("*.tdms"):
+            stem = path.stem.removesuffix("-SIM")
+            match = re.match(r"^(\d{4,})-(.+)$", stem)
+            if match:
+                sequence = max(sequence, int(match[1]) + 1)
+                stem = match[2]
+            else:
+                legacy += 1
+            for prefix in (trial, display):
+                match = re.fullmatch(re.escape(prefix) + r"(?: .*)?-(\d+)", stem)
+                if match:
+                    used.add(int(match[1]))
+        while n in used:
             n += 1
-            if n > MAX_FILE_NUMBER:
-                raise RuntimeError(f"No free file number for {trial} below {MAX_FILE_NUMBER}.")
-        return n
+        return max(sequence, legacy), n
+
+    def _next(self, folder, trial, db=None):
+        seq, number = self._numbers(folder, trial, db)
+        name = TRIAL_NAMES.get(trial, trial)
+        parts = [name, self.trial_label.strip()]
+        if name == "Detection":
+            parts.append(self._concentration())
+        caption = " ".join(v for v in parts if v)
+        stem = _safe_name(self.file_pattern.format(trial=caption, n=number, pipette=self.pipette,
+                                                   experiment=self.experiment_id))
+        suffix = "-SIM" if self.simulated else ""
+        return folder / f"{seq:04d}-{stem}{suffix}.tdms", seq, number
 
     def set_patterns(self, folder_pattern: str, file_pattern: str) -> None:
         errs = validate_patterns(folder_pattern, file_pattern)
@@ -126,26 +182,44 @@ class ExperimentManager:
         self.folder_pattern, self.file_pattern = folder_pattern, file_pattern
 
     def next_file(self, trial: str) -> Path:
-        return self._candidate(trial, self._free_number(trial))
+        return self._preview(trial)[0]
 
-    def claim_file(self, trial: str) -> Path:
+    def _preview(self, trial):
+        folder = self.folder()
+        ledger = folder / ".recording-order.sqlite"
+        if ledger.exists():
+            with closing(sqlite3.connect(ledger)) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='claims'").fetchone():
+                    return self._next(folder, trial, db)
+        return self._next(folder, trial)
+
+    def claim_file(self, trial: str, *, save_metadata=True) -> Path:
         with self._lock:
-            n = self._free_number(trial)
-            self.counters[trial] = n + 1
-            path = self._candidate(trial, n)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            self.save()
+            folder = self.folder()
+            folder.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(folder / ".recording-order.sqlite")) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS claims (seq INTEGER PRIMARY KEY, trial TEXT, number INTEGER)")
+                path, seq, n = self._next(folder, trial, db)
+                db.execute("INSERT INTO claims VALUES (?, ?, ?)", (seq, TRIAL_NAMES.get(trial, trial), n))
+            self._folders[self._base_folder()] = folder
+            self.set_counter(trial, n + 1)
+            if save_metadata:
+                self.save()
             return path
 
     def next_number(self, trial: str) -> int:
-        return self._free_number(trial)
+        return self._preview(trial)[2]
 
     def set_counter(self, trial: str, n: int) -> None:
-        """Requested next number; existing files are still skipped (never overwritten)."""
-        self.counters[trial] = max(1, int(n))
+        folder = str(self.folder())
+        if self._counter_folder != folder:
+            self.counters.clear()
+            self._counter_folder = folder
+        self.counters[trial] = max(0, int(n))
 
     def reset_counter(self, trial: str) -> None:
-        self.counters[trial] = 1
+        self.set_counter(trial, 0)
 
     def add_trial_type(self, name: str) -> None:
         name = _safe_name(name)
@@ -158,6 +232,8 @@ class ExperimentManager:
 
     def update(self, md: dict, sample_index: int | None = None) -> list[str]:
         """Replace metadata; returns 'group.key' names that changed (logged as an event)."""
+        before = self.folder()
+        base = self._base_folder()
         changed = []
         for g, vals in md.items():
             if not isinstance(vals, dict):
@@ -171,11 +247,20 @@ class ExperimentManager:
                     if k not in vals:
                         changed.append(f"{g}.{k}")
         self.metadata = merge_metadata(empty_metadata(), md)
+        if base != self._base_folder():
+            self.trial_label = ""
+        if changed and base == self._base_folder():
+            after = self.folder()
+            # Early metadata edits may already have generated a pipette event log.
+            if before != after and before.is_dir() and not after.exists():
+                if all(p.name == "events.jsonl" for p in before.iterdir()):
+                    before.rename(after)
         if changed:
             self.add_event("Metadata changed", ", ".join(changed[:12]), sample_index)
         return changed
 
     def new_pipette(self) -> int:
+        self.trial_label = ""
         self.metadata = inherit_for_new_pipette(self.metadata)
         self.counters = {}
         return self.pipette

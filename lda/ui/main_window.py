@@ -579,6 +579,7 @@ class MainWindow(QMainWindow):
         self.measure.configure(p)
         self.quick.configure(p)
         self.builder.configure(p)
+        self.recording_tab.refresh_files()
         self.sim_menu.menuAction().setVisible(p.simulated)
         cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
         self.ao_caption.setText("Target Vm" if cmd and cmd.id == p.amplifier.command_channel else (cmd.name if cmd else "AO"))
@@ -659,7 +660,7 @@ class MainWindow(QMainWindow):
                                          f"the output lead time in Hardware configuration.", 8000)
         elif topic == "sweep.changed":
             self.quick.step.update_trial()
-        elif topic in ("recording.started", "ui.recording_finished"):
+        elif topic in ("recording.started", "recording.file_changed", "ui.recording_finished"):
             self.session.update_next()
             self.recording_tab.refresh_files()
 

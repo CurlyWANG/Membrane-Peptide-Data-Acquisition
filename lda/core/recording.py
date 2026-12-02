@@ -30,7 +30,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -39,6 +39,27 @@ from .event_bus import EventBus
 from .models import DataBlock
 
 log = logging.getLogger(__name__)
+
+
+class RecordingSeries:
+    """One manual recording range partitioned into adjacent, fixed-size TDMS files."""
+
+    def __init__(self, samples: int, count: int, first_path: Path, next_path: Callable[[], Path]):
+        self.samples = samples
+        self.count = count
+        self.paths = [first_path]
+        self._next_path = next_path
+        self._lock = threading.Lock()
+        self.writer_index = 0
+
+    def index(self, offset: int) -> int:
+        return min(self.count - 1, max(0, offset // self.samples))
+
+    def path_at(self, index: int) -> Path:
+        with self._lock:
+            while len(self.paths) <= index:
+                self.paths.append(self._next_path())
+            return self.paths[index]
 
 
 @dataclass
@@ -63,6 +84,7 @@ class RecordingSession:
     stop_reason: str = ""
     created: float = field(default_factory=time.time)
     calib: list = field(default_factory=list)      # [[abs_sample or None, {channel_id: [scale, offset]}], ...]
+    series: Optional[RecordingSeries] = None
     _buffer: list = field(default_factory=list)
     _buffered: int = 0
     _buf_start: int = 0
@@ -240,6 +262,8 @@ class RecordingEngine:
             end = s.end_sample if s.end_sample is not None else math.inf
             if s.next_expected < min(block.start, end):
                 self._backfill(s, int(min(block.start, end)))
+                if not s.active:
+                    return
             lo, hi = max(block.start, s.next_expected), min(block.end, end)
             if hi > lo:
                 a, b = lo - block.start, hi - block.start
@@ -275,6 +299,10 @@ class RecordingEngine:
             self.dropped_samples += int(data.shape[1])
             msg = f"Disk writer is too slow: {data.shape[1]} samples at index {start} could not be saved."
             s.issues.append(msg)
+            if s.series is not None:
+                s.end_sample = start
+                s.stop_reason = "writer queue full"
+                self._finish(s)
             self.bus.publish("recording.data_lost", {"session": s, "message": msg})
             return
         self._queued_bytes += nbytes
@@ -339,6 +367,8 @@ class RecordingEngine:
                         self._queued_bytes -= data.nbytes
                     if s.status == "error":
                         continue
+                    if s._buffer and start != s._buf_start + s._buffered:
+                        self._flush(s)
                     if not s._buffer:
                         s._buf_start = start
                     s._buffer.append(data)
@@ -353,7 +383,7 @@ class RecordingEngine:
                     pending.pop(s.id, None)
                     if s.status != "error":
                         self._flush(s)
-                        s.writer.finalize(self._final_props(s))
+                        self._finalize_file(s, s.end_sample)
                         s.status = "completed"
                     self.bus.publish("recording.finished", s)
             except Exception as exc:
@@ -379,17 +409,71 @@ class RecordingEngine:
         start = s._buf_start
         s._buffer.clear()
         s._buffered = 0
+        series = s.series
+        if series is None:
+            self._write_piece(s, start, data, s.start_sample)
+            return
+        col = 0
+        while col < data.shape[1]:
+            pos = start + col
+            index = series.index(pos - s.start_sample)
+            first = s.start_sample + index * series.samples
+            if index != series.writer_index:
+                self._finalize_file(s, s.start_sample + (series.writer_index + 1) * series.samples)
+                prev = s.writer
+                path = series.path_at(index)
+                s.writer = TdmsSessionWriter(path, prev.root_props, prev.ai_channels, prev.ao_channels,
+                                             s.rate, prev.store_calibrated)
+                s.writer.open()
+                s.path = path
+                series.writer_index = index
+                self.bus.publish("recording.file_changed", path)
+            n = min(data.shape[1] - col, first + series.samples - pos)
+            self._write_piece(s, pos, data[:, col:col + n], first)
+            col += n
+
+    def _write_piece(self, s, start, data, first_sample):
         start_time = None
         if s.writer.samples == 0:
-            # Written with the first data so that even a file left incomplete by a crash can be
-            # placed on the acquisition time base.
-            first = {"start_sample": s.start_sample if s.start_sample is not None else start}
+            first = {"start_sample": first_sample}
             if s.first_wall is not None:
-                start_time = np.datetime64(int(s.first_wall * 1e6), "us")
-                first["start_time_estimate"] = _dt.datetime.fromtimestamp(s.first_wall).astimezone().isoformat(
+                wall = s.first_wall + (first_sample - s.start_sample) / s.rate
+                start_time = np.datetime64(int(wall * 1e6), "us")
+                first["start_time_estimate"] = _dt.datetime.fromtimestamp(wall).astimezone().isoformat(
                     timespec="microseconds")
             s.writer.update_root(first)
         s.writer.write(data, start_time, self._segments(s, start, data.shape[1]))
+
+    def _finalize_file(self, s, end):
+        props = self._final_props(s)
+        if s.series is not None:
+            series = s.series
+            first = (s.start_sample or 0) + series.writer_index * series.samples
+            end = first if end is None else end
+            markers = []
+            protocol_starts, protocol_ends = {}, {}
+            for marker in list(s.markers):
+                pos = marker.get("sample")
+                run_id = marker.get("run_id")
+                if run_id and pos is not None:
+                    if marker["kind"] == "protocol_start":
+                        protocol_starts[run_id] = pos
+                    elif marker["kind"] in ("protocol_end", "protocol_aborted"):
+                        protocol_ends[run_id] = pos
+                if pos is not None and (first <= pos < end or pos == end == s.end_sample):
+                    markers.append(dict(marker, file_sample=pos - first))
+            wall = s.first_wall + (first - s.start_sample) / s.rate if s.first_wall is not None else None
+            marked_runs = {m.get("run_id") for m in markers}
+            protocols = [p for p in list(s.protocols) if p.get("run_id") in marked_runs or
+                         (protocol_starts.get(p.get("run_id"), math.inf) < end
+                          and protocol_ends.get(p.get("run_id"), math.inf) > first)]
+            props.update(start_sample=first, end_sample=end, series_id=s.id, series_file=series.writer_index + 1,
+                         protocols_json=json.dumps(protocols, ensure_ascii=False, default=str),
+                         stop_reason=s.stop_reason if end == s.end_sample else "",
+                         series_count=series.count, markers_json=json.dumps(markers, ensure_ascii=False),
+                         start_time_estimate=_dt.datetime.fromtimestamp(wall).astimezone().isoformat(
+                             timespec="microseconds") if wall is not None else "")
+        s.writer.finalize(props)
 
     def _final_props(self, s: RecordingSession) -> dict:
         status = "completed" if s.integrity == "ok" else f"completed_with_issues"

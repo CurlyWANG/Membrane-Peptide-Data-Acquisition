@@ -72,7 +72,11 @@ def main(argv=None) -> int:
         ws.record_options = RecordOptions(**{k: v for k, v in opts.items() if k in RecordOptions.__dataclass_fields__})
     except Exception as exc:
         log.warning("Could not restore previous session: %s", exc)
-    ws.library.install_examples(ROOT / "examples" / "protocols")
+    examples = ROOT / "examples" / "protocols"
+    ws.library.install_examples(examples)
+    if not settings.value("library/membrane_voltage_installed", False, type=bool):
+        ws.library.install_examples(examples / "membrane_voltage", empty_only=False)
+        settings.setValue("library/membrane_voltage_installed", True)
 
     win = MainWindow(ws, settings)
     win.show()

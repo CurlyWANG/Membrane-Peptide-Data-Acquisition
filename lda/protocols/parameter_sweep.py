@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .models import Protocol, step_trial, sweep_values
+from .models import Protocol, Segment, step_trial, sweep_values
 
 
 @dataclass
@@ -63,3 +63,17 @@ class ParameterSweep:
         s = self.settings
         return step_trial(channel, self.current_value, s.duration, s.return_value, s.shape,
                           record=s.record, trial_type=s.trial_type, index=self.index + 1)
+
+    @property
+    def staircase_levels(self) -> list[float]:
+        levels = self.values
+        if abs(levels[-1] - self.settings.end) > 1e-9:
+            levels.append(self.settings.end)
+        return levels
+
+    def staircase(self, channel: str) -> Protocol:
+        s = self.settings
+        levels = self.staircase_levels
+        return Protocol(name=f"EP staircase {s.start:g} to {s.end:g}", kind="step", output_channel=channel,
+                        segments=[Segment("hold", {"level": level, "duration": s.duration}) for level in levels],
+                        record=s.record, trial_type=s.trial_type, end_behavior="defined", end_value=s.return_value)

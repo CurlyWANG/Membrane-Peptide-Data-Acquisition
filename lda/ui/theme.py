@@ -106,6 +106,7 @@ QToolButton#nav:hover {{ background: {c['surface_alt']}; }}
 QToolButton#nav:checked {{ background: {c['accent_soft']}; color: {c['accent']}; font-weight: 600; }}
 
 QFrame#card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; }}
+QWidget#cardBody {{ background: transparent; }}
 QWidget#cardHeader {{ background: {c['header']}; border: none; border-bottom: 1px solid {c['border']};
     border-top-left-radius: 6px; border-top-right-radius: 6px; }}
 QLabel#cardTitle {{ font-weight: 600; font-size: 13px; color: {c['text']}; background: transparent; }}
@@ -343,7 +344,9 @@ def shape_icon(shape: str, color: str, w: int = 44, h: int = 22) -> QPixmap:
     p.setRenderHint(QPainter.Antialiasing)
     p.scale(sc, sc)
     p.setPen(QPen(QColor(color), 1.6))
-    if shape == "ramp":
+    if shape == "step":
+        pts = [(2, h - 4), (12, h - 4), (12, 13), (22, 13), (22, 8), (32, 8), (32, 3), (w - 2, 3)]
+    elif shape == "ramp":
         pts = [(2, h - 4), (12, h - 4), (32, 4), (32, h - 4), (w - 2, h - 4)]
     else:
         pts = [(2, h - 4), (12, h - 4), (12, 4), (32, 4), (32, h - 4), (w - 2, h - 4)]
