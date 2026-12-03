@@ -183,7 +183,7 @@ class PlotArea(QWidget):
         for _p, _ri, c, curve in self.curves:
             caption = f"{ABBR.get(c.role, c.name)} ({c.name})"
             if c.id == self.ws.profile.amplifier.command_channel:
-                caption = f"Target Vm ({c.unit})"
+                caption = f"Command voltage ({c.unit})"
             cb = QCheckBox(caption)
             cb.setChecked(True)
             cb.toggled.connect(curve.setVisible)

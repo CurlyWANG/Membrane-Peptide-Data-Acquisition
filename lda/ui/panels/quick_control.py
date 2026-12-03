@@ -82,7 +82,7 @@ class QuickPanel(Card):
         self.channel.blockSignals(True)
         self.channel.clear()
         for c in profile.outputs():
-            name = "Target Vm" if c.id == profile.amplifier.command_channel else c.name
+            name = "Command voltage" if c.id == profile.amplifier.command_channel else c.name
             self.channel.addItem(f"{name} ({c.physical.upper()}, {c.unit})", c.id)
         self.channel.setCurrentIndex(max(0, self.channel.findData(profile.amplifier.command_channel)))
         self.channel.blockSignals(False)
@@ -181,7 +181,7 @@ class ManualBiasPanel(QuickPanel):
 
     def __init__(self, qc):
         super().__init__(qc)
-        self.target = self.row(0, "Target Voltage", spin(0.0, decimals=1, width=80), "@")
+        self.target = self.row(0, "Command voltage", spin(0.0, decimals=1, width=80), "@")
         self.target.lineEdit().returnPressed.connect(self.apply)
         self.step = self.row(1, "Step", spin(50.0, lo=0, decimals=1, width=80), "@")
         btns = QHBoxLayout()

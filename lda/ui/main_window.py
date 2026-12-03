@@ -215,7 +215,7 @@ class MainWindow(QMainWindow):
         header.addWidget(self.ao_caption)
         self.ao_value = OutputValueLabel("— mV", objectName="aoValue")
         self.ao_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.ao_value.setToolTip("Value being generated now (read back from the output stream)")
+        self.ao_value.setToolTip("Command from the output stream, expressed in the configured channel units")
         self.arm_b = StateButton("Arm", labels=("Armed",), objectName="arm", checkable=True)
         self.arm_b.setIcon(icon("bolt", t["armed"]))
         self.arm_b.setToolTip("Outputs stay at their safe values until armed. Disarming returns them to safe "
@@ -703,7 +703,7 @@ class MainWindow(QMainWindow):
         self.recording_tab.refresh_files()
         self.sim_menu.menuAction().setVisible(p.simulated)
         cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
-        self.ao_caption.setText("Target Vm" if cmd and cmd.id == p.amplifier.command_channel else (cmd.name if cmd else "AO"))
+        self.ao_caption.setText("Command voltage" if cmd and cmd.id == p.amplifier.command_channel else (cmd.name if cmd else "AO"))
         self.ao_value.set_range(cmd.out_min if cmd else 0, cmd.out_max if cmd else 0, cmd.unit if cmd else "")
         self._sync_rate_combo()
         self.session.refresh()

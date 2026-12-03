@@ -299,7 +299,7 @@ class HardwareDialog(QDialog):
         f.addRow("", self.auto)
         f.addRow("", apply)
         f.addRow("", label("Current: I [pA] = V × 1000 / (α·β).  Voltage monitor: Vm [mV] = V × 1000 / gain.  "
-                           "Target Vm [mV] = V command [V] × rear input factor (at zero offset). "
+                           "Command voltage [mV] = DAQ output [V] × external command input factor (at zero offset). "
                            "Confirm every factor against your amplifier and wiring before use.",
                            "faint", wrap=True))
         return w

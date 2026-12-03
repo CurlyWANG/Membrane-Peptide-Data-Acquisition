@@ -137,7 +137,7 @@ class BuilderTab(QWidget):
         self.channel.blockSignals(True)
         self.channel.clear()
         for c in profile.outputs():
-            name = "Target Vm" if c.id == profile.amplifier.command_channel else c.name
+            name = "Command voltage" if c.id == profile.amplifier.command_channel else c.name
             self.channel.addItem(f"{name} ({c.physical.upper()}, {c.unit})", c.id)
         i = self.channel.findData(want) if want else -1
         if want and i < 0:

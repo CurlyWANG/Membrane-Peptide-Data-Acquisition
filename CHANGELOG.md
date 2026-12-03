@@ -4,6 +4,10 @@
 - 日期为美东时间。每个版本都有对应的 git 标签 `v<版本号>`。git 历史从 1.0.0-alpha.3 开始，alpha.1 和 alpha.2 只有文字记录。
 - 每个版本的"验证情况"写明这一版实际测试过什么。**到目前为止所有版本都没有在 PCI-6281 真实硬件上运行过。**
 
+## [1.0.0-alpha.20] — 开发版
+
+- 将命令电压标为 Command voltage，区分原始 DAQ 输出和实测膜电压。
+
 ## [1.0.0-alpha.19] — 开发版
 
 - Metadata 新增只读 Amplifier 卡片，参数来自 Hardware Configuration；TDMS 和 experiment.json 保存完整放大器配置。

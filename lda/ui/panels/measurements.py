@@ -113,12 +113,13 @@ class MeasurementsPanel(QWidget):
             self.raw_grid.takeAt(0).widget().deleteLater()
         self.raw_values = []
         for row, ch in enumerate(ins + outs):
-            name = "V command" if ch is self.cmd else ch.name
+            name = "DAQ command" if ch is self.cmd else ch.name
             port = QLabel(f"{ch.physical.upper()} · {name}")
             value = QLabel("—", alignment=Qt.AlignRight)
             tip = "Latest acquired input sample" if ch.is_input else "Command written to the DAQ at the latest acquired sample"
             if ch is self.cmd or ch is self.vm:
-                tip += f" · Vm [{ch.unit}] = raw V × {ch.scale:g} + ({ch.offset:g})"
+                symbol = "Vcmd" if ch is self.cmd else "Vm"
+                tip += f" · {symbol} [{ch.unit}] = raw V × {ch.scale:g} + ({ch.offset:g})"
             port.setToolTip(tip)
             value.setToolTip(tip)
             self.raw_grid.addWidget(port, row, 0)
