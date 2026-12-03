@@ -26,11 +26,20 @@ def main(argv=None) -> int:
     log = logging.getLogger("lda")
 
     from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     import pyqtgraph as pg
 
+    if sys.platform == "win32":
+        import ctypes
+        shell = ctypes.WinDLL("shell32")
+        shell.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
+        if shell.SetCurrentProcessExplicitAppUserModelID("LDA.Studio.Acquisition") != 0:
+            log.warning("Windows could not set the LDA Studio taskbar identity")
+
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(ROOT / "lda" / "ui" / "assets" / "lda-studio.ico")))
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     pg.setConfigOptions(antialias=False, useOpenGL=False)
