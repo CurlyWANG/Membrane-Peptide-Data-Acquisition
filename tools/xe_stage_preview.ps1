@@ -118,7 +118,7 @@ $out = Join-Path ([Environment]::GetFolderPath('MyDocuments')) ('XE-Z-' + (Get-D
 $null = New-Item -ItemType Directory -Path $out -ErrorAction Stop
 Write-Host "Recording Z Stage evidence in $out"
 # XE exposes Z Scanner through UI Automation even though the Motors LCD is painted.
-# Require a unit-bearing numeric value under its label or its adjacent sibling.
+# Resolve the numeric text by its label and relative position in the XE window.
 function Read-ScannerUm($control) {
     if ($null -eq $control) { return }
     $pattern = $null
@@ -127,7 +127,8 @@ function Read-ScannerUm($control) {
         $texts = @($pattern.Current.Value) + $texts
     }
     foreach ($raw in $texts) {
-        if ([string]$raw -match '^\s*([+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+))\s*(?:u|\u00b5|\u03bc)m\s*$') {
+        $raw = ([string]$raw).Replace([char]0x2212, [char]'-')
+        if ($raw -match '^\s*([+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+))\s*(?:u|\u00b5|\u03bc)m\s*$') {
             return [double]::Parse($matches[1].Replace(',','.'),[Globalization.CultureInfo]::InvariantCulture)
         }
     }
@@ -142,6 +143,27 @@ function Find-ScannerControl {
     foreach ($window in $windows) {
         $labels = $window.FindAll([Windows.Automation.TreeScope]::Descendants,$labelCondition)
         foreach ($label in $labels) {
+            # Some XE versions expose the value and title on separate UIA branches.
+            # Hit-test the text line below the title, scaling offsets with the font.
+            $box = $label.Current.BoundingRectangle
+            $below = @{}
+            if (-not $box.IsEmpty -and $box.Height -gt 0 -and $box.Width -gt 0) {
+                foreach ($offset in 0.25, 0.65, 1.0) {
+                    $point = [Windows.Point]::new($box.Left + $box.Width / 2,
+                                                  $box.Bottom + $offset * $box.Height)
+                    $candidate = $uia::FromPoint($point)
+                    if ($null -eq $candidate -or $candidate.Current.ProcessId -ne $item.Current.ProcessId) { continue }
+                    $bounds = $candidate.Current.BoundingRectangle
+                    if ($bounds.IsEmpty -or $bounds.Top -lt $box.Top -or $bounds.Height -gt 2*$box.Height) { continue }
+                    if ($null -ne (Read-ScannerUm $candidate)) {
+                        $below[($candidate.GetRuntimeId() -join ',')] = $candidate
+                    }
+                }
+            }
+            if ($below.Count -gt 0) {
+                foreach ($key in $below.Keys) { $found[$key] = $below[$key] }
+                continue
+            }
             $candidates = @($label)
             $children = $label.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
             foreach ($child in $children) { $candidates += $child }
