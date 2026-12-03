@@ -103,7 +103,12 @@ are exact by construction and recordings can be cut to exactly those samples. Co
   On 64-bit Windows, install the cursor-free preview dependency with
   `.venv\Scripts\python -m pip install windows-capture==2.0.1` and restart the application.
   Set **Settings → Data → Media folder** to choose where the program archives photos and videos.
-  Select the Cell and pipette in the acquisition program, then press **Auto** in NIS.
+  Select the Cell, then press **Auto** in NIS. Photo names and suggested movie names use
+  the Cell and the lipid type from experiment metadata (e.g. `Cell1_E.coli`).
+  Toggle **Pipette** on to append the current number, and enter an optional **Note**
+  such as `in water` or `Approached`. The media index always records the actual pipette.
+  **Recent photos** lists the last 20 photos imported this session, newest first. Click a filename
+  to view the saved image, then click **NIS Live** to resume live preview.
   Select the preview rectangle in the Microscope menu under **Live preview** after starting Live.
   With Live updating, click **Record**, enter a file name and click **Stop** to finish the MP4.
   The video uses the current preview crop, before scaling to the panel. With no crop it records the

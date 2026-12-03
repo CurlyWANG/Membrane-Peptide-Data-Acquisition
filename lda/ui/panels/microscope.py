@@ -15,9 +15,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMenu, QSizePolicy, QToolButton
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QSizePolicy, QToolButton, QVBoxLayout
 
-from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher, photo_stem
+from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher, microscope_stem
 from ..theme import icon
 from ..widgets.common import Card
 
@@ -44,10 +44,20 @@ class MicroscopePanel(Card):
         self.cell_button.setToolTip("Choose the Cell for data, photos and videos. Keep the same Cell when changing pipettes.")
         self.cell_button.clicked.connect(self.choose_cell)
         controls.addWidget(self.cell_button)
-        self.pipette_label = QLabel(objectName="faint")
-        controls.addWidget(self.pipette_label)
+        self.pipette_button = QToolButton(checkable=True)
+        self.pipette_button.setToolTip("Include the current pipette number in media filenames")
+        self.pipette_button.clicked.connect(self.remember_context)
+        controls.addWidget(self.pipette_button)
         controls.addStretch()
         self.body.addLayout(controls)
+        naming = QHBoxLayout()
+        naming.addWidget(QLabel("Note"))
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("Optional, e.g. in air")
+        self.note.setClearButtonEnabled(True)
+        self.note.textChanged.connect(lambda _: self.remember_context())
+        naming.addWidget(self.note)
+        self.body.addLayout(naming)
         self.remember_context()
         if sys.platform == "win32":
             self.live = QToolButton(text="NIS Live", checkable=True)
@@ -77,7 +87,6 @@ class MicroscopePanel(Card):
         menu = QMenu(menu_button)
         menu.addSection("Photos")
         menu.addAction("Watch NIS save folder…", self.choose_folder)
-        menu.addAction("Photo file name…", self.choose_photo_name)
         self.open_photo_action = menu.addAction("Open last imported photo", self.open_current)
         self.open_photo_action.setEnabled(False)
         if sys.platform == "win32":
@@ -95,7 +104,22 @@ class MicroscopePanel(Card):
         self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.view.setStyleSheet(f"background: {theme['surface_alt']}; border-radius: 4px; color: {theme['muted']};")
         self.view.setWordWrap(True)
-        self.body.addWidget(self.view, 1)
+        gallery = QHBoxLayout()
+        gallery.setSpacing(6)
+        gallery.addWidget(self.view, 3)
+        sidebar = QVBoxLayout()
+        sidebar.setSpacing(2)
+        sidebar.addWidget(QLabel("Recent photos", objectName="faint"))
+        self.recent_photos = QListWidget()
+        self.recent_photos.setAccessibleName("Recent photos")
+        self.recent_photos.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.recent_photos.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.recent_photos.setTextElideMode(Qt.ElideMiddle)
+        self.recent_photos.itemClicked.connect(self.select_photo)
+        self.recent_photos.itemActivated.connect(self.select_photo)
+        sidebar.addWidget(self.recent_photos, 1)
+        gallery.addLayout(sidebar, 1)
+        self.body.addLayout(gallery, 1)
         self.status = QLabel("", objectName="faint")
         self.status.setWordWrap(True)
         self.body.addWidget(self.status)
@@ -114,11 +138,17 @@ class MicroscopePanel(Card):
             scope = hashlib.sha256(repr(key).encode()).hexdigest()
             self.cell_setting = f"camera/cells/{scope}"
             self.cell = self.settings.value(self.cell_setting + "/number", 1, type=int)
-            self.photo_name = self.settings.value(self.cell_setting + "/name", "", type=str)
+            self.note.blockSignals(True)
+            self.note.clear()
+            self.note.blockSignals(False)
+            self.pipette_button.setChecked(False)
         self.cell_button.setText(f"Cell{self.cell}")
-        self.pipette_label.setText(f"Pipette {exp.pipette}")
+        self.pipette_button.setText(f"Pipette {exp.pipette}")
         self.ws.cell = f"Cell{self.cell}"
-        context = (exp.folder(), exp.experiment_id, exp.pipette, self.cell, self.photo_name, exp.media_index())
+        stem = microscope_stem(self.cell, str(exp.metadata["lipid"].get("type") or ""),
+                               exp.pipette if self.pipette_button.isChecked() else None, self.note.text())
+        self.note.setToolTip(f"Media filename: {stem}")
+        context = (exp.folder(), exp.experiment_id, exp.pipette, self.cell, stem, exp.media_index())
         if not self.contexts or self.contexts[-1] != context:
             if self.contexts and self.contexts[-1][:4] != context[:4]:
                 self.finish_movie("Cell or pipette changed")
@@ -131,22 +161,8 @@ class MicroscopePanel(Card):
         number, ok = QInputDialog.getInt(self, "Select Cell", "Cell number", self.cell, 1, 999999)
         if ok and number != self.cell:
             self.cell = number
-            self.photo_name = ""
+            self.note.clear()
             self.settings.setValue(self.cell_setting + "/number", number)
-            self.settings.setValue(self.cell_setting + "/name", "")
-            self.remember_context()
-
-    def choose_photo_name(self):
-        name, ok = QInputDialog.getText(self, "Photo file name",
-                                        f"Base name for Cell{self.cell} photos (blank uses Cell{self.cell})",
-                                        text=self.photo_name)
-        if ok:
-            try:
-                self.photo_name = photo_stem(name) if name.strip() else ""
-            except ValueError as exc:
-                self.status.setText(str(exc))
-                return
-            self.settings.setValue(self.cell_setting + "/name", self.photo_name)
             self.remember_context()
 
     def toggle_live(self, checked):
@@ -163,6 +179,7 @@ class MicroscopePanel(Card):
             self.detach_live()
             self.status.setText(str(exc))
             return
+        self.recent_photos.clearSelection()
         self.waiting_since = time.monotonic()
         self.view.setText("Waiting for the NIS live image…")
         self.status.setText("Starting NIS preview")
@@ -177,8 +194,13 @@ class MicroscopePanel(Card):
         self.remember_context()
         context = self.contexts[-1]
         directory = self.media_folder(context)
+        suggested = context[4]
+        number = 1
+        while (directory / (suggested + ".mp4")).exists():
+            number += 1
+            suggested = f"{context[4]}_{number}"
         name, accepted = QInputDialog.getText(self, "Record microscope video", f"File name in {directory}",
-                                               text=time.strftime(f"Cell{context[3]}_Pipette-{context[2]:02d}_%Y%m%d-%H%M%S"))
+                                               text=suggested)
         if not accepted or self.full_frame is None:
             return
         try:
@@ -195,6 +217,7 @@ class MicroscopePanel(Card):
         except (ValueError, OSError, RuntimeError) as exc:
             self.status.setText(f"Cannot start video: {exc}")
             return
+        self.recent_photos.setEnabled(False)
         self.video_button.setText("Stop")
         self.video_button.setIcon(self.stop_icon)
         self.video_button.setToolTip("Stop recording and save the video")
@@ -204,6 +227,7 @@ class MicroscopePanel(Card):
         if self.movie is None:
             return
         movie, self.movie = self.movie, None
+        self.recent_photos.setEnabled(True)
         self.video_button.setText("Record")
         self.video_button.setIcon(self.record_icon)
         self.video_button.setToolTip("Record the displayed NIS region to a named MP4")
@@ -352,7 +376,15 @@ class MicroscopePanel(Card):
             self.watcher.mark_done(path, tuple(ev["signature"]))
         saved = Path(ev["image_file"])
         self.remember_media_folder(saved)
-        self.show_image(saved)
+        selected = self.recent_photos.selectedItems()
+        item = QListWidgetItem(saved.name)
+        item.setData(Qt.UserRole, str(saved))
+        item.setToolTip(str(saved))
+        self.recent_photos.insertItem(0, item)
+        if self.recent_photos.count() > 20:
+            self.recent_photos.takeItem(20)
+        if self.preview is not None or not selected:
+            self.show_image(saved)
         self.status.setText(f"Imported {Path(ev['image_file']).name}")
 
     def import_latest(self):
@@ -366,6 +398,17 @@ class MicroscopePanel(Card):
         fn, _ = QFileDialog.getOpenFileName(self, "Import image", "", "Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.nd2)")
         if fn:
             self._import(Path(fn))
+
+    def select_photo(self, item):
+        if self.movie is not None:
+            return
+        path = Path(item.data(Qt.UserRole))
+        if self.preview is not None:
+            self.current = path
+            self.detach_live()
+        else:
+            self.show_image(path)
+        self.status.setText(path.name)
 
     def show_image(self, path: Path):
         self.open_photo_action.setEnabled(True)
@@ -392,8 +435,9 @@ class MicroscopePanel(Card):
         self._fit()
 
     def open_current(self):
-        if self.current:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.current)))
+        item = self.recent_photos.item(0)
+        if item is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(item.data(Qt.UserRole)))
 
     @staticmethod
     def media_folder(context):

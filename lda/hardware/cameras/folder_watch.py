@@ -100,6 +100,13 @@ class FolderWatcher:
         return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
 
+def microscope_stem(cell: int, lipid: str, pipette: int | None, note: str) -> str:
+    parts = [f"Cell{cell}", lipid, f"Pipette{pipette}" if pipette is not None else "", note]
+    stem = "_".join(part.strip() for part in parts if part.strip())
+    # Metadata can contain fractions and mixtures such as PC/PG or PC:PE.
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", stem)[:180].rstrip(" .")
+
+
 def photo_stem(value: str) -> str:
     name = value.strip()
     if (not name or len(name) > 180 or name.endswith(".")

@@ -302,17 +302,22 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     assert event["pipette"] == 1
     assert event["recording"] is None
     panel._import(photo)
-    second_folder = ws.experiment.folder()
     assert (media / "Cell1/Pipette-02/Cell1.tif").read_bytes() == photo.read_bytes()
     panel._import(photo)
     assert (media / "Cell1/Pipette-02/Cell1_2.tif").is_file()
     panel.cell = 2
-    panel.photo_name = "Cell2_approach"
+    ws.experiment.metadata["lipid"]["type"] = "E.coli"
+    panel.note.setText("in air")
+    assert panel.contexts[-1][4] == "Cell2_E.coli_in air"
+    panel.pipette_button.click()
+    panel.note.clear()
+    assert panel.contexts[-1][4] == "Cell2_E.coli_Pipette2"
+    panel.note.setText("Approached")
     panel.remember_context()
     panel._import(photo)
-    event = json.loads((second_folder / "events.jsonl").read_text().splitlines()[-1])
+    event = json.loads((ws.experiment.folder() / "events.jsonl").read_text().splitlines()[-1])
     assert event["cell"] == "Cell2" and event["pipette"] == 2
-    assert (media / "Cell2/Pipette-02/Cell2_approach.tif").is_file()
+    assert (media / "Cell2/Pipette-02/Cell2_E.coli_Pipette2_Approached.tif").is_file()
     import sqlite3
     with sqlite3.connect(ws.experiment.media_index()) as db:
         pairs = set(db.execute("SELECT cell, pipette FROM files WHERE kind='photo'"))
@@ -341,6 +346,29 @@ def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch
         panel.detach_live()
         assert panel.preview is None and not panel.preview_timer.isActive()
         app.processEvents()
+
+    from PySide6.QtTest import QTest
+    panel.resize(300, 320)
+    panel.show()
+    app.processEvents()
+    original_size = panel.size()
+    photo = tmp_path / "snapshot.png"
+    assert frame.save(str(photo))
+    panel.toggle_live(True)
+    panel._import(photo)
+    assert panel.preview is not None
+    item = panel.recent_photos.item(0)
+    QTest.mouseClick(panel.recent_photos.viewport(), Qt.LeftButton,
+                     pos=panel.recent_photos.visualItemRect(item).center())
+    assert panel.preview is None and panel.current.name == item.text()
+    assert not panel.view.pixmap().isNull()
+    panel._import(photo)
+    assert panel.current.name == item.text()
+    assert panel.recent_photos.count() == 2
+    panel.toggle_live(True)
+    assert panel.preview is not None and not panel.recent_photos.selectedItems()
+    assert panel.size() == original_size
+    panel.detach_live()
 
     from PySide6.QtCore import QRect
     panel.toggle_live(True)
