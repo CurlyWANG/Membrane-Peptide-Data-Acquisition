@@ -206,3 +206,23 @@ def test_manual_bias_apply_stays_readable_when_armed(window):
     bias.target.setValue(100)
     QTest.mouseClick(button, Qt.LeftButton)
     assert w.ws.output.hold_value(bias.channel_id) == 100
+
+
+def test_run_protocol_label_fits_before_menu_arrow(window):
+    from PySide6.QtWidgets import QStyle, QStyleOptionToolButton
+
+    app, w = window
+    button = w.run_b
+    for pixel_size in (None, 18, 22):
+        if pixel_size:
+            font = button.font()
+            font.setPixelSize(pixel_size)
+            button.setFont(font)
+        settle(app)
+        option = QStyleOptionToolButton()
+        button.initStyleOption(option)
+        menu = button.style().subControlRect(
+            QStyle.CC_ToolButton, option, QStyle.SC_ToolButtonMenu, button)
+        content = button.iconSize().width() + button.fontMetrics().horizontalAdvance(button.text())
+        # The main area includes two padded edges and a gap between icon and text.
+        assert menu.left() >= content + 2 * 8 + 4

@@ -156,6 +156,8 @@ QToolButton:checked {{ background: {c['accent_soft']}; border-color: {c['accent'
 QToolButton#tool {{ border: 1px solid {c['border_strong']}; background: {c['surface']}; padding: 4px; }}
 QToolButton#tool:checked {{ background: {c['accent_soft']}; border-color: {c['accent']}; }}
 QToolButton::menu-indicator {{ image: none; width: 0; }}
+/* Reserve the split-menu column beyond the label padding. */
+QWidget#topBar QToolButton#bar {{ padding-right: 27px; }}
 QToolButton#bar::menu-button {{ border-left: 1px solid {c['border']}; width: 18px; }}
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QDateTimeEdit {{
