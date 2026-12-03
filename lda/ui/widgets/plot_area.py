@@ -81,6 +81,10 @@ class PlotArea(QWidget):
         self.yscale.setFixedWidth(84)
         self.yscale.currentIndexChanged.connect(self._yscale_changed)
         bl.addWidget(self.yscale)
+        self.fit_y_b = QPushButton("Fit Y")
+        self.fit_y_b.setToolTip("Fit each Y axis to the visible traces once, then hold the range")
+        self.fit_y_b.clicked.connect(self.fit_y_once)
+        bl.addWidget(self.fit_y_b)
         self.cursor_label = QLabel("", objectName="muted")
         self.cursor_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         bl.addWidget(self.cursor_label, 1)
@@ -216,6 +220,25 @@ class PlotArea(QWidget):
     def auto_scale(self) -> None:
         self.yscale.setCurrentIndex(0)
         self._yscale_changed()
+
+    def fit_y_once(self):
+        bounds = {}
+        for plot, _, _, curve in self.curves:
+            if not curve.isVisible() or curve.xData is None:
+                continue
+            left, right = plot.viewRange()[0]
+            x, y = curve.xData, curve.yData
+            visible = y[(x >= left) & (x <= right) & np.isfinite(y)]
+            if visible.size:
+                low, high = bounds.get(plot, (np.inf, -np.inf))
+                bounds[plot] = min(low, visible.min()), max(high, visible.max())
+        if bounds:
+            self.yscale.setCurrentText("Manual")
+        for plot, (low, high) in bounds.items():
+            if low == high:
+                margin = max(abs(low) * 0.01, 0.01)
+                low, high = low - margin, high + margin
+            plot.setYRange(low, high, padding=0.05)
 
     def _zoom(self, factor: float) -> None:
         if not self.plots:

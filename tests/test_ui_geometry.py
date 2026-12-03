@@ -241,3 +241,32 @@ def test_run_protocol_label_fits_before_menu_arrow(window):
         content = button.iconSize().width() + button.fontMetrics().horizontalAdvance(button.text())
         # The main area includes two padded edges and a gap between icon and text.
         assert menu.left() >= content + 2 * 8 + 4
+
+
+def test_fit_y_once_uses_visible_data_and_holds_range(window):
+    import numpy as np
+
+    app, w = window
+    area = w.plots
+    area.hist_b.click()
+    plot, _, _, curve = area.curves[0]
+    plot.setXRange(1, 3, padding=0)
+    settle(app)
+    for _, _, _, other in area.curves:
+        other.setData([1, 2, 3], [900, 900, 900])
+        other.hide()
+    curve.show()
+    curve.setData(np.arange(5), [999, -2, np.nan, 3, 999])
+    before = plot.viewRange()[0][:]
+    area.fit_y_b.click()
+    settle(app)
+    assert area.yscale.currentText() == "Manual"
+    assert plot.viewRange()[0] == before
+    low, high = plot.viewRange()[1]
+    assert -4 < low <= -2 and 3 <= high < 5
+    curve.setData([1, 2, 3], [200, 200, 200])
+    settle(app)
+    assert plot.viewRange()[1] == [low, high]
+    area.fit_y_b.click()
+    low, high = plot.viewRange()[1]
+    assert low < 200 < high
