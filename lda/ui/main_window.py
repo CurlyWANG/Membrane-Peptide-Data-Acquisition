@@ -716,6 +716,7 @@ class MainWindow(QMainWindow):
             self._experiment_changed()
 
     def _experiment_changed(self):
+        self.microscope.remember_context()
         self.session.refresh()
         self.metadata_tab.load()
         self.recording_tab.refresh_files()
@@ -926,5 +927,6 @@ class MainWindow(QMainWindow):
         s.setValue("recording/options", json.dumps(ws.record_options.__dict__))
         if ws.recording.stage_trace:
             ws.recording.stage_trace.close()
+        self.microscope.detach_live()
         self.viewer.close()
         super().closeEvent(e)

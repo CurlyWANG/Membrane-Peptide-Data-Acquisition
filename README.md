@@ -98,8 +98,13 @@ are exact by construction and recordings can be cut to exactly those samples. Co
 ## Known limitations (current version)
 - NI backend untested on hardware; PCI-6281 multiplexing skew between AI channels is not corrected.
 - Legacy LDA V3 TDMS layout is unknown: such files open generically in the Data viewer; no dedicated adapter yet.
-- Camera: images are imported from the folder where NIS-Elements saves them; no native camera control, no scale
-  bar. The file modification time is recorded, not the exposure time.
+- Camera (Windows): start NIS-Elements F, enable Live, then click **Microscope → NIS Live**.
+  Click again to release the window. Use the native NIS exposure controls and **Auto** to save TIFFs.
+  Set the NIS auto-save folder and **Microscope → folder → Watch NIS-Elements save folder** to the same
+  dedicated input folder, separate from the pipette image archive. New files are copied unchanged after
+  they stabilize. Pipette attribution uses the file modification time during this application session.
+  Camera exposure timestamps and a calibrated scale bar are unavailable. Window embedding requires
+  validation on the lab Windows workstation. The folder import also works with NIS in a separate window.
 - Amplifier telegraphs are not read; α/β/filter are entered manually. A gain change during a recording is stored
   by sample index in `calibration_json` and applied piecewise by the Data Viewer; the channel `scale` property is
   the value at the start of the file.

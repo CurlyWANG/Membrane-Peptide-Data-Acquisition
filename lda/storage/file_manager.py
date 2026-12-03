@@ -282,7 +282,7 @@ class ExperimentManager:
 
     # ---- events ----------------------------------------------------------
     def add_event(self, kind: str, description: str = "", sample_index: int | None = None,
-                  recording: str | None = None, extra: dict | None = None) -> dict:
+                  recording: str | None = None, extra: dict | None = None, *, folder: Path | None = None) -> dict:
         ev = {
             "id": uuid.uuid4().hex[:10],
             "type": kind,
@@ -297,16 +297,16 @@ class ExperimentManager:
             ev.update(extra)
         with self._lock:
             self.events.append(ev)
-            self._append_jsonl("events.jsonl", ev)
+            self._append_jsonl("events.jsonl", ev, folder)
         return ev
 
     def log_protocol_run(self, record: dict) -> None:
         with self._lock:
             self._append_jsonl("protocol_runs.jsonl", record)
 
-    def _append_jsonl(self, name: str, obj: dict) -> None:
+    def _append_jsonl(self, name: str, obj: dict, folder: Path | None = None) -> None:
         try:
-            folder = self.folder()
+            folder = folder or self.folder()
             folder.mkdir(parents=True, exist_ok=True)
             with open(folder / name, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")

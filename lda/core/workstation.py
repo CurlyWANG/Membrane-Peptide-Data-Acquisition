@@ -237,10 +237,16 @@ class Workstation:
                 problems.append(f"{c.name}: {exc}")
         return problems
 
-    def import_image(self, path: Path, updated: bool = False) -> dict:
+    def import_image(self, path: Path, updated: bool = False, context=None) -> dict:
         from ..hardware.cameras.folder_watch import import_image
-        dest, info = import_image(Path(path), self.experiment.folder() / "images")
+        folder = context[0] if context else self.experiment.folder()
+        dest, info = import_image(Path(path), folder / "images")
         kind = "Image updated" if updated else "Image captured"
+        if context and context != (self.experiment.folder(), self.experiment.experiment_id, self.experiment.pipette):
+            info.update(experiment=context[1], pipette=context[2], source="system")
+            ev = self.experiment.add_event(kind, dest.name, extra=info, folder=folder)
+            self.bus.publish("event.added", ev)
+            return ev
         return self.add_event(kind, dest.name, extra_info=info)
 
     def output_value(self, channel_id: str) -> Optional[float]:

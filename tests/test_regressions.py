@@ -269,3 +269,34 @@ def test_recorder_reports_idle_only_after_everything_is_written(tmp_path):
     eng.stop()
     wait(lambda: eng.idle)
     assert s.status == "completed"
+
+
+def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp_path):
+    import os
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from lda.ui.panels.microscope import MicroscopePanel
+    from lda.ui.theme import Theme
+
+    app = QApplication.instance() or QApplication([])
+    panel = MicroscopePanel(ws, Theme("light"), QSettings(str(tmp_path / "test.ini"), QSettings.IniFormat))
+    panel.timer.stop()
+    source = tmp_path / "NIS"
+    source.mkdir()
+    panel.watcher.set_folder(source)
+    original_folder = ws.experiment.folder()
+    photo = source / "auto.tif"
+    photo.write_bytes(b"original camera file")
+    stamp = time.time() - 1
+    os.utime(photo, (stamp, stamp))
+    ws.experiment.new_pipette()
+    panel.remember_context()
+    panel.watcher.stable_s = 0
+    panel._poll()
+    panel._poll()
+    assert (original_folder / "images" / photo.name).read_bytes() == photo.read_bytes()
+    assert not (ws.experiment.folder() / "images" / photo.name).exists()
+    event = json.loads((original_folder / "events.jsonl").read_text().splitlines()[-1])
+    assert event["pipette"] == 1
+    assert event["recording"] is None
+    panel.close()

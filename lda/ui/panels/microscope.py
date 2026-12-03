@@ -6,11 +6,14 @@ modification time, which is not the exposure time).
 """
 from __future__ import annotations
 
+import sys
+import time
+from bisect import bisect_right
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QPixmap
-from PySide6.QtWidgets import QFileDialog, QLabel, QMenu, QSizePolicy, QToolButton
+from PySide6.QtGui import QDesktopServices, QPixmap, QWindow
+from PySide6.QtWidgets import QFileDialog, QLabel, QMenu, QSizePolicy, QToolButton, QWidget
 
 from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher
 from ..theme import icon
@@ -24,6 +27,15 @@ class MicroscopePanel(Card):
         self.settings = settings
         self.watcher = FolderWatcher()
         self.current: Path | None = None
+        self.native = self.foreign = self.container = None
+        self.contexts = []
+        self.context_times = []
+        self.remember_context()
+        if sys.platform == "win32":
+            self.live = QToolButton(text="NIS Live", checkable=True)
+            self.live.setToolTip("Attach the running NIS window. Use its exposure and Auto capture controls.")
+            self.live.clicked.connect(self.toggle_live)
+            self.add_header_widget(self.live)
         b = self.add_tool(icon("folder", theme["text"]), "Image folder")
         b.setPopupMode(QToolButton.InstantPopup)
         m = QMenu(b)
@@ -42,6 +54,7 @@ class MicroscopePanel(Card):
         self.view.setWordWrap(True)
         self.body.addWidget(self.view, 1)
         self.status = QLabel("", objectName="faint")
+        self.status.setWordWrap(True)
         self.body.addWidget(self.status)
         folder = settings.value("camera/folder")
         if folder and Path(folder).is_dir():
@@ -49,6 +62,54 @@ class MicroscopePanel(Card):
         self._show_text()
         self.timer = QTimer(self, interval=1000, timeout=self._poll)
         self.timer.start()
+
+    def remember_context(self):
+        exp = self.ws.experiment
+        context = (exp.folder(), exp.experiment_id, exp.pipette)
+        if not self.contexts or self.contexts[-1] != context:
+            self.context_times.append(time.time())
+            self.contexts.append(context)
+
+    def toggle_live(self, checked):
+        if not checked:
+            self.detach_live()
+            return
+        from ...hardware.cameras.nis_window import NisWindow
+        try:
+            self.native = NisWindow()
+            self.native.user.ShowWindow(self.native.hwnd, 9)  # SW_RESTORE before reparenting
+            self.foreign = QWindow.fromWinId(self.native.hwnd)
+            if self.foreign is None:
+                raise OSError("Windows did not provide an embeddable NIS window.")
+            self.container = QWidget.createWindowContainer(self.foreign, self)
+            self.body.insertWidget(0, self.container, 1)
+            self.view.hide()
+            self.container.show()
+            if not self.native.user.IsChild(int(self.window().winId()), self.native.hwnd):
+                raise OSError("Windows could not attach NIS. Use NIS beside this application.")
+            if self.watcher.folder:
+                self.status.setText(f"NIS connected · Auto → {self.watcher.folder.name}")
+            else:
+                self.status.setText("NIS connected · choose the NIS auto-save folder to archive photos.")
+        except (OSError, RuntimeError) as exc:
+            self.detach_live()
+            self.status.setText(str(exc))
+
+    def detach_live(self):
+        if self.foreign is not None:
+            self.foreign.setParent(None)
+            self.foreign.deleteLater()
+        if self.container is not None:
+            self.body.removeWidget(self.container)
+            self.container.hide()
+            self.container.deleteLater()
+        if self.native is not None:
+            self.native.restore()
+        self.native = self.foreign = self.container = None
+        if hasattr(self, "live"):
+            self.live.setChecked(False)
+        self.view.show()
+        self._show_text()
 
     def _show_text(self):
         if self.watcher.folder:
@@ -68,12 +129,24 @@ class MicroscopePanel(Card):
             self._show_text()
 
     def _poll(self):
+        self.remember_context()
+        if self.native is not None and not self.native.exists():
+            self.detach_live()
+            self.status.setText("NIS closed. Reopen it to reconnect.")
         for p in self.watcher.poll():
             self._import(p, watched=True)
 
     def _import(self, path: Path, watched: bool = False):
         try:
-            ev = self.ws.import_image(path, updated=watched and self.watcher.is_update(path))
+            context = None
+            if watched:
+                index = max(0, bisect_right(self.context_times, path.stat().st_mtime) - 1)
+                context = self.contexts[index]
+                if path.parent.resolve() == (context[0] / "images").resolve():
+                    self.watcher.mark_done(path, (path.stat().st_size, path.stat().st_mtime))
+                    self.status.setText("Choose a separate NIS save folder to enable automatic import.")
+                    return
+            ev = self.ws.import_image(path, updated=watched and self.watcher.is_update(path), context=context)
         except OSError as exc:
             if watched:
                 n = self.watcher.mark_failed(path)
