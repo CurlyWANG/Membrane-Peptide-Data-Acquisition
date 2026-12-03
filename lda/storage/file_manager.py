@@ -52,9 +52,10 @@ def _safe_name(s: str) -> str:
 
 
 class ExperimentManager:
-    def __init__(self, data_root: Path, simulated: bool = False):
+    def __init__(self, data_root: Path, simulated: bool = False, *, amplifier_snapshot=None):
         self.data_root = Path(data_root)
         self.simulated = simulated
+        self.amplifier_snapshot = amplifier_snapshot
         self.metadata = empty_metadata()
         self.trial_types = list(DEFAULT_TRIAL_TYPES)
         self.trial_label = ""
@@ -230,6 +231,12 @@ class ExperimentManager:
     def snapshot(self) -> dict:
         return copy.deepcopy(self.metadata)
 
+    def recording_metadata(self) -> dict:
+        md = self.snapshot()
+        if self.amplifier_snapshot is not None:
+            md["amplifier"] = self.amplifier_snapshot()
+        return md
+
     def update(self, md: dict, sample_index: int | None = None) -> list[str]:
         """Replace metadata; returns 'group.key' names that changed (logged as an event)."""
         before = self.folder()
@@ -268,7 +275,7 @@ class ExperimentManager:
     def save(self) -> None:
         folder = self.folder()
         folder.mkdir(parents=True, exist_ok=True)
-        exp = {k: v for k, v in self.metadata.items() if k != "pipette"}
+        exp = {k: v for k, v in self.recording_metadata().items() if k != "pipette"}
         (folder.parent / "experiment.json").write_text(json.dumps(exp, indent=2, ensure_ascii=False), encoding="utf-8")
         pip = {"pipette": self.metadata.get("pipette", {}), "counters": self.counters}
         (folder / "pipette.json").write_text(json.dumps(pip, indent=2, ensure_ascii=False), encoding="utf-8")

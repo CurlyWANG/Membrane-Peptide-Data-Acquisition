@@ -192,13 +192,16 @@ def test_measured_z_and_metadata_amplifier(tmp_path):
         window.tabs.setCurrentWidget(window.metadata_tab)
         window.show()
         app.processEvents()
-        beta = window.metadata_tab.beta
-        assert beta.isVisible()
-        index = beta.findData(0.1)
-        beta.setCurrentIndex(index)
-        beta.activated.emit(index)
-        assert ws.profile.amplifier.beta == 0.1
-        assert ws.experiment.events[-1]["type"] == "Amplifier changed"
+        from PySide6.QtWidgets import QAbstractButton, QComboBox, QLineEdit
+        card = window.metadata_tab.amp_card
+        assert card.isVisible()
+        for kind in (QAbstractButton, QComboBox, QLineEdit):
+            assert not card.findChildren(kind)
+        profile = ws.profile.copy()
+        profile.amplifier.beta = 0.1
+        ws.set_profile(profile)
+        window._apply_profile_to_ui()
+        assert window.metadata_tab.amp_values["beta"].text() == "0.1"
     finally:
         window.close()
 

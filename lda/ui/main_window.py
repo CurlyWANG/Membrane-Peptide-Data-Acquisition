@@ -315,7 +315,6 @@ class MainWindow(QMainWindow):
         self.recording_tab = RecordingTab(ws, t)
         self.recording_tab.open_file.connect(self.open_in_viewer)
         self.metadata_tab = MetadataTab(ws, t)
-        self.metadata_tab.amplifier_changed.connect(self._amplifier_changed)
         self.metadata_tab.saved.connect(self._experiment_changed)
         self.metadata_tab.custom_requested.connect(self.edit_metadata)
         for w, name in ((self.quick, "Quick Control"), (self.builder, "Protocol Builder"),
@@ -708,10 +707,6 @@ class MainWindow(QMainWindow):
         self.ao_value.set_range(cmd.out_min if cmd else 0, cmd.out_max if cmd else 0, cmd.unit if cmd else "")
         self._sync_rate_combo()
         self.session.refresh()
-
-    def _amplifier_changed(self, changes):
-        self.ws.set_amplifier(**changes)
-        self.ws.profile.save(paths.hardware_dir() / "current.json")
 
     def edit_metadata(self):
         if MetadataDialog(self.ws, self).exec():

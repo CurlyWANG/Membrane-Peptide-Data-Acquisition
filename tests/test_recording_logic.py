@@ -1,4 +1,5 @@
 """End-to-end tests of Monitoring / Recording / Protocol independence (Simulation backend)."""
+import json
 import time
 
 import numpy as np
@@ -66,6 +67,9 @@ def test_manual_record_start_stop_keeps_monitoring(ws):
         assert f.status == "completed"
         assert f.simulated is True
         assert f.rate == RATE
+        amp = ws.profile.to_dict()["amplifier"]
+        assert json.loads(f.props["metadata_json"])["amplifier"] == amp
+        assert json.loads((s.path.parent.parent / "experiment.json").read_text(encoding="utf-8"))["amplifier"] == amp
         n = f.channels[0].length
         assert n == s.end_sample - s.start_sample
         assert f.props["sample_count"] == n

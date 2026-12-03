@@ -12,7 +12,7 @@ import logging
 import math
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -62,7 +62,8 @@ class Workstation:
 
         self.profile = profile or default_profile()
         root = Path(data_root) if data_root else Path.home() / "LDA-Data" / "Simulated"
-        self.experiment = ExperimentManager(root, simulated=self.profile.simulated)
+        self.experiment = ExperimentManager(
+            root, simulated=self.profile.simulated, amplifier_snapshot=lambda: asdict(self.profile.amplifier))
         self.library = ProtocolLibrary(library_dir or Path.home() / ".lda-protocols")
         self.sweep = ParameterSweep()
         self.record_options = RecordOptions()
@@ -272,7 +273,7 @@ class Workstation:
                 "sync_method": sync_method, "sync_status": sync}
 
     def _metadata_snapshot(self, mode: str, protocol: Optional[Protocol] = None) -> dict:
-        md = self.experiment.snapshot()
+        md = self.experiment.recording_metadata()
         a, p = self.profile.amplifier, self.profile
         md["acquisition"] = {
             "sampling_rate": p.sample_rate, "amplifier": a.model, "alpha": a.alpha, "beta": a.beta,

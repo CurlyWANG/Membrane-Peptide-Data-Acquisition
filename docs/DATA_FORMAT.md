@@ -14,7 +14,7 @@ monitoring started; `wf_start_time` / `start_time_estimate` give the wall-clock 
 | simulated | true for Simulation data (also for NI MAX simulated devices) |
 | app_version, app_commit, app_commit_dirty, app_describe, app_commit_source | code that wrote the file (see docs/VERSIONING.md) |
 | calibration_json | `[[abs_sample or null, {channel_id: [scale, offset]}], ...]`: scaling in force from each sample on |
-| metadata_json | experiment, pipette, solutions, custom fields + acquisition settings at file creation |
+| metadata_json | experiment, pipette, solutions, custom fields, full amplifier profile (amplifier) and acquisition settings at recording creation |
 | protocols_json | snapshots of every protocol run that touched this file |
 | markers_json | protocol start/end/abort, output changes, amplifier changes, user events (absolute `sample` and `file_sample`) |
 | hardware_json | full hardware profile (channels, scaling, amplifier) |
