@@ -82,8 +82,8 @@ class PlotArea(QWidget):
         self.yscale.currentIndexChanged.connect(self._yscale_changed)
         bl.addWidget(self.yscale)
         self.fit_y_b = QPushButton("Fit Y")
-        self.fit_y_b.setToolTip("Fit each Y axis to the visible traces once, then hold the range")
-        self.fit_y_b.clicked.connect(self.fit_y_once)
+        self.fit_y_b.setToolTip("Refresh the visible traces and resume automatic Y scaling")
+        self.fit_y_b.clicked.connect(self.auto_scale)
         bl.addWidget(self.fit_y_b)
         self.cursor_label = QLabel("", objectName="muted")
         self.cursor_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -144,6 +144,7 @@ class PlotArea(QWidget):
             plot = view.getPlotItem()
             plot.showGrid(x=True, y=True, alpha=t["grid"] / 255)
             plot.setMouseEnabled(x=self.frozen, y=True)
+            plot.getViewBox().setAutoVisible(y=True)
             plot.hideButtons()
             for ax in ("left", "bottom"):
                 a = plot.getAxis(ax)
@@ -218,27 +219,14 @@ class PlotArea(QWidget):
                 p.disableAutoRange(axis="y")
 
     def auto_scale(self) -> None:
+        if self.frozen:
+            self._reload_frozen()
+        else:
+            self.refresh()
         self.yscale.setCurrentIndex(0)
         self._yscale_changed()
-
-    def fit_y_once(self):
-        bounds = {}
-        for plot, _, _, curve in self.curves:
-            if not curve.isVisible() or curve.xData is None:
-                continue
-            left, right = plot.viewRange()[0]
-            x, y = curve.xData, curve.yData
-            visible = y[(x >= left) & (x <= right) & np.isfinite(y)]
-            if visible.size:
-                low, high = bounds.get(plot, (np.inf, -np.inf))
-                bounds[plot] = min(low, visible.min()), max(high, visible.max())
-        if bounds:
-            self.yscale.setCurrentText("Manual")
-        for plot, (low, high) in bounds.items():
-            if low == high:
-                margin = max(abs(low) * 0.01, 0.01)
-                low, high = low - margin, high + margin
-            plot.setYRange(low, high, padding=0.05)
+        for plot in self.plots:
+            plot.getViewBox().updateAutoRange()
 
     def _zoom(self, factor: float) -> None:
         if not self.plots:

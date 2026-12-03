@@ -243,7 +243,7 @@ def test_run_protocol_label_fits_before_menu_arrow(window):
         assert menu.left() >= content + 2 * 8 + 4
 
 
-def test_fit_y_once_uses_visible_data_and_holds_range(window):
+def test_fit_y_refreshes_visible_range_and_resumes_auto(window):
     import numpy as np
 
     app, w = window
@@ -257,16 +257,16 @@ def test_fit_y_once_uses_visible_data_and_holds_range(window):
         other.hide()
     curve.show()
     curve.setData(np.arange(5), [999, -2, np.nan, 3, 999])
+    area.yscale.setCurrentText("Manual")
     before = plot.viewRange()[0][:]
     area.fit_y_b.click()
     settle(app)
-    assert area.yscale.currentText() == "Manual"
+    assert area.yscale.currentText() == "Auto"
     assert plot.viewRange()[0] == before
     low, high = plot.viewRange()[1]
     assert -4 < low <= -2 and 3 <= high < 5
     curve.setData([1, 2, 3], [200, 200, 200])
     settle(app)
-    assert plot.viewRange()[1] == [low, high]
-    area.fit_y_b.click()
+    assert plot.viewRange()[1] != [low, high]
     low, high = plot.viewRange()[1]
     assert low < 200 < high
