@@ -282,3 +282,47 @@ def test_quick_defaults_are_explicit_and_survive_restart(tmp_path):
         assert not w.ws.output.armed and not w.ws.monitoring
     finally:
         w.close()
+
+
+def test_psd_tab_calibrated_input_spectra(tmp_path):
+    import numpy as np
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from lda.core.ring_buffer import RingBuffer
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), data_root=tmp_path, library_dir=tmp_path / "lib")
+    w = MainWindow(ws, QSettings(str(tmp_path / "psd.ini"), QSettings.IniFormat))
+    tab = w.psd_tab
+    try:
+        assert w.tabs.indexOf(tab) == w.tabs.indexOf(w.metadata_tab) + 1
+        assert tab.channel.currentData() == ws.profile.amplifier.current_channel
+        assert not tab.timer.isActive()
+        channels = ws.profile.inputs()
+        rate = ws.profile.sample_rate
+        t = np.arange(int(rate)) / rate
+        # Exact FFT-bin frequencies; both signals have amplitude 4 in calibrated units.
+        signals = [(i + 1) * 64 * rate / 4096 for i in range(len(channels))]
+        raw = np.stack([c.to_raw(13 + 4 * np.sin(2 * np.pi * f * t)) for c, f in zip(channels, signals)])
+        ws.acquisition.ring = RingBuffer(len(channels), len(t))
+        ws.acquisition.ring.append(0, raw)
+        ws.monitoring = True
+        w.tabs.setCurrentWidget(tab)
+        w.show()
+        app.processEvents()
+        assert tab.timer.isActive()
+        for i, (c, peak) in enumerate(zip(channels, signals)):
+            tab.channel.setCurrentIndex(i)
+            tab.refresh()
+            x, y = tab.curve.xData, tab.curve.yData
+            assert x[y.argmax()] == pytest.approx(peak)
+            assert sum(y) * rate / 4096 == pytest.approx(8)
+            assert c.unit in tab.plot.getAxis("left").labelText
+        w.tabs.setCurrentWidget(w.metadata_tab)
+        assert not tab.timer.isActive()
+    finally:
+        ws.monitoring = False
+        w.close()

@@ -37,6 +37,7 @@ from .dialogs.settings_dialog import SettingsDialog
 from .panels.event_log import EventLogPanel
 from .panels.measurements import MeasurementsPanel
 from .panels.microscope import MicroscopePanel
+from .panels.psd import PsdTab
 from .panels.quick_control import QuickControl
 from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
@@ -315,11 +316,12 @@ class MainWindow(QMainWindow):
         self.recording_tab = RecordingTab(ws, t)
         self.recording_tab.open_file.connect(self.open_in_viewer)
         self.metadata_tab = MetadataTab(ws, t)
+        self.psd_tab = PsdTab(ws, t)
         self.metadata_tab.saved.connect(self._experiment_changed)
         self.metadata_tab.custom_requested.connect(self.edit_metadata)
         for w, name in ((self.quick, "Quick Control"), (self.builder, "Protocol Builder"),
                         (self.library_tab, "Protocol Library"), (self.recording_tab, "Recording"),
-                        (self.metadata_tab, "Metadata")):
+                        (self.metadata_tab, "Metadata"), (self.psd_tab, "PSD")):
             self.tabs.addTab(w, name)
         panels = QToolButton(text="Panels", objectName="flat")
         panels.setPopupMode(QToolButton.InstantPopup)
@@ -698,6 +700,7 @@ class MainWindow(QMainWindow):
         self.plots.rebuild(p)
         self.measure.configure(p)
         self.metadata_tab.configure_amplifier(p.amplifier)
+        self.psd_tab.configure(p)
         self.quick.configure(p)
         self.builder.configure(p)
         self.recording_tab.refresh_files()
