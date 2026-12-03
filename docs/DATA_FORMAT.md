@@ -30,3 +30,9 @@ monitoring started; `wf_start_time` / `start_time_estimate` give the wall-clock 
 
 Reading in Python: `from nptdms import TdmsFile; f = TdmsFile.read(path); f["Raw"]["Membrane Current"][:]`
 or `lda.storage.tdms_reader.RecordingFile`.
+
+### XE Z Stage
+
+On the XE Windows PC start the existing LCD reader, or use **Acquisition → XE Z Stage → Start XE reader on this PC**. Select the verified 27116.2 PNG and point at the Motors display when prompted. Keep the display visible. In the acquisition app choose **Connect to trace.csv** and select the file in the reader's newly printed evidence directory. A second PC can open the same live CSV through a shared folder. Synchronize the two Windows clocks before recording. A copied CSV is historical data and will not update. Select the new trace whenever the reader restarts.
+
+Check the live Z value in the status bar before recording. Stale, invalid and read-error states are displayed. Each finalized TDMS file includes only available observations with capture times in its half-open recording interval. The optional **XE Stage** group contains Elapsed (seconds relative to estimated DAQ start), Unix time, Z (µm), Status and Image (filename relative to the source CSV). Invalid reads carry NaN. No interpolation or hardware synchronization is applied. The Data Viewer shows the observations as points on the waveform time axis. Root properties xe_stage_source, xe_stage_count, xe_stage_valid_count and xe_stage_read_error document the source and coverage, including a connected run with zero observations. Keep the source CSV and PNGs for audit and recovery of late or unavailable observations. The TDMS group is added at file finalization.

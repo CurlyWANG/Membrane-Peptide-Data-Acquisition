@@ -171,6 +171,15 @@ class DataViewer(QWidget):
                     p.addItem(pg.InfiniteLine(fs / r.rate, pen=pg.mkPen(t["faint"], style=Qt.DotLine)))
             p.sigXRangeChanged.connect(lambda *_: self._timer.start())
             self.plots.append((p, r, curve))
+        points = self.file.stage_points()
+        if points is not None:
+            p = self.gw.addPlot(row=len(refs), col=0)
+            p.setLabel("left", "Z Stage", units="µm")
+            p.getAxis("left").setWidth(70)
+            p.setLabel("bottom", "Time in file", units="s")
+            p.plot(*points, pen=None, symbol="o", symbolSize=4, symbolBrush=t["accent"])
+            if self.plots:
+                p.setXLink(self.plots[0][0])
         if self.plots:
             n = max(r.length for _, r, _ in self.plots)
             self.plots[0][0].setXRange(0, n / self.plots[0][1].rate, padding=0.01)

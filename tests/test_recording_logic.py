@@ -285,3 +285,43 @@ def test_stop_timed_series_keeps_partial_file(ws):
     with RecordingFile(files[-1]) as f:
         assert 0 < f.props["sample_count"] < 8000
         assert f.props["stop_reason"] == "user"
+
+
+def test_xe_trace_embedded_at_capture_time(ws, tmp_path):
+    from datetime import datetime, timezone
+    from nptdms import TdmsFile
+    from lda.hardware.xe_stage import StageTrace
+
+    path = tmp_path / "trace.csv"
+    path.write_bytes(b'"wall_time","stage_um","status","image"\r\n')
+    source = StageTrace(path)
+    ws.recording.stage_trace = source
+    try:
+        ws.start_recording("IV")
+        session = ws.recording.active
+        wait(lambda: session.first_wall is not None)
+        start = session.first_wall
+        def row(dt, value, status):
+            stamp = datetime.fromtimestamp(start + dt, timezone.utc).isoformat()
+            return f'"{stamp}","{value}","{status}","frame.png"\r\n'.encode()
+
+        data = row(-5, 12, "decoded") + row(0.010, 27116.2, "decoded") + row(0.020, "", "INVALID - LCD covered")
+        with path.open("ab") as stream:
+            stream.write(data[:-2])
+        wait(lambda: source.status()[0] == "27116.2 µm")
+        with path.open("ab") as stream:
+            stream.write(data[-2:] + row(30, 25, "decoded"))
+        wait(lambda: session.queued_samples > RATE * 0.15)
+        ws.stop_recording()
+        wait(lambda: finished(ws))
+        with RecordingFile(session.path) as f:
+            assert f.status == "completed"
+            assert f.props["xe_stage_count"] == 2
+            assert f.props["xe_stage_valid_count"] == 1
+            elapsed, z = f.stage_points()
+            np.testing.assert_allclose(elapsed, [0.010, 0.020], atol=2e-6)
+            np.testing.assert_allclose(z, [27116.2, np.nan])
+        with TdmsFile.open(session.path) as f:
+            assert list(f["XE Stage"]["Status"][:]) == ["decoded", "INVALID - LCD covered"]
+    finally:
+        source.close()

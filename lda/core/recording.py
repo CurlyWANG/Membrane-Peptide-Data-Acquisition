@@ -34,6 +34,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from ..hardware.xe_stage import StageTrace
 from ..storage.tdms_writer import TdmsSessionWriter
 from .event_bus import EventBus
 from .models import DataBlock
@@ -85,6 +86,7 @@ class RecordingSession:
     created: float = field(default_factory=time.time)
     calib: list = field(default_factory=list)      # [[abs_sample or None, {channel_id: [scale, offset]}], ...]
     series: Optional[RecordingSeries] = None
+    stage_trace: Optional[StageTrace] = None
     _buffer: list = field(default_factory=list)
     _buffered: int = 0
     _buf_start: int = 0
@@ -104,6 +106,7 @@ class RecordingSession:
 class RecordingEngine:
     def __init__(self, bus: EventBus, byte_budget: int = 512 * 1024 * 1024):
         self.bus = bus
+        self.stage_trace: Optional[StageTrace] = None
         self.byte_budget = byte_budget
         self.dropped_samples = 0
         self._lock = threading.RLock()
@@ -146,9 +149,13 @@ class RecordingEngine:
                 "metadata_json": json.dumps(metadata, ensure_ascii=False, default=str),
                 "created": _dt.datetime.now().astimezone().isoformat(timespec="milliseconds"),
             })
+            if self.stage_trace:
+                props["xe_stage_source"] = str(self.stage_trace.path)
+                props["xe_stage_alignment"] = "Host wall clock relative to estimated first DAQ sample"
             w = TdmsSessionWriter(path, props, self.ai, self.ao, self.rate, self.profile.store_calibrated)
             w.open()                                     # FileExistsError / OSError propagate
             s = RecordingSession(Path(path), owner, mode, w, self.rate)
+            s.stage_trace = self.stage_trace
             s.calib = calib0
             self._active = s
             self.last_session = s
@@ -473,6 +480,18 @@ class RecordingEngine:
                          series_count=series.count, markers_json=json.dumps(markers, ensure_ascii=False),
                          start_time_estimate=_dt.datetime.fromtimestamp(wall).astimezone().isoformat(
                              timespec="microseconds") if wall is not None else "")
+        if s.stage_trace:
+            rows = []
+            error = ""
+            if s.first_wall is not None and end is not None:
+                start_wall = s.first_wall + (props["start_sample"] - s.start_sample) / s.rate
+                end_wall = s.first_wall + (end - s.start_sample) / s.rate
+                rows, error = s.stage_trace.window(start_wall, end_wall)
+                if rows:
+                    s.writer.write_stage(rows, start_wall)
+            props["xe_stage_count"] = len(rows)
+            props["xe_stage_valid_count"] = sum(row[2] == "decoded" for row in rows)
+            props["xe_stage_read_error"] = error
         s.writer.finalize(props)
 
     def _final_props(self, s: RecordingSession) -> dict:

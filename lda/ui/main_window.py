@@ -10,18 +10,21 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, paths
 from ..core.models import ProtocolState
 from ..core.workstation import WorkstationError
+from ..hardware.xe_stage import StageTrace
 from ..hardware.simulated_daq import SimModel
 from .bridge import BusBridge
 from .dialogs.data_viewer import DataViewer
@@ -323,6 +326,8 @@ class MainWindow(QMainWindow):
             sb.addWidget(lab)
             if key in ("conn", "ao", "drop"):
                 sb.addWidget(vsep())
+        self.stage_label = QLabel()
+        sb.addPermanentWidget(self.stage_label)
         self.st["sim"] = QLabel()
         sb.addPermanentWidget(self.st["sim"])
 
@@ -350,6 +355,11 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Recording options", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.recording_tab)))
         m.addAction("Hardware configuration…", self.configure_hardware)
+        stage = m.addMenu("XE Z Stage")
+        launch = stage.addAction("Start XE reader on this PC…", self._launch_stage)
+        launch.setEnabled(sys.platform == "win32")
+        self.stage_connect = stage.addAction("Connect to trace.csv…", self._connect_stage)
+        self.stage_disconnect = stage.addAction("Disconnect", self._disconnect_stage)
         m = mb.addMenu("Protocol")
         m.addAction("Run protocol in builder", self.run_builder_protocol)
         m.addAction("Stop protocol", self.ws.stop_protocol)
@@ -383,6 +393,31 @@ class MainWindow(QMainWindow):
         m.addAction("Open log folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.logs_dir()))))
         m = mb.addMenu("Help")
         m.addAction(f"About {APP_NAME}", self._about)
+
+    def _launch_stage(self):
+        script = Path(__file__).resolve().parents[2] / "tools" / "xe_stage_preview.ps1"
+        try:
+            if not script.is_file():
+                raise FileNotFoundError(script)
+            subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                              "-File", str(script)], creationflags=subprocess.CREATE_NEW_CONSOLE)
+        except OSError as exc:
+            QMessageBox.warning(self, "XE Z Stage", str(exc))
+
+    def _connect_stage(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Connect to the running XE reader",
+                                               self.settings.value("xe_stage/folder", str(Path.home())),
+                                               "XE stage trace (trace.csv)")
+        if path and self.ws.recording.idle and not self.ws.recording.active:
+            self._disconnect_stage()
+            self.ws.recording.stage_trace = StageTrace(path)
+            self.settings.setValue("xe_stage/folder", str(Path(path).parent.parent))
+
+    def _disconnect_stage(self):
+        trace = self.ws.recording.stage_trace
+        self.ws.recording.stage_trace = None
+        if trace:
+            trace.close()
 
     def _shortcut(self, key, fn):
         a = QAction(self)
@@ -665,6 +700,16 @@ class MainWindow(QMainWindow):
             self.recording_tab.refresh_files()
 
     def _update_ui(self):
+        recorder = self.ws.recording
+        trace = recorder.stage_trace
+        can_change = not recorder.active and recorder.idle
+        self.stage_connect.setEnabled(can_change)
+        self.stage_disconnect.setEnabled(can_change and trace is not None)
+        self.stage_label.setVisible(trace is not None)
+        if trace:
+            status, detail = trace.status()
+            self.stage_label.setText(f"Z: {status}")
+            self.stage_label.setToolTip(detail)
         ws, t = self.ws, self.theme
         st = ws.status()
         mon, rec, armed, run = st["monitoring"], st["recording"], st["armed"], st["protocol"]
@@ -761,5 +806,6 @@ class MainWindow(QMainWindow):
         s.setValue(f"data/root_{'sim' if ws.profile.simulated else 'real'}", str(ws.experiment.data_root))
         self._save_experiment()
         s.setValue("recording/options", json.dumps(ws.record_options.__dict__))
+        self._disconnect_stage()
         self.viewer.close()
         super().closeEvent(e)

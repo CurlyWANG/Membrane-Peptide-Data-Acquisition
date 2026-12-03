@@ -121,6 +121,17 @@ class TdmsSessionWriter:
         self.segments += 1
         self._sync()
 
+    def write_stage(self, rows, start_wall):
+        stamps, positions, statuses, images = zip(*rows)
+        self._writer.write_segment([
+            GroupObject("XE Stage", {"source": "Motors LCD OCR"}),
+            ChannelObject("XE Stage", "Elapsed", np.asarray(stamps) - start_wall, {"unit_string": "s"}),
+            ChannelObject("XE Stage", "Unix time", np.asarray(stamps), {"unit_string": "s"}),
+            ChannelObject("XE Stage", "Z", np.asarray(positions), {"unit_string": "µm"}),
+            ChannelObject("XE Stage", "Status", list(statuses)),
+            ChannelObject("XE Stage", "Image", list(images)),
+        ])
+
     def update_root(self, props: dict) -> None:
         self._writer.write_segment([RootObject(_clean(props))])
         self._sync()

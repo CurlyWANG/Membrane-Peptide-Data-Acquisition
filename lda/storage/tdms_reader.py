@@ -44,6 +44,8 @@ class RecordingFile:
         self.rate = float(self.props.get("sample_rate", 0) or 0)
         self.channels: list[ChannelRef] = []
         for g in self._f.groups():
+            if self.is_lda and g.name == "XE Stage":
+                continue  # Irregular timestamps, not DAQ waveform channels.
             for ch in g.channels():
                 if not np.issubdtype(getattr(ch, "dtype", np.float64) or np.float64, np.number):
                     continue
@@ -93,6 +95,12 @@ class RecordingFile:
     @property
     def start_sample(self) -> int:
         return int(self.props.get("start_sample", 0) or 0)
+
+    def stage_points(self):
+        if not self.props.get("xe_stage_count"):
+            return None
+        group = self._f["XE Stage"]
+        return group["Elapsed"][:], group["Z"][:]
 
     def channel(self, key: str) -> ChannelRef:
         for c in self.channels:
