@@ -20,7 +20,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
-                               QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton,
+                               QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, paths
@@ -144,14 +144,30 @@ class MainWindow(QMainWindow):
         bar = QWidget(objectName="topBar")
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(12, 8, 12, 8)
-        lay.setSpacing(8)
+        lay.setSpacing(12)
+
+        def section():
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            header, controls = QHBoxLayout(), QHBoxLayout()
+            header.setSpacing(10)
+            controls.setSpacing(5)
+            column.addLayout(header)
+            column.addLayout(controls)
+            lay.addLayout(column)
+            return header, controls
+
+        def live_caption():
+            label = QLabel(objectName="caption")
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            label.setTextFormat(Qt.RichText)
+            return label
 
         def big(text, kind, color, name="big", checkable=False, tip="", labels=()):
             b = StateButton(text, labels=labels, objectName=name, checkable=checkable)
             b.setIcon(icon(kind, color))
             b.setToolTip(tip)
-            b.setMinimumHeight(34)
-            lay.addWidget(b)
+            b.setMinimumHeight(36)
             return b
 
         self.monitor_b = big("Monitor", "play", t["ok"], "monitor", True,
@@ -170,24 +186,33 @@ class MainWindow(QMainWindow):
         self.run_b.setIcon(icon("play", t["accent"]))
         self.run_b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.run_b.setPopupMode(QToolButton.MenuButtonPopup)
-        self.run_b.setMinimumHeight(34)
+        self.run_b.setMinimumHeight(36)
         self.run_b.setToolTip("Run the protocol in the Protocol Builder; the arrow lists saved protocols")
         self.run_b.clicked.connect(self.run_builder_protocol)
         from PySide6.QtWidgets import QMenu
         self.run_menu = QMenu(self.run_b)
         self.run_menu.aboutToShow.connect(self._fill_run_menu)
         self.run_b.setMenu(self.run_menu)
-        lay.addWidget(self.run_b)
         self.stopp_b = big("Stop Protocol", "stop", t["muted"], tip="Stop the running protocol")
         self.stopp_b.clicked.connect(self.ws.stop_protocol)
-        lay.addSpacing(8)
+        header, controls = section()
+        self.pill_mon, self.pill_rec = live_caption(), live_caption()
+        header.addWidget(self.pill_mon, 1)
+        header.addWidget(self.pill_rec, 1)
+        for button in (self.monitor_b, self.record_b, self.stop_b):
+            controls.addWidget(button)
 
-        ao = QVBoxLayout()
-        ao.setSpacing(2)
+        lay.addWidget(vsep())
+        header, controls = section()
+        self.pill_proto = live_caption()
+        header.addWidget(self.pill_proto)
+        controls.addWidget(self.run_b)
+        controls.addWidget(self.stopp_b)
+
+        lay.addWidget(vsep())
+        header, controls = section()
         self.ao_caption = caption("AO")
-        ao.addWidget(self.ao_caption)
-        aor = QHBoxLayout()
-        aor.setSpacing(4)
+        header.addWidget(self.ao_caption)
         self.ao_value = OutputValueLabel("— mV", objectName="aoValue")
         self.ao_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.ao_value.setToolTip("Value being generated now (read back from the output stream)")
@@ -196,38 +221,34 @@ class MainWindow(QMainWindow):
         self.arm_b.setToolTip("Outputs stay at their safe values until armed. Disarming returns them to safe "
                               "values and stops any protocol.")
         self.arm_b.clicked.connect(self.toggle_arm)
-        aor.addWidget(self.ao_value)
-        aor.addWidget(self.arm_b)
-        ao.addLayout(aor)
-        lay.addLayout(ao)
+        for widget in (self.ao_value, self.arm_b, self.zero_b):
+            widget.setMinimumHeight(36)
+            controls.addWidget(widget)
 
-        for cap, attr, items, fmt in (("Sampling Rate", "rate_combo", RATES, "{:,} S/s"),
-                                      ("Display Window", "win_combo", WINDOWS, "{} s")):
-            v = QVBoxLayout()
-            v.setSpacing(2)
-            v.addWidget(caption(cap))
+        lay.addStretch(1)
+        for cap, attr, items, fmt in (("Sampling rate", "rate_combo", RATES, "{:,} S/s"),
+                                      ("Display window", "win_combo", WINDOWS, "{} s")):
+            header, controls = section()
+            header.addWidget(caption(cap))
             c = QComboBox()
             for x in items:
                 c.addItem(fmt.format(x), x)
-            c.setMinimumWidth(118 if attr == "rate_combo" else 76)
+            c.setMinimumWidth(110 if attr == "rate_combo" else 76)
+            c.setMinimumHeight(36)
             setattr(self, attr, c)
-            v.addWidget(c)
-            lay.addLayout(v)
+            controls.addWidget(c)
+        header, controls = section()
+        header.addWidget(caption("Refresh · Z / panel"))
+        self.refresh_button = QToolButton(objectName="bar")
+        self.refresh_button.setPopupMode(QToolButton.InstantPopup)
+        self.refresh_button.setToolTip("SICM capture target / Measured Values display refresh")
+        self.refresh_button.setMinimumHeight(36)
+        self.refresh_button.setMinimumWidth(self.refresh_button.fontMetrics().horizontalAdvance("2.5 / 20 Hz") + 38)
+        self._refresh_button_text()
+        controls.addWidget(self.refresh_button)
         self.rate_combo.activated.connect(self._rate_changed)
         self.win_combo.setCurrentIndex(WINDOWS.index(int(self.settings.value("ui/window", 10))))
         self.win_combo.currentIndexChanged.connect(self._window_changed)
-        grp = QFrame(objectName="statusGroup")
-        gl = QHBoxLayout(grp)
-        gl.setContentsMargins(10, 4, 10, 4)
-        gl.setSpacing(14)
-        self.pill_mon, self.pill_rec, self.pill_proto = QLabel(), QLabel(), QLabel()
-        from PySide6.QtWidgets import QSizePolicy
-        for p in (self.pill_mon, self.pill_rec, self.pill_proto):
-            p.setTextFormat(Qt.RichText)
-            p.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            p.setMinimumWidth(70)
-            gl.addWidget(p, 1)
-        lay.addWidget(grp, 1)
         return bar
 
     def _build_nav(self):
@@ -367,6 +388,7 @@ class MainWindow(QMainWindow):
         m.addAction("Recording options", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.recording_tab)))
         m.addAction("Hardware configuration…", self.configure_hardware)
         rates = m.addMenu("Refresh rates")
+        self.refresh_button.setMenu(rates)
         for name, periods, current, callback in (
             ("SICM position capture", CAPTURE_PERIODS, self.capture_ms, self._set_capture_period),
             ("Measured Values display", (500, 200, 100, 50), self.panel_ms, self._set_panel_period),
@@ -661,8 +683,12 @@ class MainWindow(QMainWindow):
                 self.ws.experiment.data_root = Path(root)
             self._apply_profile_to_ui()
 
+    def _refresh_button_text(self):
+        self.refresh_button.setText(f"{1000/self.capture_ms:g} / {1000/self.panel_ms:g} Hz ▾")
+
     def _set_capture_period(self, action):
         self.capture_ms = action.data()
+        self._refresh_button_text()
         self.settings.setValue("sicm/capture_ms", self.capture_ms)
         trace = self.ws.recording.stage_trace
         if isinstance(trace, SicmLink):
@@ -670,6 +696,7 @@ class MainWindow(QMainWindow):
 
     def _set_panel_period(self, action):
         self.panel_ms = action.data()
+        self._refresh_button_text()
         self.settings.setValue("ui/panel_ms", self.panel_ms)
         self.ui_timer.setInterval(self.panel_ms)
 

@@ -128,7 +128,7 @@ QLabel#pill[state="armed"] {{ background: {c['armed_soft']}; color: {c['armed']}
 QLabel#pill[state="rec"] {{ background: {c['rec_soft']}; color: {c['rec']}; }}
 QLabel#pill[state="idle"] {{ background: {c['surface_alt']}; color: {c['muted']}; }}
 QLabel#pill[state="error"] {{ background: {c['rec']}; color: #FFFFFF; }}
-QFrame#statusGroup {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; }}
+QWidget#topBar QComboBox {{ min-height: 28px; }}
 
 QPushButton, QToolButton#bar {{ padding: 5px 12px; border: 1px solid {c['border_strong']}; border-radius: 5px;
     background: {c['surface']}; color: {c['text']}; }}

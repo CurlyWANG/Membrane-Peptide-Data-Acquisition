@@ -4,10 +4,10 @@ from __future__ import annotations
 import datetime as _dt
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QSpinBox, QToolButton, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QSpinBox, QToolButton, QVBoxLayout, QWidget
 
 from ..theme import icon
-from ..widgets.common import vsep
+from ..widgets.common import caption, vsep
 
 
 class PadSpin(QSpinBox):
@@ -32,7 +32,7 @@ class SessionBar(QWidget):
         self.recent_ids = list(recent_ids or [])
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 6, 10, 6)
-        lay.setSpacing(6)
+        lay.setSpacing(10)
 
         self.exp = QComboBox()
         self.exp.setEditable(True)
@@ -66,20 +66,26 @@ class SessionBar(QWidget):
         edit.setToolTip("Edit all experiment metadata")
         edit.clicked.connect(self.metadata_requested)
 
-        for text, w in (("Experiment ID:", self.exp), ("Pipette No.", self.pip), ("Trial Type", self.trial),
-                        ("Label", self.trial_label), ("Trial No.", self.trial_no)):
-            lay.addWidget(QLabel(text))
-            lay.addWidget(w)
-            lay.addSpacing(6)
+        def field(title, widget, stretch=0):
+            column = QVBoxLayout()
+            column.setSpacing(3)
+            column.addWidget(caption(title))
+            widget.setMinimumHeight(28)
+            column.addWidget(widget)
+            lay.addLayout(column, stretch)
+
+        self.exp.setMaximumWidth(290)
+        field("Experiment ID", self.exp, 2)
+        field("Pipette no.", self.pip)
         lay.addWidget(vsep())
-        lay.addSpacing(4)
-        for text, w in (("Operator", self.operator), ("Date", self.date)):
-            lay.addWidget(QLabel(text))
-            lay.addWidget(w)
-            lay.addSpacing(6)
+        field("Trial type", self.trial)
+        field("Trial no.", self.trial_no)
+        self.trial_label.setMinimumWidth(self.trial_label.fontMetrics().horizontalAdvance("e.g. bare, 1st site") + 28)
+        field("Trial label", self.trial_label, 3)
         lay.addWidget(vsep())
-        lay.addSpacing(4)
-        lay.addStretch(1)
+        field("Operator", self.operator)
+        self.date.setFixedWidth(self.date.fontMetrics().horizontalAdvance("0000-00-00 00:00:00") + 20)
+        field("Date", self.date)
         lay.addWidget(edit)
         self._clock = QTimer(self, interval=1000, timeout=self._tick)
         self._clock.start()
