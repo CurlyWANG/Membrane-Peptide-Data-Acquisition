@@ -51,6 +51,11 @@ class MeasurementsPanel(QWidget):
             self.rows[key] = v
         g.setColumnStretch(1, 1)
         self.mv.body.addLayout(g)
+        self.sicm_timing = QLabel(objectName="muted")
+        self.sicm_timing.setTextFormat(Qt.PlainText)
+        self.sicm_timing.setToolTip("Clock offset = SICM time minus acquisition PC time. "
+                                    "A positive offset is subtracted from the capture time.")
+        self.mv.body.addWidget(self.sicm_timing)
         gear = self.mv.add_tool(icon("gear", theme["muted"]), "Averaging window")
         gear.setPopupMode(QToolButton.InstantPopup)
         m = QMenu(gear)

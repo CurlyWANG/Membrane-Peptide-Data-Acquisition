@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import math
 import ipaddress
 import json
 import subprocess
@@ -373,6 +374,7 @@ class MainWindow(QMainWindow):
         gear.setMenu(stage)
         self.sicm_ip = stage.addAction("Connect by IP…", self._connect_sicm_ip)
         self.sicm_action = stage.addAction("Find and connect to SICM", self._find_sicm)
+        stage.addAction("Refresh rates…", self.open_settings)
         launch = stage.addAction("Start XE reader on this PC…", self._launch_stage)
         launch.setEnabled(sys.platform == "win32")
         self.stage_connect = stage.addAction("Connect to trace.csv…", self._connect_stage)
@@ -764,6 +766,7 @@ class MainWindow(QMainWindow):
         self.stage_disconnect.setEnabled(can_change and trace is not None)
         self.stage_label.setVisible(trace is not None)
         values = {}
+        self.measure.sicm_timing.setVisible(trace is not None)
         if trace:
             status, detail = trace.status()
             peer = trace.peer_name if network else "CSV"
@@ -777,7 +780,19 @@ class MainWindow(QMainWindow):
             if network:
                 if trace.actual_hz is not None and status.endswith("µm"):
                     self.stage_label.setText(f"SICM: {peer} · {trace.actual_hz:.1f} Hz")
+                fresh = status == "Invalid" or status.endswith("µm")
+                measured = f"{trace.actual_hz:.1f}" if fresh and trace.actual_hz is not None else "—"
+                clock = "Waiting for clock"
+                if fresh and row and len(row) >= 8:
+                    offset = row[7].offset
+                    clock = f"Clock aligned · SICM {offset*1000:+.1f} ms" if math.isfinite(offset) else "Legacy reader · clock uncorrected"
+                elif not fresh and row:
+                    clock = "Waiting for fresh data"
+                self.measure.sicm_timing.setText(
+                    f"{clock}\nCapture {measured} Hz · target {1000/self.capture_ms:g} Hz · panel {1000/self.panel_ms:g} Hz")
                 detail = f"{trace.clock_detail} · capture target {1000/self.capture_ms:g} Hz"
+            else:
+                self.measure.sicm_timing.setText(f"CSV · clock uncorrected · panel {1000/self.panel_ms:g} Hz")
             self.stage_label.setToolTip(f"{trace.path} — {detail}")
         for name in ("Motor Z", "Piezo Z"):
             value = values.get(name)

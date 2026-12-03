@@ -201,3 +201,37 @@ def test_measured_z_and_metadata_amplifier(tmp_path):
         assert ws.experiment.events[-1]["type"] == "Amplifier changed"
     finally:
         window.close()
+
+
+def test_sicm_front_panel_timing(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.hardware.sicm_link import SicmLink
+    from lda.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), data_root=tmp_path, library_dir=tmp_path / "lib")
+    w = MainWindow(ws, QSettings(str(tmp_path / "front.ini"), QSettings.IniFormat))
+    monkeypatch.setattr(SicmLink, "_start", lambda self: None)
+    trace = SicmLink()
+    try:
+        ws.recording.stage_trace = trace
+        w.show()
+        app.processEvents()
+        now = time.time()
+        rows = [dict(seq=i+1, stage_um=123.4, status="decoded", image="", axes={},
+                     wall_time=datetime.fromtimestamp(now + 1 + i*.2, timezone.utc).isoformat())
+                for i in range(2)]
+        trace._accept(dict(session="c"*32, rows=rows), timing=(1, .004))
+        w._update_ui()
+        assert w.measure.sicm_timing.isVisible()
+        assert "SICM +1000.0 ms" in w.measure.sicm_timing.text()
+        assert "Capture 5.0 Hz · target 5 Hz · panel 5 Hz" in w.measure.sicm_timing.text()
+        trace._error = "Reconnecting"
+        w._update_ui()
+        assert "Waiting for fresh data" in w.measure.sicm_timing.text()
+    finally:
+        w.close()
