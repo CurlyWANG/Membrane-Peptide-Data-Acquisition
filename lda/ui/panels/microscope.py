@@ -13,11 +13,11 @@ import time
 from bisect import bisect_right
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QProcess, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QLabel, QMenu, QSizePolicy, QToolButton
 
-from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher, photo_stem
+from ...hardware.cameras.folder_watch import IMPORT_EXT, PREVIEW_EXT, FolderWatcher, photo_stem
 from ..theme import icon
 from ..widgets.common import Card
 
@@ -32,6 +32,7 @@ class MicroscopePanel(Card):
         self.region = settings.value("camera/nisRegion")
         self.region_size = settings.value("camera/nisWindowSize")
         self.full_frame = None
+        self.pending_photo = None
         self.movie = None
         self.preview = None
         self.preview_timer = QTimer(self, interval=80, timeout=self._preview_frame)
@@ -48,6 +49,13 @@ class MicroscopePanel(Card):
             self.live.setToolTip("Show a live copy of the NIS window. Use Auto and exposure in NIS.")
             self.live.clicked.connect(self.toggle_live)
             self.add_header_widget(self.live)
+            self.photo_button = QToolButton(text="Photo")
+            self.photo_button.setToolTip("Trigger Auto in NIS and archive the original photo")
+            self.auto_process = QProcess(self)
+            self.auto_process.finished.connect(self._auto_finished)
+            self.auto_process.errorOccurred.connect(self._auto_error)
+            self.photo_button.clicked.connect(self.take_photo)
+            self.add_header_widget(self.photo_button)
             self.video_button = QToolButton(text="Record")
             self.video_button.setToolTip("Record the displayed NIS region to a named MP4")
             self.video_button.setEnabled(False)
@@ -145,6 +153,54 @@ class MicroscopePanel(Card):
         self.view.setText("Waiting for the NIS live image…")
         self.status.setText("Starting NIS preview")
         self.preview_timer.start()
+
+    def take_photo(self):
+        from ...hardware.cameras.nis_auto import AUTO_COMMAND
+
+        if self.pending_photo or self.auto_process.state() != QProcess.NotRunning:
+            return
+        if not self.watcher.folder or not self.watcher.folder.is_dir():
+            self.choose_folder()
+        folder = self.watcher.folder
+        if not folder or not folder.is_dir():
+            self.status.setText("Select the NIS Auto Capture folder first.")
+            return
+        self.remember_context()
+        context = self.contexts[-1]
+        if folder.resolve() == self.media_folder(context).resolve():
+            self.status.setText("Choose a NIS save folder separate from the media archive.")
+            return
+        try:
+            before = {}
+            for path in folder.iterdir():
+                if path.suffix.lower() in IMPORT_EXT:
+                    stat = path.stat()
+                    before[path] = (stat.st_size, stat.st_mtime_ns)
+        except OSError as exc:
+            self.status.setText(f"Cannot read the NIS save folder: {exc}")
+            return
+        self.pending_photo = (folder, before, context, time.monotonic())
+        self.photo_button.setEnabled(False)
+        self.status.setText("Requesting Auto capture in NIS…")
+        self.auto_process.start("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", AUTO_COMMAND])
+
+    def _auto_finished(self, code, _status):
+        if self.pending_photo:
+            if code:
+                error = bytes(self.auto_process.readAllStandardError()).decode(errors="replace").strip()
+                self._end_photo(error or "NIS Auto could not be invoked.")
+            else:
+                self.status.setText("Waiting for the original photo from NIS…")
+        self.photo_button.setEnabled(self.pending_photo is None)
+
+    def _auto_error(self, _error):
+        if self.pending_photo:
+            self._end_photo(self.auto_process.errorString())
+
+    def _end_photo(self, message):
+        self.pending_photo = None
+        self.photo_button.setEnabled(self.auto_process.state() == QProcess.NotRunning)
+        self.status.setText(message)
 
     def toggle_movie(self):
         if self.movie is not None:
@@ -293,15 +349,30 @@ class MicroscopePanel(Card):
     def _poll(self):
         self.remember_context()
         for p in self.watcher.poll():
-            self._import(p, watched=True)
+            context = None
+            if self.pending_photo:
+                folder, before, requested_context, _ = self.pending_photo
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                if p.parent == folder and before.get(p) != (st.st_size, st.st_mtime_ns):
+                    context = requested_context
+            if self._import(p, watched=True, context=context) and context is not None:
+                self._end_photo(self.status.text())
+        if self.pending_photo and time.monotonic() - self.pending_photo[3] > 45:
+            if self.auto_process.state() != QProcess.NotRunning:
+                self.auto_process.kill()
+            self._end_photo("No photo confirmed. Check the Auto Capture folder in NIS before retrying.")
 
-    def _import(self, path: Path, watched: bool = False):
+    def _import(self, path: Path, watched: bool = False, context=None):
         try:
             self.remember_context()
-            context = self.contexts[-1]
-            if watched:
+            if context is None and watched:
                 index = max(0, bisect_right(self.context_times, path.stat().st_mtime) - 1)
                 context = self.contexts[index]
+            context = context or self.contexts[-1]
+            if watched:
                 if path.parent.resolve() == self.media_folder(context).resolve():
                     self.watcher.mark_done(path, (path.stat().st_size, path.stat().st_mtime))
                     self.status.setText("Choose a separate NIS save folder to enable automatic import.")
@@ -325,6 +396,7 @@ class MicroscopePanel(Card):
             self.watcher.mark_done(path, tuple(ev["signature"]))
         self.show_image(Path(ev["image_file"]))
         self.status.setText(f"Imported {Path(ev['image_file']).name}")
+        return True
 
     def import_latest(self):
         p = self.watcher.latest()

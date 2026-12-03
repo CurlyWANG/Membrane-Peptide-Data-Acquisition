@@ -320,6 +320,41 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     panel.close()
 
 
+def test_panel_photo_requests_nis_and_archives_original_after_cell_change(ws, tmp_path):
+    from unittest.mock import Mock
+    from PySide6.QtCore import QProcess, QSettings
+    from PySide6.QtWidgets import QApplication, QToolButton
+    from lda.ui.panels.microscope import MicroscopePanel
+    from lda.ui.theme import Theme
+
+    app = QApplication.instance() or QApplication([])
+    panel = MicroscopePanel(ws, Theme("light"), QSettings(str(tmp_path / "nis.ini"), QSettings.IniFormat))
+    panel.timer.stop()
+    folder = tmp_path / "camera"
+    folder.mkdir()
+    panel.watcher.set_folder(folder)
+    panel.watcher.stable_s = 0
+    panel.auto_process = Mock()
+    panel.auto_process.state.return_value = QProcess.NotRunning
+    panel.photo_button = QToolButton()
+    panel.photo_name = "Cell1_approach"
+    panel.take_photo()
+    panel.take_photo()
+    panel.auto_process.start.assert_called_once()
+    assert not panel.photo_button.isEnabled()
+    panel.cell = 2
+    panel.remember_context()
+    original = folder / "DS0001.tif"
+    original.write_bytes(b"NIS TIFF with original metadata")
+    panel._poll()
+    panel._poll()
+    assert panel.photo_button.isEnabled()
+    assert panel.current.name == "Cell1_approach.tif"
+    assert panel.current.parent.parent.name == "Cell1"
+    assert panel.current.read_bytes() == original.read_bytes()
+    panel.close()
+
+
 def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch):
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtGui import QImage

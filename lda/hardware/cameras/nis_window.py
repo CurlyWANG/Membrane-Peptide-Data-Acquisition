@@ -37,8 +37,10 @@ class NisPreview(QObject):
             self.hwnd = user.FindWindowW(None, windows[0].description())
             try:
                 from windows_capture import WindowsCapture
-            except ImportError:
-                pass  # Existing installations retain Qt window preview.
+            except ImportError as exc:
+                raise RuntimeError(
+                    r"Cursor-free preview requires windows-capture. Run .\.venv\Scripts\python -m pip install windows-capture==2.0.1 and restart."
+                ) from exc
             else:
                 self._start_cursor_free(WindowsCapture, windows[0].description())
                 return
