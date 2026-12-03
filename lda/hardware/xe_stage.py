@@ -10,6 +10,10 @@ from pathlib import Path
 class StageBuffer:
     def __init__(self):
         self._rows = []
+        self._event_cursor = 0
+        self._event_session = None
+        self._positions = {}
+        self._connected_at = time.time()
         self._changed = threading.Condition()
         self._stop = threading.Event()
         self._checked = 0.0
@@ -39,6 +43,28 @@ class StageBuffer:
         with self._changed:
             self._changed.wait_for(lambda: self._checked >= end + 0.5 or self._stop.is_set(), timeout=0.8)
             return [row for row in self._rows if start <= row[0] < end], self._error
+
+    def position_changes(self):
+        with self._changed:
+            rows = self._rows[self._event_cursor:]
+            self._event_cursor = len(self._rows)
+        for row in rows:
+            session = row[5] if len(row) >= 7 else None
+            if session != self._event_session:
+                self._positions.clear()
+                self._event_session = session
+            values = {}
+            if row[2] == "decoded":
+                values["Motor Z"] = row[1]
+            if len(row) > 4:
+                values.update(row[4])
+            for axis, value in values.items():
+                if not math.isfinite(value):
+                    continue
+                old = self._positions.get(axis)
+                self._positions[axis] = value
+                if old is not None and old != value and (session or row[0] >= self._connected_at):
+                    yield row, axis, old, value
 
     def latest(self):
         with self._changed:

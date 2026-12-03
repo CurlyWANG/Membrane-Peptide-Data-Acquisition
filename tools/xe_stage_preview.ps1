@@ -288,8 +288,22 @@ if ($Network -and $PickScanner) {
     }
     $scanner = $candidate
 }
+$periodMs = if ($Network) { 200 } else { 400 }
 $sha = [Security.Cryptography.SHA256]::Create()
 while ($true) {
+    $cycle = [Diagnostics.Stopwatch]::StartNew()
+    $axes = @{}
+    if ($Network) {
+        try {
+            if ($null -eq $scanner -and (Get-Date) -ge $nextScannerSearch) {
+                $nextScannerSearch = (Get-Date).AddSeconds(5)
+                $scanner = Find-ScannerControl
+            }
+            $scannerValue = Read-ScannerUm $scanner
+            if ($null -ne $scannerValue) { $axes['Piezo Z'] = $scannerValue }
+            else { $scanner = $null }
+        } catch { $scanner = $null }
+    }
     $stamp = [DateTimeOffset]::Now
     $imageName = ''
     try {
@@ -322,41 +336,17 @@ while ($true) {
         status=$(if ($reading -like 'INVALID*') { $reading } else { 'decoded' })
         image=$imageName
     }
-    $axes = @{}
-    if ($Network) {
-        try {
-            if ($null -eq $scanner -and (Get-Date) -ge $nextScannerSearch) {
-                $nextScannerSearch = (Get-Date).AddSeconds(5)
-                $scanner = Find-ScannerControl
-            }
-            $scannerValue = Read-ScannerUm $scanner
-            if ($null -ne $scannerValue) { $axes['Piezo Z'] = $scannerValue }
-            else { $scanner = $null }
-        } catch { $scanner = $null }
-    }
     $diskRow = [ordered]@{}
     foreach ($key in $row.Keys) { $diskRow[$key]=$row[$key] }
     if ($Network) { $diskRow['Piezo Z'] = $axes['Piezo Z'] }
     [pscustomobject]$diskRow | Export-Csv (Join-Path $out 'trace.csv') -Append -NoTypeInformation -ErrorAction Stop
     if ($Network) {
         $sequence++
+        $row.period_ms = $periodMs
         $row.seq = $sequence
         $row.axes = $axes
         $history.Enqueue($row)
         if ($history.Count -gt 512) { [void]$history.Dequeue() }
-        for ($n=0; $n -lt 16 -and $udp.Available; $n++) {
-            $peer = [Net.IPEndPoint]::new([Net.IPAddress]::Any,0)
-            try {
-                $query = [Text.Encoding]::ASCII.GetString($udp.Receive([ref]$peer))
-                if ($query -notmatch '^LDA-XE/1 GET ([a-f0-9]{32}|-) ([0-9]{1,12})$') { continue }
-                $after = [long]$matches[2]
-                if ($matches[1] -ne $session) { $after = $sequence-1 }
-                $batch = @($history | Where-Object { $_.seq -gt $after } | Select-Object -First 12)
-                $packet = @{protocol='LDA-XE/1'; computer=$env:COMPUTERNAME; session=$session; latest=$sequence; rows=$batch}
-                $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $packet -Depth 6 -Compress))
-                [void]$udp.Send($bytes,$bytes.Length,$peer)
-            } catch [Net.Sockets.SocketException] { Write-Verbose $_ }
-        }
     }
     $line = "{0:HH:mm:ss.fff}  Z Stage (um)  {1}" -f (Get-Date),$reading
     if ($Network) {
@@ -364,5 +354,34 @@ while ($true) {
         $line += "    Z Scanner (um)  $piezo"
     }
     Write-Host $line
-    Start-Sleep -Milliseconds 400
+    do {
+        if ($Network) {
+            for ($n=0; $n -lt 16 -and $udp.Available; $n++) {
+                $peer = [Net.IPEndPoint]::new([Net.IPAddress]::Any,0)
+                try {
+                    $query = [Text.Encoding]::ASCII.GetString($udp.Receive([ref]$peer))
+                    $received = [DateTimeOffset]::UtcNow.ToString('o')
+                    if ($query -notmatch '^LDA-XE/1 GET ([a-f0-9]{32}|-) ([0-9]{1,12})(?: ([a-f0-9]{16}) (100|200|400|1000))?$') { continue }
+                    $nonce = $matches[3]
+                    if ($nonce) { $periodMs = [int]$matches[4] }
+                    $after = [long]$matches[2]
+                    if ($matches[1] -ne $session) { $after = $sequence-1 }
+                    $batch = @($history | Where-Object { $_.seq -gt $after } | Select-Object -First 12)
+                    $packet = @{protocol='LDA-XE/1'; computer=$env:COMPUTERNAME; session=$session; latest=$sequence; rows=$batch; timing=1; period_ms=$periodMs}
+                    if ($nonce) {
+                        $packet.nonce = $nonce
+                        $packet.rx = $received
+                        $packet.tx = [DateTimeOffset]::UtcNow.ToString('o')
+                    }
+                    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $packet -Depth 6 -Compress))
+                    [void]$udp.Send($bytes,$bytes.Length,$peer)
+                } catch [Net.Sockets.SocketException] { Write-Verbose $_ }
+            }
+        }
+        $remaining = $periodMs - $cycle.ElapsedMilliseconds
+        if ($remaining -gt 0) {
+            $sleepMs = if ($Network) { [Math]::Min(20, $remaining) } else { $remaining }
+            Start-Sleep -Milliseconds $sleepMs
+        }
+    } while ($cycle.ElapsedMilliseconds -lt $periodMs)
 }

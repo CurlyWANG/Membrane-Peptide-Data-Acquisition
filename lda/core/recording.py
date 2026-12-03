@@ -151,7 +151,8 @@ class RecordingEngine:
             })
             if self.stage_trace:
                 props["xe_stage_source"] = str(self.stage_trace.path)
-                props["xe_stage_alignment"] = "Host wall clock relative to estimated first DAQ sample"
+                props["xe_stage_alignment"] = getattr(self.stage_trace, "alignment",
+                                                      "Host wall clock relative to estimated first DAQ sample")
             w = TdmsSessionWriter(path, props, self.ai, self.ao, self.rate, self.profile.store_calibrated)
             w.open()                                     # FileExistsError / OSError propagate
             s = RecordingSession(Path(path), owner, mode, w, self.rate)

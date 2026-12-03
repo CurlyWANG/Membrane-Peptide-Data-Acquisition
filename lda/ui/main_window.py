@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialo
 from .. import APP_NAME, __version__, paths
 from ..core.models import ProtocolState
 from ..core.workstation import WorkstationError
-from ..hardware.sicm_link import SicmLink
+from ..hardware.sicm_link import CAPTURE_PERIODS, SicmLink
 from ..hardware.xe_stage import StageTrace
 from ..hardware.simulated_daq import SimModel
 from .bridge import BusBridge
@@ -58,6 +58,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.ws = ws
         self.settings = settings
+        self.capture_ms = settings.value("sicm/capture_ms", 200, type=int)
+        self.panel_ms = settings.value("ui/panel_ms", 200, type=int)
+        if self.capture_ms not in CAPTURE_PERIODS:
+            self.capture_ms = 200
+        if self.panel_ms not in (500, 200, 100, 50):
+            self.panel_ms = 200
         self.theme = Theme(settings.value("ui/theme", "light"))
         self.theme.apply(QApplication.instance())
         from ..version import version_string
@@ -106,7 +112,7 @@ class MainWindow(QMainWindow):
 
         self.plot_timer = QTimer(self, interval=50, timeout=self.plots.refresh)
         self.plot_timer.start()
-        self.ui_timer = QTimer(self, interval=200, timeout=self._update_ui)
+        self.ui_timer = QTimer(self, interval=self.panel_ms, timeout=self._update_ui)
         self.ui_timer.start()
         self.poll_timer = QTimer(self, interval=100, timeout=self.ws.poll)
         self.poll_timer.start()
@@ -425,7 +431,7 @@ class MainWindow(QMainWindow):
         if recorder.active or not recorder.idle:
             return
         self._disconnect_stage()
-        recorder.stage_trace = SicmLink(address) if address else SicmLink()
+        recorder.stage_trace = SicmLink(address or "255.255.255.255", period_ms=self.capture_ms)
         self.settings.setValue("sicm/address", address)
         if address:
             self.settings.setValue("sicm/last_address", address)
@@ -451,6 +457,7 @@ class MainWindow(QMainWindow):
             self.settings.setValue("xe_stage/folder", str(Path(path).parent.parent))
 
     def _disconnect_stage(self):
+        self.ws.flush_stage_events()
         self.settings.setValue("sicm/auto", False)
         trace = self.ws.recording.stage_trace
         self.ws.recording.stage_trace = None
@@ -639,8 +646,16 @@ class MainWindow(QMainWindow):
             self._apply_profile_to_ui()
 
     def open_settings(self):
-        dlg = SettingsDialog(self.ws, self.theme.name, self)
+        dlg = SettingsDialog(self.ws, self.theme.name, self, capture_ms=self.capture_ms, panel_ms=self.panel_ms)
         if dlg.exec():
+            self.capture_ms = dlg.capture_period.currentData()
+            self.panel_ms = dlg.panel_period.currentData()
+            self.settings.setValue("sicm/capture_ms", self.capture_ms)
+            self.settings.setValue("ui/panel_ms", self.panel_ms)
+            self.ui_timer.setInterval(self.panel_ms)
+            trace = self.ws.recording.stage_trace
+            if isinstance(trace, SicmLink):
+                trace.period_ms = self.capture_ms
             self._experiment_changed()
             if dlg.theme_name != self.theme.name:
                 self.settings.setValue("ui/theme", dlg.theme_name)
@@ -759,6 +774,10 @@ class MainWindow(QMainWindow):
                 if len(row) > 4:
                     values.update(row[4])
             self.stage_label.setText(f"SICM: {peer or 'Connected'}" if status.endswith("µm") else f"SICM: {status}")
+            if network:
+                if trace.actual_hz is not None and status.endswith("µm"):
+                    self.stage_label.setText(f"SICM: {peer} · {trace.actual_hz:.1f} Hz")
+                detail = f"{trace.clock_detail} · capture target {1000/self.capture_ms:g} Hz"
             self.stage_label.setToolTip(f"{trace.path} — {detail}")
         for name in ("Motor Z", "Piezo Z"):
             value = values.get(name)

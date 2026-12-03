@@ -9,14 +9,17 @@ from __future__ import annotations
 import collections
 import json
 import logging
+import math
 import shutil
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from .. import __version__
 from ..hardware import HardwareError, backend_class
+from ..hardware.xe_stage import StageBuffer
 from ..hardware.config import HardwareProfile, default_profile
 from ..protocols.library import ProtocolLibrary
 from ..protocols.models import Protocol
@@ -467,6 +470,37 @@ class Workstation:
         self.bus.publish("event.added", ev)
         return ev
 
+    def flush_stage_events(self):
+        trace = self.recording.stage_trace
+        if not isinstance(trace, StageBuffer):
+            return
+        for row, axis, previous, value in trace.position_changes():
+            stamp = row[0]
+            sample = None
+            filename = None
+            rec = self.recording.last_session
+            if rec and rec.stage_trace is trace and rec.first_wall is not None:
+                relative = math.floor((stamp - rec.first_wall) * rec.rate)
+                index = rec.start_sample + relative
+                if relative >= 0 and (rec.end_sample is None or index < rec.end_sample):
+                    sample = index
+                    filename = rec.path.name
+                    if rec.series:
+                        filename = rec.series.path_at(rec.series.index(relative)).name
+            if sample is None and self.monitoring and stamp >= self.acquisition.start_wall:
+                sample = round((stamp - self.acquisition.start_wall) * self.profile.sample_rate)
+            extra = {"source": "system", "axis": axis, "previous_um": previous, "position_um": value,
+                     "wall_time": datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds")}
+            if len(row) >= 7:
+                extra.update(reader_session=row[5], reader_sequence=row[6])
+            if len(row) == 8:
+                extra["sicm_unix_time"] = row[7].source_time
+                if math.isfinite(row[7].offset):
+                    extra.update(sicm_minus_daq_s=row[7].offset, clock_half_delay_s=row[7].half_delay)
+            event = self.experiment.add_event(f"{axis} changed", f"{previous:g} → {value:g} µm",
+                                              sample, filename, extra)
+            self.bus.publish("event.added", event)
+
     def _check_disk(self, force: bool = False) -> None:
         now = time.time()
         if not force and now - self._disk_checked < 5:
@@ -483,6 +517,7 @@ class Workstation:
 
     def poll(self) -> None:
         """Housekeeping on the UI thread (~10 Hz). Nothing time-critical happens here."""
+        self.flush_stage_events()
         self._check_disk()
         while self._deferred:
             item = self._deferred.popleft()

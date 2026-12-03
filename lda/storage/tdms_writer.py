@@ -131,13 +131,20 @@ class TdmsSessionWriter:
             ChannelObject("XE Stage", "Status", list(statuses)),
             ChannelObject("XE Stage", "Image", list(images)),
         ]
-        if len(rows[0]) == 7 or any(len(row) > 4 and "Piezo Z" in row[4] for row in rows):
+        if len(rows[0]) >= 7 or any(len(row) > 4 and "Piezo Z" in row[4] for row in rows):
             piezo = [row[4].get("Piezo Z", np.nan) for row in rows]
             channels.append(ChannelObject("XE Stage", "Piezo Z", np.asarray(piezo),
                                           {"unit_string": "µm", "source": "XE Z Scanner UI Automation"}))
-        if len(rows[0]) == 7:
+        if len(rows[0]) >= 7:
             channels.append(ChannelObject("XE Stage", "Reader session", [r[5] for r in rows]))
             channels.append(ChannelObject("XE Stage", "Sequence", np.asarray([r[6] for r in rows])))
+        if len(rows[0]) == 8:
+            for name, field, unit in (("SICM Unix time", "source_time", "s"),
+                                      ("SICM minus DAQ clock", "offset", "s"),
+                                      ("Clock half delay", "half_delay", "s"),
+                                      ("Target capture period", "period_ms", "ms")):
+                data = np.array([getattr(r[7], field) for r in rows])
+                channels.append(ChannelObject("XE Stage", name, data, {"unit_string": unit}))
         self._writer.write_segment(channels)
 
     def update_root(self, props: dict) -> None:

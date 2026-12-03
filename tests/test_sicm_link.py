@@ -86,3 +86,80 @@ def test_discover_receive_resume_and_save(tmp_path, monkeypatch, loopback):
     finally:
         link.close()
         server.close()
+
+
+def test_clock_corrected_recording_and_position_events(tmp_path, monkeypatch):
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.hardware.sicm_link import clock_sample
+
+    # SICM clock is one second fast, paths take 5 ms each, server spends 2 ms on reply.
+    timing = clock_sample(100, 101.005, 101.007, 100.012)
+    assert timing == pytest.approx((1, .005))
+    monkeypatch.setattr(SicmLink, "_start", lambda self: None)
+    link = SicmLink(period_ms=100)
+    session = "b" * 32
+    rows = []
+    for i, (motor, piezo) in enumerate([(18398.5, 5), (18398.5, 5), (18398.6, 5),
+                                         (None, -1.25), (18398.6, -1.25)]):
+        stamp = datetime.fromtimestamp(101.01 + .1*i, timezone.utc)
+        rows.append(dict(seq=i+1, wall_time=stamp.isoformat(), stage_um=motor, period_ms=100,
+                         status="decoded" if motor is not None else "INVALID", image="", axes={"Piezo Z": piezo}))
+    packet = dict(session=session, latest=5, rows=rows)
+    link._accept(packet, timing)
+    link._accept(packet, timing)
+    selected, _ = link.window(100, 100.3)
+    assert [row[6] for row in selected] == [1, 2, 3]
+    assert link.actual_hz == pytest.approx(10)
+    out = tmp_path / "clock.tdms"
+    writer = TdmsSessionWriter(out, {}, [], [], 50000)
+    writer.open()
+    writer.write_stage(selected, 100)
+    writer.finalize({})
+    with TdmsFile.open(out) as f:
+        group = f["XE Stage"]
+        np.testing.assert_allclose(group["Elapsed"][:], [.01,.11,.21])
+        np.testing.assert_allclose(group["SICM Unix time"][:], [101.01,101.11,101.21])
+        np.testing.assert_allclose(group["Clock half delay"][:], .005)
+        np.testing.assert_allclose(group["Target capture period"][:], 100)
+    ws = Workstation(default_profile(), data_root=tmp_path, library_dir=tmp_path / "lib")
+    ws.recording.stage_trace = link
+    ws.poll()
+    ws.poll()
+    events = [e for e in ws.experiment.events if e.get("axis")]
+    assert [(e["axis"],e["previous_um"],e["position_um"],e["reader_sequence"]) for e in events] == [
+        ("Motor Z",18398.5,18398.6,3), ("Piezo Z",5,-1.25,4)]
+    assert datetime.fromisoformat(events[0]["wall_time"]).timestamp() == pytest.approx(100.21, abs=.001)
+    assert events[0]["sicm_minus_daq_s"] == pytest.approx(1)
+
+
+def test_clock_negotiation_polls_with_matched_nonce_and_selected_period(monkeypatch):
+    monkeypatch.setattr(SicmLink, "_start", lambda self: None)
+    link = SicmLink("127.0.0.1", period_ms=100)
+    address = ("127.0.0.1", link.port)
+    class Reader:
+        requests = []
+
+        def sendto(self, data, target):
+            assert target == address
+            self.requests.append(data.decode().split())
+
+        def recvfrom(self, size):
+            fields = self.requests[-1]
+            remote = time.time() + 1
+            stamp = datetime.fromtimestamp(remote, timezone.utc).isoformat()
+            packet = dict(protocol=MAGIC, computer="SICM", session="a"*32, timing=1, latest=1,
+                          rows=[dict(seq=1, wall_time=stamp, stage_um=5, status="decoded",
+                                     image="", axes={}, period_ms=100)])
+            if len(self.requests) == 1:
+                assert len(fields) == 4  # discovery stays compatible with the original reader
+            else:
+                assert len(fields[4]) == 16 and fields[5] == "100"
+                packet.update(rx=stamp, tx=stamp, nonce=fields[4])
+                link.close()
+            return json.dumps(packet).encode(), address
+
+    link._poll(Reader())
+    assert len(link._rows) == 1
+    assert link.latest()[7].offset == pytest.approx(1, abs=.05)
+    assert link.latest()[0] == pytest.approx(time.time(), abs=.1)
