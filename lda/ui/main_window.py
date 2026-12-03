@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -92,7 +93,7 @@ class MainWindow(QMainWindow):
         self._build_statusbar()
         self._build_menus()
         if settings.value("sicm/auto", False, type=bool):
-            self._find_sicm()
+            self._start_sicm(settings.value("sicm/address", ""))
         self._apply_profile_to_ui()
 
         geo = settings.value("ui/geometry")
@@ -280,6 +281,9 @@ class MainWindow(QMainWindow):
         self.find_sicm = QPushButton("Connect")
         self.find_sicm.clicked.connect(self._find_sicm)
         top.addWidget(self.find_sicm)
+        self.sicm_ip = QPushButton("Connect by IP…")
+        self.sicm_ip.clicked.connect(self._connect_sicm_ip)
+        top.addWidget(self.sicm_ip)
         positions.addLayout(top)
         self.sicm_status = QLabel("Disconnected")
         self.sicm_status.setTextFormat(Qt.PlainText)
@@ -416,11 +420,29 @@ class MainWindow(QMainWindow):
         m.addAction(f"About {APP_NAME}", self._about)
 
     def _find_sicm(self):
+        self._start_sicm("")
+
+    def _connect_sicm_ip(self):
+        value, ok = QInputDialog.getText(self, "Connect to SICM", "SICM reader IPv4 address",
+                                         text=self.settings.value("sicm/last_address", ""))
+        if not ok:
+            return
+        try:
+            address = str(ipaddress.IPv4Address(value.strip()))
+        except ValueError:
+            QMessageBox.warning(self, "SICM", "Enter a valid IPv4 address.")
+            return
+        self._start_sicm(address)
+
+    def _start_sicm(self, address):
         recorder = self.ws.recording
-        if recorder.active or not recorder.idle or isinstance(recorder.stage_trace, SicmLink):
+        if recorder.active or not recorder.idle:
             return
         self._disconnect_stage()
-        recorder.stage_trace = SicmLink()
+        recorder.stage_trace = SicmLink(address) if address else SicmLink()
+        self.settings.setValue("sicm/address", address)
+        if address:
+            self.settings.setValue("sicm/last_address", address)
         self.settings.setValue("sicm/auto", True)
 
     def _launch_stage(self):
@@ -736,6 +758,7 @@ class MainWindow(QMainWindow):
         network = isinstance(trace, SicmLink)
         self.find_sicm.setEnabled(can_change and not network)
         self.sicm_action.setEnabled(can_change and not network)
+        self.sicm_ip.setEnabled(can_change)
         self.stage_connect.setEnabled(can_change)
         self.stage_disconnect.setEnabled(can_change and trace is not None)
         self.stage_label.setVisible(trace is not None)

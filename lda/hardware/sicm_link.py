@@ -22,7 +22,8 @@ class SicmLink(StageBuffer):
         self.session = ""
         self.sequence = 0
         self.gaps = []
-        self._error = "Searching for SICM reader"
+        self.direct = broadcast != "255.255.255.255"
+        self._error = f"Connecting to {broadcast}" if self.direct else "Searching for SICM reader"
         self._start()
 
     def status(self):
@@ -55,9 +56,12 @@ class SicmLink(StageBuffer):
                 if missed >= 3:
                     self.host = ""
                     with self._changed:
-                        self._error = "Reconnecting" if self.peer_name else "Searching"
+                        if self.direct:
+                            self._error = f"No reply from {self.broadcast}:{self.port}"
+                        else:
+                            self._error = "Reconnecting" if self.peer_name else "Searching"
                 continue
-            if port != self.port or (self.host and address != self.host):
+            if port != self.port or (self.direct and address != self.broadcast) or (self.host and address != self.host):
                 continue
             try:
                 packet = json.loads(data)
@@ -67,7 +71,9 @@ class SicmLink(StageBuffer):
                 if not isinstance(name, str) or not name or (self.peer_name and self.peer_name != name):
                     continue
                 self._accept(packet)
-            except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
+            except (KeyError, ValueError, TypeError, OverflowError, AttributeError) as exc:
+                with self._changed:
+                    self._error = f"Invalid reply from {address}: {exc}"
                 continue
             self.peer_name, self.host = name, address
             self.path = f"{name} ({address}) / {self.session}"
