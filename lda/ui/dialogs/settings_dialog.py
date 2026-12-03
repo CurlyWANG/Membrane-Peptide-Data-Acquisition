@@ -28,6 +28,21 @@ class SettingsDialog(QDialog):
         rr = QHBoxLayout()
         rr.addWidget(self.root, 1)
         rr.addWidget(browse)
+        self.media_root = QLineEdit(em.custom_media_root)
+        self.media_root.setReadOnly(True)
+        def update_default():
+            root = Path(self.root.text().strip() or em.data_root).absolute()
+            self.media_root.setPlaceholderText(str(root.parent / (root.name + "-Media")))
+        self.root.textChanged.connect(update_default)
+        update_default()
+        media_row = QHBoxLayout()
+        media_row.addWidget(self.media_root, 1)
+        media_browse = QPushButton("Browse…")
+        media_browse.clicked.connect(self._browse_media)
+        media_row.addWidget(media_browse)
+        media_default = QPushButton("Use default")
+        media_default.clicked.connect(self.media_root.clear)
+        media_row.addWidget(media_default)
         self.folder_pattern = QLineEdit(em.folder_pattern)
         self.file_pattern = QLineEdit(em.file_pattern)
         self.types = QListWidget()
@@ -45,6 +60,8 @@ class SettingsDialog(QDialog):
         f.addRow("Theme", self.theme)
         f.addRow(label("Data", "section"))
         f.addRow("Data folder", rr)
+        f.addRow("Media folder", media_row)
+        f.addRow("", label("New photos and videos are archived here by experiment, Cell and pipette.", "faint", wrap=True))
         f.addRow("Folder pattern", self.folder_pattern)
         f.addRow("File pattern", self.file_pattern)
         f.addRow("", label("Placeholders: {experiment} {pipette:02d} {trial} {n:03d}. Existing files are never "
@@ -66,6 +83,12 @@ class SettingsDialog(QDialog):
         if d:
             self.root.setText(d)
 
+    def _browse_media(self):
+        folder = QFileDialog.getExistingDirectory(self, "Media folder",
+                                                   self.media_root.text() or self.media_root.placeholderText())
+        if folder:
+            self.media_root.setText(folder)
+
     def _add_type(self):
         t = self.new_type.text().strip()
         if t and not self.types.findItems(t, 0):
@@ -75,6 +98,9 @@ class SettingsDialog(QDialog):
     def _accept(self):
         from PySide6.QtWidgets import QMessageBox
         em = self.ws.experiment
+        if self.media_root.text() != em.custom_media_root and self.ws.recording.active:
+            QMessageBox.warning(self, "Settings", "Finish the active data recording before changing the media folder.")
+            return
         try:
             em.set_patterns(self.folder_pattern.text().strip() or em.folder_pattern,
                             self.file_pattern.text().strip() or em.file_pattern)
@@ -82,6 +108,7 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Settings", str(exc))
             return
         em.data_root = Path(self.root.text().strip() or em.data_root)
+        em.set_media_root(self.media_root.text())
         types = [self.types.item(i).text() for i in range(self.types.count())]
         em.trial_types = types or em.trial_types
         if self.ws.trial_type not in em.trial_types:

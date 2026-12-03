@@ -301,8 +301,11 @@ def icon(kind: str, color: str, size: int = 16) -> QIcon:
     elif kind == "cursor":
         p.drawLine(QPointF(s * 0.35, s * 0.1), QPointF(s * 0.35, s * 0.9))
         p.drawLine(QPointF(s * 0.65, s * 0.1), QPointF(s * 0.65, s * 0.9))
+    elif kind == "menu":
+        for y in (0.25, 0.5, 0.75):
+            poly([(0.16, y), (0.84, y)], fill=False)
     elif kind == "folder":
-        poly([(0.1, 0.28), (0.4, 0.28), (0.48, 0.38), (0.9, 0.38), (0.9, 0.8), (0.1, 0.8)], fill=False)
+        poly([(0.1, 0.28), (0.4, 0.28), (0.48, 0.38), (0.9, 0.38), (0.9, 0.8), (0.1, 0.8), (0.1, 0.28)], fill=False)
     elif kind == "camera":
         p.drawRoundedRect(QRectF(s * 0.1, s * 0.3, s * 0.8, s * 0.52), 2, 2)
         p.drawEllipse(QRectF(s * 0.36, s * 0.4, s * 0.28, s * 0.28))

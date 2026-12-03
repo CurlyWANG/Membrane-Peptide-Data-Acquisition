@@ -65,7 +65,7 @@ Event Log 和 pipette 目录中的 events.jsonl 按有效观测值记录 Motor Z
 
 ### Cell, pipette and media lookup
 
-New captures use a sibling of the data root named `<data-root-name>-Media`.
+Choose **Settings → Data → Media folder** to set the archive for new photos and videos. Existing files and their indexes stay at their original paths. The setting is saved separately for hardware and simulation. By default, new captures use a sibling of the data root named `<data-root-name>-Media`.
 Under each experiment, photos and movies share `Cell1/Pipette-01/` (for example).
 Select the Cell in the Microscope panel when changing cells. The selection is independent
 of the pipette number. Changing either during a movie ends that clip.

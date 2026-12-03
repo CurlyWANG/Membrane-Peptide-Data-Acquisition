@@ -54,6 +54,7 @@ def _safe_name(s: str) -> str:
 class ExperimentManager:
     def __init__(self, data_root: Path, simulated: bool = False, *, amplifier_snapshot=None):
         self.data_root = Path(data_root)
+        self.media_roots: dict[str, str] = {}
         self.simulated = simulated
         self.amplifier_snapshot = amplifier_snapshot
         self.metadata = empty_metadata()
@@ -69,7 +70,7 @@ class ExperimentManager:
 
     # ---- state persistence (across program restarts) -------------------
     def state(self) -> dict:
-        return {"data_root": str(self.data_root), "metadata": self.metadata, "trial_types": self.trial_types,
+        return {"data_root": str(self.data_root), "media_roots": self.media_roots.copy(), "metadata": self.metadata, "trial_types": self.trial_types,
                 "counter_folder": self._counter_folder, "counters": self.counters, "folder_pattern": self.folder_pattern,
                 "file_pattern": self.file_pattern}
 
@@ -77,6 +78,7 @@ class ExperimentManager:
         if not d:
             return
         self.data_root = Path(d.get("data_root", self.data_root))
+        self.media_roots = dict(d.get("media_roots") or {})
         self.metadata = merge_metadata(empty_metadata(), d.get("metadata", {}))
         self.trial_types = d.get("trial_types") or list(DEFAULT_TRIAL_TYPES)
         self.counters = {k: int(v) for k, v in (d.get("counters") or {}).items()}
@@ -99,9 +101,20 @@ class ExperimentManager:
         except (TypeError, ValueError):
             return 1
 
+    @property
+    def custom_media_root(self) -> str:
+        return self.media_roots.get("sim" if self.simulated else "real", "")
+
+    def set_media_root(self, folder: str) -> None:
+        key = "sim" if self.simulated else "real"
+        if folder:
+            self.media_roots[key] = str(Path(folder).expanduser().absolute())
+        else:
+            self.media_roots.pop(key, None)
+
     def media_index(self) -> Path:
         root = self.data_root.absolute()
-        media = root.parent / (root.name + "-Media")
+        media = Path(self.custom_media_root) if self.custom_media_root else root.parent / (root.name + "-Media")
         return media / _safe_name(self.experiment_id) / "media_index.sqlite"
 
     def _base_folder(self) -> Path:

@@ -102,17 +102,14 @@ are exact by construction and recordings can be cut to exactly those samples. Co
   Keep NIS open and unminimized. The panel displays a read-only window preview; click again to stop it. Use the native NIS exposure controls and **Auto** to save TIFFs.
   On 64-bit Windows, install the cursor-free preview dependency with
   `.venv\Scripts\python -m pip install windows-capture==2.0.1` and restart the application.
-  **Photo** invokes the NIS camera panel's **Auto** button using Windows UI Automation.
-  Set NIS to auto-save TIFFs in the watched input folder. Request one exposure at a time
-  and wait for the imported filename before capturing another image in NIS. The original file
-  is copied unchanged to the Cell and pipette selected when Photo was pressed.
-  If this NIS version does not expose its Auto button, click Auto in NIS to use the same archive.
-  Select the preview rectangle in the Microscope folder menu after starting Live.
+  Set **Settings → Data → Media folder** to choose where the program archives photos and videos.
+  Select the Cell and pipette in the acquisition program, then press **Auto** in NIS.
+  Select the preview rectangle in the Microscope menu under **Live preview** after starting Live.
   With Live updating, click **Record**, enter a file name and click **Stop** to finish the MP4.
   The video uses the current preview crop, before scaling to the panel. With no crop it records the
   full NIS window. Photos and videos share the selected Cell and pipette media folder. Recording requires
   PySide6 6.8+ and an available MP4 encoder. Keep NIS unminimized during recording.
-  Set the NIS auto-save folder and **Microscope → folder → Watch NIS-Elements save folder** to the same
+  Set the NIS auto-save folder and **Microscope → menu → Photos → Watch NIS save folder** to the same
   dedicated input folder, separate from the media archive. New files are copied unchanged after
   they stabilize. Pipette attribution uses the file modification time during this application session.
   Camera exposure timestamps and a calibrated scale bar are unavailable. Live preview requires the Qt Multimedia FFmpeg backend and
