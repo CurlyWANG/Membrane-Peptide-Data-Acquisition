@@ -1,4 +1,4 @@
-"""Quick Control: side-by-side panels that build ordinary Protocol objects.
+"""Quick Control: adaptive panels that build ordinary Protocol objects.
 
 Every panel runs through the same Protocol Engine as the Protocol Builder. Selecting values
 never outputs anything; only Apply / ±Step / Return / Run do, and only while the output is armed.
@@ -23,19 +23,20 @@ class QuickPanel(Card):
     trial_default = ""
 
     def __init__(self, qc):
-        super().__init__(self.title_text, margins=(10, 5, 10, 6), spacing=4)
+        super().__init__(self.title_text, margins=(8, 5, 8, 6), spacing=4)
         self.qc, self.ws, self.theme = qc, qc.ws, qc.theme
         self.trial_override = self.trial_default
         self.units = []
         self.channel = QComboBox()
         self.channel.currentIndexChanged.connect(self._channel_changed)
         self.grid = QGridLayout()
-        self.grid.setHorizontalSpacing(6)
+        self.grid.setHorizontalSpacing(4)
         self.grid.setVerticalSpacing(4)
         self.grid.setColumnStretch(1, 1)
         ch = QHBoxLayout()
         ch.setSpacing(6)
-        ch.addWidget(QLabel("Output Channel"))
+        ch.addWidget(QLabel("Output"))
+        self.channel.setAccessibleName("Output channel")
         ch.addWidget(self.channel, 1)
         self.body.addLayout(ch)
         self.body.addLayout(self.grid)
@@ -60,23 +61,23 @@ class QuickPanel(Card):
         return widget
 
     def finish(self, run_text="Run", record=True):
+        actions = QHBoxLayout()
+        self.body.addStretch(1)
         if record:
             self.record = QCheckBox("Record with Protocol")
             self.record.setChecked(True)
             self.record.setToolTip("Save the inputs for exactly the protocol's duration. Does not change the "
                                    "output. If a manual recording runs, the protocol is marked inside it instead.")
-            self.body.addWidget(self.record)
+            actions.addWidget(self.record)
         if run_text:
             self.run_b = QPushButton(run_text, objectName="run")
             self.run_b.setIcon(icon("play", self.theme["ok"]))
             self.run_b.clicked.connect(self.run)
-            h = QHBoxLayout()
-            h.addStretch(1)
-            h.addWidget(self.run_b)
-            h.addStretch(1)
-            self.body.addLayout(h)
+            actions.addStretch(1)
+            actions.addWidget(self.run_b)
+        if record or run_text:
+            self.body.addLayout(actions)
         self.body.addWidget(self.msg)
-        self.body.addStretch(1)
 
     def configure(self, profile):
         self.channel.blockSignals(True)
@@ -194,16 +195,12 @@ class ManualBiasPanel(QuickPanel):
         for b in (self.dec, self.apply_b, self.inc):
             btns.addWidget(b)
         self.grid.addLayout(btns, 2, 0, 1, 3)
-        self.ret = self.row(3, "Return Voltage", spin(0.0, decimals=1, width=80), "@")
+        self.ret = self.row(3, "Return", spin(0.0, decimals=1, width=80), "@")
         self.ret.valueChanged.connect(self._ret_label)
         self.ret_b = QPushButton("Return to Zero")
         self.ret_b.setIcon(icon("repeat", self.theme["text"]))
         self.ret_b.clicked.connect(lambda: self.set_output(self.ret.value()))
-        h = QHBoxLayout()
-        h.addStretch(1)
-        h.addWidget(self.ret_b)
-        h.addStretch(1)
-        self.body.addLayout(h)
+        self.body.addWidget(self.ret_b)
         self.finish(run_text=None, record=False)
 
     def _ret_label(self, v):
@@ -249,7 +246,7 @@ class IVPanel(QuickPanel):
         self.hold = 0.0
         self.start = self.row(0, "Start", spin(-50.0, decimals=1, width=78), "@")
         self.end = self.row(1, "End", spin(50.0, decimals=1, width=78), "@")
-        self.by_rate = QRadioButton("Sweep Rate")
+        self.by_rate = QRadioButton("Rate")
         self.by_dur = QRadioButton("Duration")
         self.by_rate.setChecked(True)
         g = QButtonGroup(self)
@@ -264,8 +261,8 @@ class IVPanel(QuickPanel):
         self.grid.addWidget(self.by_dur, 3, 0)
         self.grid.addWidget(self.dur, 3, 1)
         self.grid.addWidget(QLabel("s", objectName="muted"), 3, 2)
-        self.ret = self.row(4, "Return Voltage", spin(0.0, decimals=1, width=78), "@")
-        self.plot = mini_plot(self.theme, 110, 96)
+        self.ret = self.row(4, "Return", spin(0.0, decimals=1, width=78), "@")
+        self.plot = mini_plot(self.theme, 80, 80)
         self.grid.addWidget(self.plot, 0, 3, 4, 1)
         for w in (self.start, self.end, self.rate, self.dur, self.ret):
             w.valueChanged.connect(self.changed)
@@ -322,7 +319,7 @@ class StepPanel(QuickPanel):
         self.end = self.row(0, "End", spin(sw.end, decimals=1, width=72), "@", col=1)
         self.inc = self.row(1, "Increment", spin(sw.increment, lo=0.001, decimals=1, width=72), "@")
         self.dur = self.row(1, "Duration", spin(sw.duration, lo=0.0001, hi=86400, decimals=2, width=72), "s", col=1)
-        self.ret = self.row(2, "Return Voltage", spin(sw.return_value, decimals=1, width=72), "@")
+        self.ret = self.row(2, "Return", spin(sw.return_value, decimals=1, width=72), "@")
         shape = QWidget()
         sl = QHBoxLayout(shape)
         sl.setContentsMargins(0, 0, 0, 0)
@@ -337,13 +334,13 @@ class StepPanel(QuickPanel):
             sl.addWidget(w)
         sl.addWidget(self.shape_img)
         sl.addStretch(1)
-        self.grid.addWidget(QLabel("Output Shape"), 3, 0)
+        self.grid.addWidget(QLabel("Shape"), 3, 0)
         self.grid.addWidget(shape, 3, 1, 1, 5)
         self.mode = QComboBox()
         self.mode.addItems(["Manual", "Automatic"])
         self.mode.setToolTip("Manual: you choose when each trial runs. Automatic: runs the remaining trials "
                              "with the interval set in the panel options.")
-        self.grid.addWidget(QLabel("Execution Mode"), 4, 0)
+        self.grid.addWidget(QLabel("Mode"), 4, 0)
         self.grid.addWidget(self.mode, 4, 1, 1, 4)
         for w in (self.start, self.end, self.inc, self.dur, self.ret):
             w.valueChanged.connect(self.changed)
@@ -353,7 +350,7 @@ class StepPanel(QuickPanel):
         self.finish(run_text=None)
         self.status = QLabel("", objectName="trialStatus")
         self.status.setAlignment(Qt.AlignCenter)
-        self.body.insertWidget(self.body.count() - 2, self.status)
+        self.body.insertWidget(self.body.count() - 1, self.status)
         btns = QHBoxLayout()
         btns.setSpacing(4)
         self.prev_b = QPushButton("Prev")
@@ -372,7 +369,7 @@ class StepPanel(QuickPanel):
         self.rep_b.clicked.connect(self.repeat)
         for b in (self.prev_b, self.run_b, self.next_b, self.rep_b):
             btns.addWidget(b)
-        self.body.insertLayout(self.body.count() - 2, btns)
+        self.body.insertLayout(self.body.count() - 1, btns)
         self.changed()
 
     def changed(self):
@@ -477,7 +474,7 @@ class FunctionPanel(QuickPanel):
         for k in ("sine", "square", "triangle", "sawtooth", "pulse"):
             self.shape.addItem(SEGMENT_LABELS[k], k)
         self.row(0, "Waveform", self.shape)
-        self.amp_lbl = QLabel("Amplitude (Peak)")
+        self.amp_lbl = QLabel("Peak amp.")
         self.grid.addWidget(self.amp_lbl, 1, 0)
         self.amp = spin(100.0, lo=0, decimals=1, width=78)
         self.grid.addWidget(self.amp, 1, 1)
@@ -494,7 +491,7 @@ class FunctionPanel(QuickPanel):
         self.grid.addWidget(self.duty_lbl, 6, 0)
         self.grid.addWidget(self.duty, 6, 1)
         self.grid.addWidget(self.duty_unit, 6, 2)
-        self.plot = mini_plot(self.theme, 110, 96)
+        self.plot = mini_plot(self.theme, 80, 80)
         self.grid.addWidget(self.plot, 1, 3, 4, 1)
         self.shape.currentIndexChanged.connect(self.changed)
         for w in (self.amp, self.offset, self.duty):
@@ -525,7 +522,7 @@ class FunctionPanel(QuickPanel):
         sq = s in ("square", "pulse")
         for w in (self.duty, self.duty_lbl, self.duty_unit):
             w.setVisible(sq)
-        self.amp_lbl.setText("Pulse Height" if s == "pulse" else "Amplitude (Peak)")
+        self.amp_lbl.setText("Pulse Height" if s == "pulse" else "Peak amp.")
         self.amp.setToolTip("" if s == "pulse" else f"Peak-to-peak = {2 * self.amp.value():g} {self.unit}")
         try:
             p = self.build()
@@ -611,37 +608,72 @@ class QuickControl(QScrollArea):
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         inner = QWidget()
-        self.lay = QHBoxLayout(inner)
-        self.lay.setContentsMargins(8, 8, 8, 8)
-        self.lay.setSpacing(10)
+        inner.setObjectName("quickPanels")
+        self.lay = QGridLayout(inner)
+        self.lay.setContentsMargins(5, 5, 5, 5)
+        self.lay.setSpacing(5)
+        self._layout_key = None
         self.panels = [cls(self) for cls in PANELS]
         vis = settings.value("quick/visible")
-        visible = set(vis.split(",")) if isinstance(vis, str) and vis else DEFAULT_VISIBLE
+        visible = set(vis.split(",")) if isinstance(vis, str) else DEFAULT_VISIBLE
         for p in self.panels:
-            self.lay.addWidget(p, 1)
+            p.setParent(inner)
             p.setVisible(p.key in visible)
         self.setWidget(inner)
         self.by_key = {p.key: p for p in self.panels}
         self.step = self.by_key["step"]
         self.iv = self.by_key["iv"]
+        self._arrange()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "panels"):
+            self._arrange()
+
+    def _arrange(self):
+        visible = [panel for panel in self.panels if not panel.isHidden()]
+        widths = [panel.minimumSizeHint().width() for panel in visible]
+        available = self.viewport().width() - 2 * self.lay.contentsMargins().left()
+        # Fit the largest column count that leaves every card its natural minimum.
+        columns = len(visible)
+        while columns > 1:
+            needed = sum(max(widths[i::columns]) for i in range(columns))
+            if needed + (columns - 1) * self.lay.spacing() <= available:
+                break
+            columns -= 1
+        if columns > 2 and len(visible) % columns == 1:
+            columns -= 1
+        key = (tuple(visible), columns)
+        if key == self._layout_key:
+            return
+        self._layout_key = key
+        for panel in self.panels:
+            self.lay.removeWidget(panel)
+        for i in range(self.lay.columnCount()):
+            self.lay.setColumnStretch(i, 0)
+        for i, panel in enumerate(visible):
+            row, col = divmod(i, columns)
+            self.lay.addWidget(panel, row, col)
+            self.lay.setColumnStretch(col, 1)
 
     def panels_menu(self, parent) -> QMenu:
         m = QMenu(parent)
         for p in self.panels:
             a = m.addAction(p.title_text)
             a.setCheckable(True)
-            a.setChecked(p.isVisible() or not self.isVisible() and p.key in DEFAULT_VISIBLE and p.isVisibleTo(self))
             a.setChecked(not p.isHidden())
             a.toggled.connect(lambda on, pp=p: self._toggle(pp, on))
         return m
 
     def _toggle(self, p, on):
         p.setVisible(on)
+        self._arrange()
         self.settings.setValue("quick/visible", ",".join(x.key for x in self.panels if not x.isHidden()))
 
     def configure(self, profile):
         for p in self.panels:
             p.configure(profile)
+        self._arrange()
 
     def update_state(self):
         ws = self.ws

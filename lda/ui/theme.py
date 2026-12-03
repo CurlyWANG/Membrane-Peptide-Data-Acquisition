@@ -99,6 +99,7 @@ QMainWindow, QDialog {{ background: {c['window']}; }}
 QToolTip {{ background: {c['surface']}; color: {c['text']}; border: 1px solid {c['border_strong']}; padding: 4px 6px; }}
 
 QWidget#topBar {{ background: {c['surface']}; border-bottom: 1px solid {c['border']}; }}
+QWidget#quickPanels QPushButton {{ padding: 3px 7px; }}
 QWidget#sessionBar {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; }}
 QWidget#navBar {{ background: {c['surface']}; border-right: 1px solid {c['border']}; }}
 QToolButton#nav {{ border: none; border-radius: 6px; padding: 8px 2px; color: {c['muted']}; font-size: 12px; }}
