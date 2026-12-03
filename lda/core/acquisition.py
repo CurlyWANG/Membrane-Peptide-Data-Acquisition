@@ -78,7 +78,8 @@ class AcquisitionEngine:
 
     def _loop(self) -> None:
         b = self.backend
-        last = time.perf_counter()
+        last = last_data = time.perf_counter()
+        stall_limit = max(5.0, 3.0 / self.rate)
         try:
             while not self._stop.is_set():
                 t0 = time.perf_counter()
@@ -95,7 +96,12 @@ class AcquisitionEngine:
                 ai = b.read(timeout=0.2)
                 n = ai.shape[1]
                 if n == 0:
+                    elapsed = time.perf_counter() - last_data
+                    if not self._stop.is_set() and elapsed >= stall_limit:
+                        raise RuntimeError(f"No input samples for {elapsed:.1f} s at sample {self.next_index}. "
+                                           "Check the DAQ and its sample clock.")
                     continue
+                last_data = time.perf_counter()
                 start = self.next_index
                 ao = self.output.written(start, n)
                 block = DataBlock(start, ai, ao, self.rate, time.time())

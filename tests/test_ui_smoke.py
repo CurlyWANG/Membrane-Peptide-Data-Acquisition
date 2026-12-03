@@ -39,6 +39,17 @@ def test_main_window_runs_protocol(tmp_path):
         time.sleep(0.01)
     assert ws.protocols.run.state == ProtocolState.COMPLETED
     assert ws.recording.last_session.path.name == "0000-IV bare-000-SIM.tdms"
+    # A stale checked Record button can send Stop just after a timed file finishes.
+    w.toggle_recording(False)
+    assert ws.recording.active is None
+    assert w._active_acquisition_details() == ""
+    w.toggle_recording(True)
+    manual = ws.recording.active
+    assert manual.name in w._active_acquisition_details()
+    assert "Protocol (" not in w._active_acquisition_details()
+    w.toggle_recording(True)
+    assert ws.recording.active is manual
+    w.toggle_recording(False)
     w._update_ui()
     w.plots.refresh()
     for key in ("data", "proto", "exp"):

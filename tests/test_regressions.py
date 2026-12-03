@@ -459,3 +459,22 @@ def test_media_index_links_tdms_and_movie_to_same_cell(ws, tmp_path):
         rows = db.execute("SELECT kind,path FROM files WHERE cell='Cell2' AND pipette=1")
         paths = {kind: (index.parent / Path(path)).resolve() for kind, path in rows}
     assert paths == {"video": video.resolve(), "tdms": session.path.resolve()}
+
+
+def test_continuous_monitor_detects_stalled_clock(ws, monkeypatch):
+    wait(lambda: ws.sample_index > 0)
+    ws.arm_output(True)
+    # A stopped shared sample clock advances neither AI nor the AO queue.
+    def empty_read(timeout):
+        time.sleep(timeout)
+        return np.empty((len(ws.profile.inputs()), 0))
+
+    monkeypatch.setattr(ws.backend, "read", empty_read)
+    monkeypatch.setattr(ws.backend, "ao_backlog", lambda: ws.output.lead)
+    wait(lambda: not ws.monitoring, timeout=8)
+    assert "No input samples" in ws.last_error
+    assert not ws.output.armed
+    assert ws.recording.active is None and not ws.protocols.active
+    ws.start_monitoring()
+    wait(lambda: ws.sample_index > 0)
+    assert ws.output_value(ws.profile.amplifier.command_channel) is not None

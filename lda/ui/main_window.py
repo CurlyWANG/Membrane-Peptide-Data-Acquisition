@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import ipaddress
 import json
+import logging
 import subprocess
 import sys
 import time
@@ -214,6 +215,7 @@ class MainWindow(QMainWindow):
         header, controls = section()
         self.ao_caption = caption("AO")
         header.addWidget(self.ao_caption)
+        self._ao_missing = False
         self.ao_value = OutputValueLabel("— mV", objectName="aoValue")
         self.ao_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.ao_value.setToolTip("Command from the output stream, expressed in the configured channel units")
@@ -544,16 +546,31 @@ class MainWindow(QMainWindow):
     def toggle_monitoring_key(self):
         self.toggle_monitoring(not self.ws.monitoring)
 
+    def _active_acquisition_details(self):
+        ws = self.ws
+        rec = ws.recording.active
+        run = ws.protocols.run
+        details = []
+        if rec is not None:
+            details.append(f"TDMS recording ({rec.owner}, {rec.status}): {rec.name}")
+        if run is not None and run.state.active:
+            details.append(f"Protocol ({run.state.value}): {run.protocol.name}")
+        if details:
+            logging.getLogger(__name__).info("Stop requested at AI sample %d, AO written %d, armed=%s: %s",
+                                             ws.sample_index, ws.output.write_index, ws.output.armed,
+                                             " | ".join(details))
+        return "\n".join(details)
+
     def toggle_monitoring(self, on):
         try:
             if on:
                 self.ws.start_monitoring()
                 self.plots.rebuild(self.ws.profile)
             else:
-                if self.ws.recording.active or self.ws.protocols.active:
+                details = self._active_acquisition_details()
+                if details:
                     if QMessageBox.question(self, "Stop monitoring",
-                                            "A recording or protocol is running. Stop monitoring anyway? The "
-                                            "recording will be closed and outputs returned to safe values.") \
+                                            f"{details}\n\nStop monitoring and return outputs to safe values?") \
                             != QMessageBox.Yes:
                         self._update_ui()
                         return
@@ -571,10 +588,12 @@ class MainWindow(QMainWindow):
 
     def toggle_recording(self, on):
         try:
-            if self.ws.recording.active is not None and (not on or self.ws.recording.active.owner == "manual"):
-                self.ws.stop_recording()
+            if on:
+                active = self.ws.recording.active
+                if active is None or active.owner == "protocol":
+                    self.ws.start_recording()
             else:
-                self.ws.start_recording()
+                self.ws.stop_recording()
         except WorkstationError as exc:
             self._error("Recording", str(exc))
         self.session.update_next()
@@ -849,6 +868,21 @@ class MainWindow(QMainWindow):
         p = ws.profile
         cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
         v = ws.output_value(cmd.id) if (cmd and mon) else None
+        missing = bool(mon and cmd and ws.sample_index > 0 and v is None)
+        if missing and not self._ao_missing:
+            history = ws.output.history
+            logging.getLogger(__name__).warning(
+                "Command voltage unavailable: channel=%s AI next=%d AO history=[%s,%s) armed=%s worker=%s",
+                cmd.id, ws.sample_index, history.start if history is not None else None,
+                history.end if history is not None else None, armed, ws.acquisition.running)
+        self._ao_missing = missing
+        if v is None:
+            reason = (ws.last_error or "Monitoring is off.") if not mon else (
+                "No enabled command output." if not cmd or cmd not in p.outputs() else
+                f"No AO stream sample for AI index {max(0, ws.sample_index - 1)}.")
+            self.ao_value.setToolTip(reason)
+        else:
+            self.ao_value.setToolTip("Command from the output stream, expressed in the configured channel units")
         self.ao_value.setText(f"{v:.1f} {cmd.unit}" if v is not None else f"— {cmd.unit if cmd else ''}")
 
         if st["error"] and not mon:
@@ -901,8 +935,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         ws = self.ws
-        if ws.recording.active or ws.protocols.active:
-            if QMessageBox.question(self, "Quit", "A recording or protocol is running. Stop it and quit?") \
+        details = self._active_acquisition_details()
+        if details:
+            if QMessageBox.question(self, "Quit", f"{details}\n\nStop and quit?") \
                     != QMessageBox.Yes:
                 e.ignore()
                 return
