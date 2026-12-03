@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
@@ -366,6 +366,21 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Recording options", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.recording_tab)))
         m.addAction("Hardware configuration…", self.configure_hardware)
+        rates = m.addMenu("Refresh rates")
+        for name, periods, current, callback in (
+            ("SICM position capture", CAPTURE_PERIODS, self.capture_ms, self._set_capture_period),
+            ("Measured Values display", (500, 200, 100, 50), self.panel_ms, self._set_panel_period),
+        ):
+            submenu = rates.addMenu(name)
+            group = QActionGroup(submenu)
+            group.setExclusive(True)
+            for ms in periods:
+                action = submenu.addAction(f"{1000/ms:g} Hz")
+                action.setData(ms)
+                action.setCheckable(True)
+                group.addAction(action)
+                action.setChecked(ms == current)
+            group.triggered.connect(callback)
         stage = m.addMenu("SICM connection")
         gear = self.measure.mv.add_tool(icon("gear", self.theme["muted"]), "SICM connection")
         gear.setText("SICM")
@@ -374,7 +389,6 @@ class MainWindow(QMainWindow):
         gear.setMenu(stage)
         self.sicm_ip = stage.addAction("Connect by IP…", self._connect_sicm_ip)
         self.sicm_action = stage.addAction("Find and connect to SICM", self._find_sicm)
-        stage.addAction("Refresh rates…", self.open_settings)
         launch = stage.addAction("Start XE reader on this PC…", self._launch_stage)
         launch.setEnabled(sys.platform == "win32")
         self.stage_connect = stage.addAction("Connect to trace.csv…", self._connect_stage)
@@ -647,17 +661,21 @@ class MainWindow(QMainWindow):
                 self.ws.experiment.data_root = Path(root)
             self._apply_profile_to_ui()
 
+    def _set_capture_period(self, action):
+        self.capture_ms = action.data()
+        self.settings.setValue("sicm/capture_ms", self.capture_ms)
+        trace = self.ws.recording.stage_trace
+        if isinstance(trace, SicmLink):
+            trace.period_ms = self.capture_ms
+
+    def _set_panel_period(self, action):
+        self.panel_ms = action.data()
+        self.settings.setValue("ui/panel_ms", self.panel_ms)
+        self.ui_timer.setInterval(self.panel_ms)
+
     def open_settings(self):
-        dlg = SettingsDialog(self.ws, self.theme.name, self, capture_ms=self.capture_ms, panel_ms=self.panel_ms)
+        dlg = SettingsDialog(self.ws, self.theme.name, self)
         if dlg.exec():
-            self.capture_ms = dlg.capture_period.currentData()
-            self.panel_ms = dlg.panel_period.currentData()
-            self.settings.setValue("sicm/capture_ms", self.capture_ms)
-            self.settings.setValue("ui/panel_ms", self.panel_ms)
-            self.ui_timer.setInterval(self.panel_ms)
-            trace = self.ws.recording.stage_trace
-            if isinstance(trace, SicmLink):
-                trace.period_ms = self.capture_ms
             self._experiment_changed()
             if dlg.theme_name != self.theme.name:
                 self.settings.setValue("ui/theme", dlg.theme_name)

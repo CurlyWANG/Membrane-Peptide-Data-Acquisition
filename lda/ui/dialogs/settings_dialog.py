@@ -6,12 +6,11 @@ from pathlib import Path
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
                                QLineEdit, QListWidget, QPushButton, QVBoxLayout)
 
-from ...hardware.sicm_link import CAPTURE_PERIODS
 from ..widgets.common import label
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, ws, theme_name: str, parent=None, *, capture_ms=200, panel_ms=200):
+    def __init__(self, ws, theme_name: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.resize(560, 460)
@@ -44,17 +43,6 @@ class SettingsDialog(QDialog):
         tb.addWidget(add)
         tb.addWidget(rem)
         f.addRow("Theme", self.theme)
-        self.capture_period = QComboBox()
-        self.panel_period = QComboBox()
-        for combo, periods, current in ((self.capture_period, CAPTURE_PERIODS, capture_ms),
-                                        (self.panel_period, (500, 200, 100, 50), panel_ms)):
-            for ms in periods:
-                combo.addItem(f"{1000/ms:g} Hz  ({ms} ms)", ms)
-            combo.setCurrentIndex(combo.findData(current))
-        f.addRow("SICM position capture target", self.capture_period)
-        f.addRow("Measured Values refresh", self.panel_period)
-        f.addRow("", label("Network reader capture and panel repaint are independent of the DAQ sample rate.",
-                           "faint", wrap=True))
         f.addRow(label("Data", "section"))
         f.addRow("Data folder", rr)
         f.addRow("Folder pattern", self.folder_pattern)

@@ -59,6 +59,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\xe_stage_preview.ps1"
 
 新版联网读数端支持带请求标识的双向授时。用采集机发送/接收时刻和 SICM 机接收/响应时刻估算 SICM 时钟减采集机时钟的偏差，选用最近 15 秒内往返延迟较小的有效估计。先校正截图时间，再按录制文件的时间范围取样。该方法不修改 Windows 时间。TDMS 的 XE Stage 组中，Elapsed 和 Unix time 使用采集机时间轴，SICM Unix time 保留截图原始时间，SICM minus DAQ clock、Clock half delay 分别记录秒单位偏移和网络半往返延迟估计。后者不包含 XE 屏幕刷新、图像读取、同帧 Scanner 文本读取及 DAQ 首样本估时延迟。旧网络端不支持授时，其偏差和半往返延迟字段为 NaN；直接读取 CSV 仍使用来源文件时间。
 
-Tools → Settings 可选择 SICM 实际读取目标 1、2.5、5、10 Hz（默认 5 Hz）；Measured Values 界面刷新可设 2、5、10、20 Hz。状态栏显示最近可用读数的采集频率，悬停可查看偏差与半往返延迟估计。只有新版联网读数端会应用采集目标。Target capture period 为毫秒；比较连续序号对应的 SICM Unix time 可复算实际采集间隔。屏幕上相同数值可能被采到多次。
+Acquisition → Refresh rates 可选择 SICM 实际读取目标 1、2.5、5、10 Hz（默认 5 Hz）；Measured Values 界面刷新可设 2、5、10、20 Hz。状态栏显示最近可用读数的采集频率，悬停可查看偏差与半往返延迟估计。只有新版联网读数端会应用采集目标。Target capture period 为毫秒；比较连续序号对应的 SICM Unix time 可复算实际采集间隔。屏幕上相同数值可能被采到多次。
 
 Event Log 和 pipette 目录中的 events.jsonl 按有效观测值记录 Motor Z / Piezo Z 的变化。每个轴的首个有效值建立基线；连续相同值、失效值及重复网络包不会产生位置变化事件。事件包括旧值、新值和观测时间；联网时同时保存读数会话和序号，已授时时保存原始时间、偏差和网络延迟估计。事件表示首次观测到新位置的时刻。
