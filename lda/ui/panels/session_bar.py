@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as _dt
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QSpinBox, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLineEdit, QSpinBox, QToolButton, QWidget
 
 from ..theme import icon
 from ..widgets.common import caption, vsep
@@ -31,12 +31,14 @@ class SessionBar(QWidget):
         self.ws = ws
         self.recent_ids = list(recent_ids or [])
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 6, 10, 6)
-        lay.setSpacing(10)
+        lay.setContentsMargins(8, 2, 8, 2)
+        lay.setSpacing(7)
 
         self.exp = QComboBox()
         self.exp.setEditable(True)
-        self.exp.setMinimumWidth(160)
+        self.exp.setMinimumContentsLength(18)
+        self.exp.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.exp.setMinimumWidth(180)
         self.exp.setToolTip("Experiment ID (folder name). Type a new ID or pick a recent one.")
         self.exp.lineEdit().editingFinished.connect(self._exp_edited)
         self.exp.activated.connect(lambda _i: self._exp_edited())
@@ -56,7 +58,6 @@ class SessionBar(QWidget):
         self.operator.editingFinished.connect(lambda: self._set_md("experiment", "operator", self.operator.text()))
         self.date = QLineEdit()
         self.date.setReadOnly(True)
-        self.date.setFixedWidth(140)
         self.trial_label = QLineEdit()
         self.trial_label.setPlaceholderText("e.g. bare, 1st site")
         self.trial_label.setToolTip("Optional text after the trial type in the recording filename")
@@ -67,12 +68,13 @@ class SessionBar(QWidget):
         edit.clicked.connect(self.metadata_requested)
 
         def field(title, widget, stretch=0):
-            column = QVBoxLayout()
-            column.setSpacing(3)
-            column.addWidget(caption(title))
-            widget.setMinimumHeight(28)
-            column.addWidget(widget)
-            lay.addLayout(column, stretch)
+            pair = QHBoxLayout()
+            pair.setSpacing(4)
+            label = caption(title)
+            label.setBuddy(widget)
+            pair.addWidget(label)
+            pair.addWidget(widget, 1)
+            lay.addLayout(pair, stretch)
 
         self.exp.setMaximumWidth(290)
         field("Experiment ID", self.exp, 2)
