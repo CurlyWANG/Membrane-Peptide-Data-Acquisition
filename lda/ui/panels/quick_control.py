@@ -213,22 +213,20 @@ class ManualBiasPanel(QuickPanel):
                             f"{self.ws.profile.ao_lead_ms:g} ms.")
         self._ret_label(self.ret.value())
 
-    def set_output(self, v) -> bool:
+    def set_output(self, v) -> None:
         try:
             self.ws.set_output(self.channel_id, v)
+            self.target.setValue(v)
             self.flash("")
-            return True
         except WorkstationError as exc:
             self.flash(str(exc))
-            return False
 
     def apply(self):
         self.set_output(self.target.value())
 
     def nudge(self, sign):
         v = round(self.ws.output.hold_value(self.channel_id) + sign * self.step.value(), 6)
-        if self.set_output(v):
-            self.target.setValue(v)
+        self.set_output(v)
 
     def update_state(self, armed, active):
         busy = active and self.ws.protocols.run.protocol.output_channel == self.channel_id

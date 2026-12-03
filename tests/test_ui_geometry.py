@@ -208,6 +208,21 @@ def test_manual_bias_apply_stays_readable_when_armed(window):
     assert w.ws.output.hold_value(bias.channel_id) == 100
 
 
+def test_manual_bias_return_updates_command_voltage(window):
+    app, w = window
+    bias = w.quick.by_key["bias"]
+    QTest.mouseClick(w.monitor_b, Qt.LeftButton)
+    QTest.mouseClick(w.arm_b, Qt.LeftButton)
+    settle(app)
+    bias.target.setValue(50)
+    bias.apply_b.click()
+    for requested, expected in [(0, 0), (-50, -50), (999999, -50)]:
+        bias.ret.setValue(requested)
+        bias.ret_b.click()
+        assert w.ws.output.hold_value(bias.channel_id) == expected
+        assert bias.target.value() == expected
+
+
 def test_run_protocol_label_fits_before_menu_arrow(window):
     from PySide6.QtWidgets import QStyle, QStyleOptionToolButton
 
