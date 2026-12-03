@@ -1,6 +1,33 @@
 # Windows PowerShell 5.1. Run on the XE computer in an interactive desktop session.
-param([switch]$Network, [switch]$PickScanner)
+param([switch]$Network, [switch]$PickScanner, [switch]$InstallShortcut, [switch]$StartAtLogin, [switch]$WaitForXE, [switch]$Recalibrate)
 $ErrorActionPreference = 'Stop'
+$readerHome = Join-Path $env:LOCALAPPDATA 'LDA Studio\SICM'
+if ($InstallShortcut -or $StartAtLogin) {
+    $null = New-Item -ItemType Directory -Force -Path $readerHome
+    $installed = Join-Path $readerHome 'xe_stage_preview.ps1'
+    if ([IO.Path]::GetFullPath($PSCommandPath) -ne $installed) {
+        Copy-Item -LiteralPath $PSCommandPath -Destination $installed -Force
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $folders = @('DesktopDirectory')
+    if ($StartAtLogin) { $folders += 'Startup' }
+    foreach ($folder in $folders) {
+        $path = Join-Path ([Environment]::GetFolderPath($folder)) 'SICM Z Reader.lnk'
+        $shortcut = $shell.CreateShortcut($path)
+        $shortcut.TargetPath = Join-Path $PSHOME 'powershell.exe'
+        $shortcut.Arguments = '-NoProfile -STA -ExecutionPolicy Bypass -File "' + $installed + '" -Network'
+        if ($folder -eq 'Startup') { $shortcut.Arguments += ' -WaitForXE' }
+        $shortcut.WorkingDirectory = $readerHome
+        $shortcut.Save()
+        Write-Host "Created $path"
+    }
+    return
+}
+if ($Network) {
+    $mutex = [Threading.Mutex]::new($false,'Local\LDAStudioSicmZReader')
+    try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
+    if (-not $acquired) { Write-Host 'The SICM reader is already running.'; return }
+}
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName UIAutomationClient
@@ -86,31 +113,93 @@ function Read-Stage($bmp,$lcd) {
     return $value
 }
 
-$pick = New-Object System.Windows.Forms.OpenFileDialog
-$pick.Filter = 'PNG images (*.png)|*.png'
-$pick.Title = 'Choose the verified 27116.2 reference PNG'
-if ($pick.ShowDialog() -ne 'OK') { return }
-$ref = [Drawing.Bitmap]::new($pick.FileName)
-try {
-    $refWidth=$ref.Width; $refHeight=$ref.Height
-    $refLcd=Find-Lcd $ref
-    if (-not $refLcd -or (Read-Stage $ref $refLcd) -ne '27116.2') {
-        throw 'Reference mismatch. Select the original verified PNG.'
-    }
-} finally { $ref.Dispose(); $pick.Dispose() }
-
-Write-Host 'Point at the green Z Stage digits within 5 seconds. No click needed.'
-Start-Sleep -Seconds 5
-$pos=[Windows.Forms.Cursor]::Position
-$uia=[System.Windows.Automation.AutomationElement]
-$item=$uia::FromPoint([Windows.Point]::new($pos.X,$pos.Y))
-$walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
-$parent=$item
-while ($parent -and $parent.Current.Name -ne 'Motors') {
-    $parent=$walker.GetParent($parent)
+function Test-Reference($path) {
+    $ref = [Drawing.Bitmap]::new($path)
+    try {
+        $script:refWidth = $ref.Width
+        $script:refHeight = $ref.Height
+        $script:refLcd = Find-Lcd $ref
+        return ($null -ne $refLcd -and (Read-Stage $ref $refLcd) -eq '27116.2')
+    } finally { $ref.Dispose() }
 }
-if (-not $parent -or $item.Current.ClassName -ne 'AfxOleControl80s') {
-    throw 'Pointer missed the Motors LCD. Run again and point at the digits.'
+
+$null = New-Item -ItemType Directory -Force -Path $readerHome
+$reference = Join-Path $readerHome 'stage-reference.png'
+$verified = $false
+if ((Test-Path -LiteralPath $reference) -and -not $Recalibrate) {
+    try { $verified = Test-Reference $reference } catch { $verified = $false }
+}
+if (-not $verified) {
+    $pick = New-Object System.Windows.Forms.OpenFileDialog
+    $pick.Filter = 'PNG images (*.png)|*.png'
+    $pick.Title = 'Choose the verified 27116.2 reference PNG'
+    try {
+        if ($pick.ShowDialog() -ne 'OK') { return }
+        if (-not (Test-Reference $pick.FileName)) { throw 'Reference mismatch. Select the original verified PNG.' }
+        if ($pick.FileName -ne $reference) { Copy-Item -LiteralPath $pick.FileName -Destination $reference -Force }
+    } finally { $pick.Dispose() }
+}
+
+$uia=[System.Windows.Automation.AutomationElement]
+$walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+function Get-MotorsPanel($element) {
+    while ($element -and $element.Current.Name -ne 'Motors') { $element=$walker.GetParent($element) }
+    return $element
+}
+function Find-VisibleStage {
+    $root = $uia::RootElement
+    $panels = [Windows.Automation.PropertyCondition]::new($uia::NameProperty,'Motors')
+    $labels = [Windows.Automation.PropertyCondition]::new($uia::NameProperty,'Z Stage (um)')
+    $targets = @{}
+    foreach ($win in $root.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)) {
+        if ($win.Current.Name -notmatch 'XE.*(Acquisition|SICM|BIO)|^Motors$') { continue }
+        $groups = if ($win.Current.Name -eq 'Motors') { $win } else {
+            $win.FindAll([Windows.Automation.TreeScope]::Descendants,$panels)
+        }
+        foreach ($group in $groups) {
+            foreach ($label in $group.FindAll([Windows.Automation.TreeScope]::Descendants,$labels)) {
+                $box = $label.Current.BoundingRectangle
+                if ($box.IsEmpty -or $box.Height -le 0 -or $box.Width -le 0) { continue }
+                if ($label.Current.ClassName -eq 'AfxOleControl80s') {
+                    $center = [Windows.Point]::new($box.Left+$box.Width/2,$box.Top+$box.Height/2)
+                    $visible = $uia::FromPoint($center)
+                    $labelId = $label.GetRuntimeId() -join ','
+                    if ($visible -and ($visible.GetRuntimeId() -join ',') -eq $labelId) {
+                        $targets[$labelId] = $label
+                    }
+                    continue
+                }
+                foreach ($offset in 0.5,1.0) {
+                    $point = [Windows.Point]::new($box.Left+$box.Width/2,$box.Bottom+$offset*$box.Height)
+                    $candidate = $uia::FromPoint($point)
+                    if ($null -eq $candidate -or $candidate.Current.ClassName -ne 'AfxOleControl80s') { continue }
+                    $parent = Get-MotorsPanel $candidate
+                    if ($parent -and ($parent.GetRuntimeId() -join ',') -eq ($group.GetRuntimeId() -join ',')) {
+                        $targets[($candidate.GetRuntimeId() -join ',')] = $candidate
+                    }
+                }
+            }
+        }
+    }
+    if ($targets.Count -eq 1) { return @($targets.Values)[0] }
+}
+
+$item = $null
+if (-not $Recalibrate) {
+    if ($WaitForXE) { Write-Host 'Waiting for the visible XE Motors Z Stage. For manual selection, close and use the desktop shortcut.' }
+    do {
+        try { $item = Find-VisibleStage } catch { $item = $null }
+        if ($null -eq $item -and $WaitForXE) { Start-Sleep 3 }
+    } while ($null -eq $item -and $WaitForXE)
+}
+if ($null -eq $item) {
+    Write-Host 'Point at the green Z Stage digits within 5 seconds. No click needed.'
+    Start-Sleep -Seconds 5
+    $pos=[Windows.Forms.Cursor]::Position
+    $item=$uia::FromPoint([Windows.Point]::new($pos.X,$pos.Y))
+    if (-not (Get-MotorsPanel $item) -or $item.Current.ClassName -ne 'AfxOleControl80s') {
+        throw 'Pointer missed the Motors LCD. Run again and point at the digits.'
+    }
 }
 $id=$item.GetRuntimeId() -join ','
 Write-Host 'Move the mouse away. Keep the LCD visible. Ctrl+C stops preview.'

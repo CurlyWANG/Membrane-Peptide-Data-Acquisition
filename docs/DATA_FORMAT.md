@@ -33,13 +33,24 @@ or `lda.storage.tdms_reader.RecordingFile`.
 
 ### XE Z Stage
 
-On the XE Windows PC start the existing LCD reader, or use **Acquisition → XE Z Stage → Start XE reader on this PC**. Select the verified 27116.2 PNG and point at the Motors display when prompted. Keep the display visible. In the acquisition app choose **Connect to trace.csv** and select the file in the reader's newly printed evidence directory. A second PC can open the same live CSV through a shared folder. Synchronize the two Windows clocks before recording. A copied CSV is historical data and will not update. Select the new trace whenever the reader restarts.
+On the XE Windows PC start the existing LCD reader, or use **Acquisition → SICM connection → Start XE reader on this PC**. Select the verified 27116.2 PNG and point at the Motors display when prompted. Keep the display visible. In the acquisition app choose **Connect to trace.csv** and select the file in the reader's newly printed evidence directory. A second PC can open the same live CSV through a shared folder. Synchronize the two Windows clocks before recording. A copied CSV is historical data and will not update. Select the new trace whenever the reader restarts.
 
 Check the live Z value in the status bar before recording. Stale, invalid and read-error states are displayed. Each finalized TDMS file includes only available observations with capture times in its half-open recording interval. The optional **XE Stage** group contains Elapsed (seconds relative to estimated DAQ start), Unix time, Z (µm), Status and Image (filename relative to the source CSV). Invalid reads carry NaN. No interpolation or hardware synchronization is applied. The Data Viewer shows the observations as points on the waveform time axis. Root properties xe_stage_source, xe_stage_count, xe_stage_valid_count and xe_stage_read_error document the source and coverage, including a connected run with zero observations. Keep the source CSV and PNGs for audit and recovery of late or unavailable observations. The TDMS group is added at file finalization.
 
 ### 两台 Windows 电脑通过局域网同步（alpha.8）
 
 1. 将新版 tools 文件夹放在运行 XE 的 SICM 电脑上，双击 run_sicm_reader.bat。按原流程选 27116.2 参考 PNG，指向 Motors 的绿色 Z Stage 数字。读数器需要运行在能看见 XE 的 Windows 桌面。看到“SICM reader ready”后可回到采集电脑。SICM 电脑无需安装 Python。
-2. 两机接在允许 IPv4 广播的同一局域网；SICM 电脑需要允许来自采集电脑的 UDP 48271 入站。统一两台电脑的 Windows 时间。采集程序中点 SICM positions → Connect。连接成功显示设备名，状态提示可查看发现的 IP。此后程序启动时自动查找。Acquisition → XE Z Stage → Disconnect 可取消自动连接。
+2. 两机接在允许 IPv4 广播的同一局域网；SICM 电脑需要允许来自采集电脑的 UDP 48271 入站。统一两台电脑的 Windows 时间。采集程序中点 Measured Values → SICM → Connect by IP，输入 SICM 实验室网卡地址。也可以从同一菜单选择自动发现。下次启动采集程序时会按上次方式自动重连。Acquisition → SICM connection → Disconnect 可取消自动连接。
 3. Motor Z 是屏幕上的 Z Stage，Piezo Z 是通过 UI Automation 从同一 XE 进程内的 Z Scanner 读到的 µm 显示值。第一次使用请将两行分别与各自的 XE 窗口对照。Z Servo 和无标签数值不能代替 Z Scanner。没有确认的位置显示为 —。如果 Piezo Z 一直空白，可用 run_sicm_reader.bat -PickScanner 重启，按提示指向 Z Scanner 数值并确认。
 4. 同一局域网预期运行一个 SICM 读数端。发现使用固定的识别请求，随后向响应电脑单播读取。每次读取有采集时间、会话号和序号，短时中断后从上一序号继续，远端内存保留最近 512 条。已完成的 TDMS 文件不会追写迟到的读数。完整 trace.csv 和 motor Z 截图在 SICM 的 Windows 文档目录中保留。已接收的位置按各自名称和 µm 单位写进 XE Stage 组，缺失值保留空缺；从未收到过的轴没有对应通道。轴值是软件读数时间附近的快照，没有共同的硬件触发。
+
+
+### 简化 SICM 端启动
+
+在 SICM 电脑上打开新版脚本所在目录的 PowerShell，执行以下命令即可为当前用户安装桌面快捷方式并启用登录自启。只需要桌面快捷方式时，去掉最后的 `-StartAtLogin`。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\xe_stage_preview.ps1" -InstallShortcut -StartAtLogin
+```
+
+安装将脚本复制到用户本机的 LocalAppData。首次双击桌面上的 SICM Z Reader，选择经过验证的 PNG，读数器将缓存并检查这张图。此后登录启动的读数器会等待 XE 的 Motors 窗口显示并尝试定位 Z Stage。若一直等待，关闭该读数器后双击桌面快捷方式，可按提示手动指向一次。可用 -Recalibrate 重新选图及指定数字。升级读数器时用新版本脚本重新执行安装命令。若要取消自启，在 Windows 的 shell:startup 文件夹中删除 SICM Z Reader 快捷方式。

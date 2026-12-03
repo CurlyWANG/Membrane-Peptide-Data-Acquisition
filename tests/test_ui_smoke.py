@@ -165,3 +165,39 @@ def test_ep_step_runs_one_continuous_staircase(tmp_path):
     np.testing.assert_array_equal(render(protocol, 100), np.repeat(np.arange(0, 1001, 50), 200))
     assert protocol.end_behavior == "defined" and protocol.end_value == 0
     assert protocol.record and protocol.trial_type == "EP"
+
+
+def test_measured_z_and_metadata_amplifier(tmp_path):
+    from unittest.mock import Mock
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), data_root=tmp_path, library_dir=tmp_path / "lib")
+    window = MainWindow(ws, QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat))
+    try:
+        trace = Mock(path="test trace")
+        trace.status.return_value = ("18398.5 µm", "decoded")
+        trace.latest.return_value = (time.time(), 18398.5, "decoded", "", {"Piezo Z": -6.95})
+        ws.recording.stage_trace = trace
+        window._update_ui()
+        assert window.rsplit.count() == 2
+        for key, expected in (("Motor Z", "18398.5 µm"), ("Piezo Z", "-6.95 µm")):
+            value = window.measure.rows[key]
+            assert window.measure.mv.isAncestorOf(value)
+            assert value.text() == expected
+        window.tabs.setCurrentWidget(window.metadata_tab)
+        window.show()
+        app.processEvents()
+        beta = window.metadata_tab.beta
+        assert beta.isVisible()
+        index = beta.findData(0.1)
+        beta.setCurrentIndex(index)
+        beta.activated.emit(index)
+        assert ws.profile.amplifier.beta == 0.1
+        assert ws.experiment.events[-1]["type"] == "Amplifier changed"
+    finally:
+        window.close()

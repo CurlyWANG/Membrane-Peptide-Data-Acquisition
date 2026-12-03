@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QSizePolicy,
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ...analysis.noise import rms_noise
 from ...analysis.resistance import apparent_conductance_ns, step_resistance
-from ...hardware.config import AXOPATCH_ALPHAS, AXOPATCH_BETAS, AXOPATCH_FILTERS_KHZ
 from ..theme import icon
 from ..widgets.common import Card, fmt_si, fmt_value
 
@@ -16,7 +15,6 @@ STAT_WINDOWS = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0]
 
 
 class MeasurementsPanel(QWidget):
-    amplifier_changed = Signal(dict)
 
     def __init__(self, ws, theme, parent=None):
         super().__init__(parent)
@@ -38,7 +36,9 @@ class MeasurementsPanel(QWidget):
                 ("i", "Membrane Current (I)", "Mean of the current input over the averaging window"),
                 ("g", "Conductance (G)", "Apparent conductance: mean I / mean V"),
                 ("r", "Resistance (R)", "ΔV / ΔI across the most recent command step (transient excluded)"),
-                ("n", "RMS Noise (I)", "RMS of the current after removing a linear trend"))):
+                ("n", "RMS Noise (I)", "RMS of the current after removing a linear trend"),
+                ("Motor Z", "Motor Z", "XE Motors stage position"),
+                ("Piezo Z", "Piezo Z", "XE Z Scanner position"))):
             n = QLabel(name, objectName="valueName")
             n.setToolTip(tip)
             v = QLabel("—", objectName="valueBig")
@@ -59,25 +59,6 @@ class MeasurementsPanel(QWidget):
             a.triggered.connect(lambda _=False, x=ms: setattr(self, "avg_s", x / 1000))
         gear.setMenu(m)
 
-        self.amp_row = QWidget()
-        al = QGridLayout(self.amp_row)
-        al.setContentsMargins(0, 4, 0, 0)
-        al.setHorizontalSpacing(4)
-        al.setVerticalSpacing(4)
-        self.alpha, self.beta, self.filt = QComboBox(), QComboBox(), QComboBox()
-        for combo, vals, fmt in ((self.alpha, AXOPATCH_ALPHAS, "{:g}"), (self.beta, AXOPATCH_BETAS, "{:g}"),
-                                 (self.filt, AXOPATCH_FILTERS_KHZ, "{:g} kHz")):
-            for v in vals:
-                combo.addItem(fmt.format(v), float(v))
-            combo.activated.connect(self._amp_edited)
-        for i, (lbl, w) in enumerate((("Gain α", self.alpha), ("β", self.beta), ("Filter", self.filt))):
-            al.addWidget(QLabel(lbl, objectName="muted"), i // 2, (i % 2) * 2)
-            al.addWidget(w, i // 2, (i % 2) * 2 + 1)
-        al.setColumnStretch(1, 1)
-        al.setColumnStretch(3, 1)
-        self.amp_row.setToolTip("Axopatch settings. Must match the amplifier front panel; changes are logged "
-                                "with their sample index.")
-        self.mv.body.addWidget(self.amp_row)
         lay.addWidget(self.mv)
 
         self.raw_card = Card("DAQ ports · raw volts")
@@ -145,13 +126,6 @@ class MeasurementsPanel(QWidget):
         for key, ch in (("v", self.vm), ("i", self.cur)):
             if ch is not None:
                 self.rows[key].setStyleSheet(f"color: {ch.color};")
-        self.amp_row.setVisible(amp.is_axopatch)
-        for combo, val in ((self.alpha, amp.alpha), (self.beta, amp.beta), (self.filt, amp.filter_khz)):
-            i = combo.findData(float(val))
-            if i < 0:
-                combo.addItem(f"{val:g}", float(val))
-                i = combo.count() - 1
-            combo.setCurrentIndex(i)
         self.table.setRowCount(len(ins))
         for r, c in enumerate(ins):
             sym = {"Voltage": "V", "Current": "I"}.get(c.role, c.name)
@@ -163,10 +137,6 @@ class MeasurementsPanel(QWidget):
         self.table.setFixedHeight(28 + 26 * max(1, len(ins)))
         for v in self.rows.values():
             v.setText("—")
-
-    def _amp_edited(self, *_):
-        self.amplifier_changed.emit({"alpha": self.alpha.currentData(), "beta": self.beta.currentData(),
-                                     "filter_khz": self.filt.currentData()})
 
     def _set(self, key, value, unit):
         self.rows[key].setText(f"{value} {unit}".strip())

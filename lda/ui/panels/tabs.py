@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
+from ...hardware.config import AXOPATCH_ALPHAS, AXOPATCH_BETAS, AXOPATCH_FILTERS_KHZ
 from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, SEGMENT_SPECS, Protocol, Segment
 from ...protocols.waveform_generator import preview, total_samples
@@ -573,6 +574,7 @@ class RecordingTab(QWidget):
 
 # ===========================================================================
 class MetadataTab(QWidget):
+    amplifier_changed = Signal(dict)
     saved = Signal()
     custom_requested = Signal()
 
@@ -595,6 +597,24 @@ class MetadataTab(QWidget):
             card.body.addStretch(1)
             row.addWidget(card, 1)
         outer.addLayout(row, 1)
+        self.amp_row = QWidget()
+        amp_layout = QHBoxLayout(self.amp_row)
+        amp_layout.setContentsMargins(0, 0, 0, 0)
+        amp_layout.addWidget(QLabel("Axopatch"))
+        self.alpha, self.beta, self.filt = QComboBox(), QComboBox(), QComboBox()
+        for name, combo, values, fmt in (
+            ("Gain α", self.alpha, AXOPATCH_ALPHAS, "{:g}"),
+            ("β", self.beta, AXOPATCH_BETAS, "{:g}"),
+            ("Filter", self.filt, AXOPATCH_FILTERS_KHZ, "{:g} kHz"),
+        ):
+            for value in values:
+                combo.addItem(fmt.format(value), float(value))
+            combo.activated.connect(self._amp_edited)
+            amp_layout.addWidget(QLabel(name))
+            amp_layout.addWidget(combo)
+        amp_layout.addStretch(1)
+        self.amp_row.setToolTip("Match the front panel. Changes apply immediately and are logged at the current sample.")
+        outer.addWidget(self.amp_row)
         b = QHBoxLayout()
         b.addWidget(label("Every recording stores a snapshot of these values; changes while monitoring are "
                           "logged with their sample index.", "faint"))
@@ -607,6 +627,19 @@ class MetadataTab(QWidget):
         b.addWidget(save)
         outer.addLayout(b)
         self.load()
+
+    def _amp_edited(self, *_):
+        self.amplifier_changed.emit({"alpha": self.alpha.currentData(), "beta": self.beta.currentData(),
+                                     "filter_khz": self.filt.currentData()})
+
+    def configure_amplifier(self, amp):
+        self.amp_row.setVisible(amp.is_axopatch)
+        for combo, val in ((self.alpha, amp.alpha), (self.beta, amp.beta), (self.filt, amp.filter_khz)):
+            i = combo.findData(float(val))
+            if i < 0:
+                combo.addItem(f"{val:g}", float(val))
+                i = combo.count() - 1
+            combo.setCurrentIndex(i)
 
     def load(self):
         md = self.ws.experiment.metadata

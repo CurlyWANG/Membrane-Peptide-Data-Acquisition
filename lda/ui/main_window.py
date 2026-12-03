@@ -99,7 +99,7 @@ class MainWindow(QMainWindow):
         geo = settings.value("ui/geometry")
         if geo is not None:
             self.restoreGeometry(geo)
-        for sp, key in ((self.vsplit, "ui/vsplit"), (self.hsplit, "ui/hsplit"), (self.rsplit, "ui/rsplit")):
+        for sp, key in ((self.vsplit, "ui/vsplit"), (self.hsplit, "ui/hsplit"), (self.rsplit, "ui/rsplit_two_panels")):
             st = settings.value(key)
             if st is not None:
                 sp.restoreState(st)
@@ -270,34 +270,13 @@ class MainWindow(QMainWindow):
         pl.setContentsMargins(4, 2, 4, 4)
         pl.addWidget(self.plots)
         self.measure = MeasurementsPanel(ws, t)
-        self.measure.amplifier_changed.connect(self._amplifier_changed)
         self.measure.setMinimumWidth(230)
         self.microscope = MicroscopePanel(ws, t, self.settings)
-        sicm = QWidget()
-        positions = QVBoxLayout(sicm)
-        positions.setContentsMargins(5, 2, 5, 2)
-        top = QHBoxLayout()
-        top.addWidget(QLabel("SICM positions"), 1)
-        self.find_sicm = QPushButton("Connect")
-        self.find_sicm.clicked.connect(self._find_sicm)
-        top.addWidget(self.find_sicm)
-        self.sicm_ip = QPushButton("Connect by IP…")
-        self.sicm_ip.clicked.connect(self._connect_sicm_ip)
-        top.addWidget(self.sicm_ip)
-        positions.addLayout(top)
-        self.sicm_status = QLabel("Disconnected")
-        self.sicm_status.setTextFormat(Qt.PlainText)
-        positions.addWidget(self.sicm_status)
-        self.motor_values = QLabel()
-        self.piezo_values = QLabel()
-        positions.addWidget(self.motor_values)
-        positions.addWidget(self.piezo_values)
         self.events = EventLogPanel(ws, t)
         self.rsplit = QSplitter(Qt.Vertical)
-        self.rsplit.addWidget(sicm)
         self.rsplit.addWidget(self.microscope)
         self.rsplit.addWidget(self.events)
-        self.rsplit.setSizes([100, 200, 200])
+        self.rsplit.setSizes([240, 260])
         self.rsplit.setChildrenCollapsible(False)
         self.hsplit = QSplitter(Qt.Horizontal)
         for w in (plot_card, self.measure, self.rsplit):
@@ -316,6 +295,7 @@ class MainWindow(QMainWindow):
         self.recording_tab = RecordingTab(ws, t)
         self.recording_tab.open_file.connect(self.open_in_viewer)
         self.metadata_tab = MetadataTab(ws, t)
+        self.metadata_tab.amplifier_changed.connect(self._amplifier_changed)
         self.metadata_tab.saved.connect(self._experiment_changed)
         self.metadata_tab.custom_requested.connect(self.edit_metadata)
         for w, name in ((self.quick, "Quick Control"), (self.builder, "Protocol Builder"),
@@ -379,7 +359,13 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Recording options", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.recording_tab)))
         m.addAction("Hardware configuration…", self.configure_hardware)
-        stage = m.addMenu("XE Z Stage")
+        stage = m.addMenu("SICM connection")
+        gear = self.measure.mv.add_tool(icon("gear", self.theme["muted"]), "SICM connection")
+        gear.setText("SICM")
+        gear.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        gear.setPopupMode(QToolButton.InstantPopup)
+        gear.setMenu(stage)
+        self.sicm_ip = stage.addAction("Connect by IP…", self._connect_sicm_ip)
         self.sicm_action = stage.addAction("Find and connect to SICM", self._find_sicm)
         launch = stage.addAction("Start XE reader on this PC…", self._launch_stage)
         launch.setEnabled(sys.platform == "win32")
@@ -451,7 +437,7 @@ class MainWindow(QMainWindow):
             if not script.is_file():
                 raise FileNotFoundError(script)
             subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                              "-File", str(script)], creationflags=subprocess.CREATE_NEW_CONSOLE)
+                              "-File", str(script), "-Network"], creationflags=subprocess.CREATE_NEW_CONSOLE)
         except OSError as exc:
             QMessageBox.warning(self, "XE Z Stage", str(exc))
 
@@ -664,6 +650,7 @@ class MainWindow(QMainWindow):
         p = self.ws.profile
         self.plots.rebuild(p)
         self.measure.configure(p)
+        self.metadata_tab.configure_amplifier(p.amplifier)
         self.quick.configure(p)
         self.builder.configure(p)
         self.recording_tab.refresh_files()
@@ -701,7 +688,7 @@ class MainWindow(QMainWindow):
     def _reset_layout(self):
         self.hsplit.setSizes([980, 250, 320])
         self.vsplit.setSizes([455, 385])
-        self.rsplit.setSizes([100, 200, 200])
+        self.rsplit.setSizes([240, 260])
         for w in (self.measure, self.microscope, self.events):
             w.show()
 
@@ -756,30 +743,26 @@ class MainWindow(QMainWindow):
         trace = recorder.stage_trace
         can_change = not recorder.active and recorder.idle
         network = isinstance(trace, SicmLink)
-        self.find_sicm.setEnabled(can_change and not network)
         self.sicm_action.setEnabled(can_change and not network)
         self.sicm_ip.setEnabled(can_change)
         self.stage_connect.setEnabled(can_change)
         self.stage_disconnect.setEnabled(can_change and trace is not None)
         self.stage_label.setVisible(trace is not None)
         values = {}
-        self.sicm_status.setText("Disconnected")
         if trace:
             status, detail = trace.status()
             peer = trace.peer_name if network else "CSV"
-            self.sicm_status.setText(f"{peer}  {status}" if peer else status)
-            self.sicm_status.setToolTip(str(trace.path))
             row = trace.latest()
             if row and abs(time.time() - row[0]) <= 3 and (status == "Invalid" or status.endswith("µm")):
                 if row[2] == "decoded":
                     values["Motor Z"] = row[1]
                 if len(row) > 4:
                     values.update(row[4])
-            self.stage_label.setText(f"Z: {status}")
-            self.stage_label.setToolTip(detail)
-        for name, label in (("Motor Z", self.motor_values), ("Piezo Z", self.piezo_values)):
+            self.stage_label.setText(f"SICM: {peer or 'Connected'}" if status.endswith("µm") else f"SICM: {status}")
+            self.stage_label.setToolTip(f"{trace.path} — {detail}")
+        for name in ("Motor Z", "Piezo Z"):
             value = values.get(name)
-            label.setText(f"{name}    {value:g} µm" if value is not None else f"{name}    —")
+            self.measure.rows[name].setText(f"{value:g} µm" if value is not None else "—")
         ws, t = self.ws, self.theme
         st = ws.status()
         mon, rec, armed, run = st["monitoring"], st["recording"], st["armed"], st["protocol"]
@@ -871,7 +854,7 @@ class MainWindow(QMainWindow):
             time.sleep(0.05)
         s = self.settings
         s.setValue("ui/geometry", self.saveGeometry())
-        for sp, key in ((self.vsplit, "ui/vsplit"), (self.hsplit, "ui/hsplit"), (self.rsplit, "ui/rsplit")):
+        for sp, key in ((self.vsplit, "ui/vsplit"), (self.hsplit, "ui/hsplit"), (self.rsplit, "ui/rsplit_two_panels")):
             s.setValue(key, sp.saveState())
         s.setValue(f"data/root_{'sim' if ws.profile.simulated else 'real'}", str(ws.experiment.data_root))
         self._save_experiment()
