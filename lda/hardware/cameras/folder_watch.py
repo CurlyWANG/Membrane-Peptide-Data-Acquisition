@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -99,21 +100,40 @@ class FolderWatcher:
         return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
 
-def import_image(src: Path, dest_dir: Path) -> tuple[Path, dict]:
-    """Copy and verify. Raises OSError (ImportCheckError) if the source changed during the copy."""
+def photo_stem(value: str) -> str:
+    name = value.strip()
+    if (not name or len(name) > 180 or name.endswith(".")
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+            or re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?", name, re.I)):
+        raise ValueError("Enter a valid Windows file name without a folder path.")
+    return name
+
+
+def import_image(src: Path, dest_dir: Path, stem: str | None = None) -> tuple[Path, dict]:
+    """Copy and verify, reserving a unique destination for each image."""
     src = Path(src)
+    stem = src.stem if stem is None else photo_stem(stem)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / src.name
-    i = 1
-    while dest.exists():
-        i += 1
-        dest = dest_dir / f"{src.stem}_{i}{src.suffix}"
     before = _sig(str(src))
-    shutil.copy2(src, dest)
-    after = _sig(str(src))
-    if before != after or dest.stat().st_size != after[0]:
+    i = 1
+    while True:
+        base = stem if i == 1 else f"{stem}_{i}"
+        dest = dest_dir / (base + src.suffix)
+        try:
+            out = dest.open("xb")
+            break
+        except FileExistsError:
+            i += 1
+    try:
+        with out, src.open("rb") as source:
+            shutil.copyfileobj(source, out)
+        shutil.copystat(src, dest)
+        after = _sig(str(src))
+        if before != after or dest.stat().st_size != after[0]:
+            raise ImportCheckError(f"{src.name} changed while it was being copied; will retry.")
+    except OSError:
         dest.unlink(missing_ok=True)
-        raise ImportCheckError(f"{src.name} changed while it was being copied; will retry.")
+        raise
     mtime = _dt.datetime.fromtimestamp(after[1]).astimezone()
     info = {
         "source_path": str(src),

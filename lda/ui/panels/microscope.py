@@ -6,16 +6,18 @@ modification time, which is not the exposure time).
 """
 from __future__ import annotations
 
+import hashlib
+import sqlite3
 import sys
 import time
 from bisect import bisect_right
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
-from PySide6.QtWidgets import QFileDialog, QLabel, QMenu, QSizePolicy, QToolButton
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QLabel, QMenu, QSizePolicy, QToolButton
 
-from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher
+from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher, photo_stem
 from ..theme import icon
 from ..widgets.common import Card
 
@@ -27,22 +29,41 @@ class MicroscopePanel(Card):
         self.settings = settings
         self.watcher = FolderWatcher()
         self.current: Path | None = None
+        self.region = settings.value("camera/nisRegion")
+        self.region_size = settings.value("camera/nisWindowSize")
+        self.full_frame = None
+        self.movie = None
         self.preview = None
         self.preview_timer = QTimer(self, interval=80, timeout=self._preview_frame)
         self.contexts = []
         self.context_times = []
+        self.cell_key = None
+        self.cell_button = QToolButton()
+        self.cell_button.setToolTip("Choose the Cell for data, photos and videos. Keep the same Cell when changing pipettes.")
+        self.cell_button.clicked.connect(self.choose_cell)
+        self.add_header_widget(self.cell_button)
         self.remember_context()
         if sys.platform == "win32":
             self.live = QToolButton(text="NIS Live", checkable=True)
             self.live.setToolTip("Show a live copy of the NIS window. Use Auto and exposure in NIS.")
             self.live.clicked.connect(self.toggle_live)
             self.add_header_widget(self.live)
+            self.video_button = QToolButton(text="Record")
+            self.video_button.setToolTip("Record the displayed NIS region to a named MP4")
+            self.video_button.setEnabled(False)
+            self.video_button.clicked.connect(self.toggle_movie)
+            self._hl.addWidget(self.video_button)
         b = self.add_tool(icon("folder", theme["text"]), "Image folder")
         b.setPopupMode(QToolButton.InstantPopup)
         m = QMenu(b)
+        if sys.platform == "win32":
+            self.region_action = m.addAction("Select microscope image area…", self.choose_region)
+            self.region_action.setEnabled(False)
+            m.addAction("Show full NIS window", self.reset_region)
+        m.addAction("Photo file name…", self.choose_photo_name)
         m.addAction("Watch NIS-Elements save folder…", self.choose_folder)
         m.addAction("Import image file…", self.import_file)
-        m.addAction("Open this pipette's images folder", self.open_images)
+        m.addAction("Open current Cell and pipette media folder", self.open_images)
         b.setMenu(m)
         self.add_tool(icon("camera", theme["text"]), "Import the newest image in the watched folder now",
                       self.import_latest)
@@ -66,10 +87,45 @@ class MicroscopePanel(Card):
 
     def remember_context(self):
         exp = self.ws.experiment
-        context = (exp.folder(), exp.experiment_id, exp.pipette)
+        key = (str(exp.data_root), exp.experiment_id)
+        if key != self.cell_key:
+            self.cell_key = key
+            scope = hashlib.sha256(repr(key).encode()).hexdigest()
+            self.cell_setting = f"camera/cells/{scope}"
+            self.cell = self.settings.value(self.cell_setting + "/number", 1, type=int)
+            self.photo_name = self.settings.value(self.cell_setting + "/name", "", type=str)
+        self.cell_button.setText(f"Cell{self.cell}")
+        self.ws.cell = f"Cell{self.cell}"
+        context = (exp.folder(), exp.experiment_id, exp.pipette, self.cell, self.photo_name, exp.media_index())
         if not self.contexts or self.contexts[-1] != context:
+            if self.contexts and self.contexts[-1][:4] != context[:4]:
+                self.finish_movie("Cell or pipette changed")
+                if self.contexts[-1][:3] == context[:3] and self.ws.recording.active:
+                    self.ws.recording.add_marker(self.ws.acquisition.next_index, "cell", self.ws.cell)
             self.context_times.append(time.time())
             self.contexts.append(context)
+
+    def choose_cell(self):
+        number, ok = QInputDialog.getInt(self, "Select Cell", "Cell number", self.cell, 1, 999999)
+        if ok and number != self.cell:
+            self.cell = number
+            self.photo_name = ""
+            self.settings.setValue(self.cell_setting + "/number", number)
+            self.settings.setValue(self.cell_setting + "/name", "")
+            self.remember_context()
+
+    def choose_photo_name(self):
+        name, ok = QInputDialog.getText(self, "Photo file name",
+                                        f"Base name for Cell{self.cell} photos (blank uses Cell{self.cell})",
+                                        text=self.photo_name)
+        if ok:
+            try:
+                self.photo_name = photo_stem(name) if name.strip() else ""
+            except ValueError as exc:
+                self.status.setText(str(exc))
+                return
+            self.settings.setValue(self.cell_setting + "/name", self.photo_name)
+            self.remember_context()
 
     def toggle_live(self, checked):
         if not checked:
@@ -90,10 +146,83 @@ class MicroscopePanel(Card):
         self.status.setText("Starting NIS preview")
         self.preview_timer.start()
 
+    def toggle_movie(self):
+        if self.movie is not None:
+            self.finish_movie()
+            return
+        if self.full_frame is None:
+            return
+        self.remember_context()
+        context = self.contexts[-1]
+        directory = self.media_folder(context)
+        name, accepted = QInputDialog.getText(self, "Record microscope video", f"File name in {directory}",
+                                               text=time.strftime(f"Cell{context[3]}_Pipette-{context[2]:02d}_%Y%m%d-%H%M%S"))
+        if not accepted or self.full_frame is None:
+            return
+        try:
+            from ...hardware.cameras.preview_movie import PreviewMovie, movie_path
+            self.movie = PreviewMovie(movie_path(directory, name))
+            self.movie_context = context
+            self.movie_started = time.time()
+        except ImportError as exc:
+            self.status.setText(f"Video needs PySide6 6.8+ with Qt Multimedia: {exc}")
+            return
+        except FileExistsError:
+            self.status.setText("That video already exists. Choose another name.")
+            return
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.status.setText(f"Cannot start video: {exc}")
+            return
+        self.video_button.setText("Stop")
+        self.status.setText(f"Recording {self.movie.path.name}")
+
+    def finish_movie(self, reason=""):
+        if self.movie is None:
+            return
+        movie, self.movie = self.movie, None
+        self.video_button.setText("Record")
+        try:
+            movie.stop()
+            context = self.movie_context
+            self.ws.media_event("video", movie.path, context[:3], f"Cell{context[3]}", context[5],
+                                self.movie_started, time.time(), {"video_file": str(movie.path)})
+            self.status.setText(f"Saved {movie.path.name}" + (f" · {reason}" if reason else ""))
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            self.status.setText(f"Video {movie.path.name}: {exc}")
+
+    def choose_region(self):
+        if self.movie is not None or self.full_frame is None:
+            return
+        from ..dialogs.nis_region import select_region
+        frame = self.full_frame
+        rect = select_region(frame, self)
+        if rect is not None:
+            self.region, self.region_size = rect, frame.size()
+            self.settings.setValue("camera/nisRegion", rect)
+            self.settings.setValue("camera/nisWindowSize", frame.size())
+
+    def reset_region(self):
+        if self.movie is not None:
+            self.finish_movie("Region changed")
+        self.region = self.region_size = None
+        self.settings.remove("camera/nisRegion")
+        self.settings.remove("camera/nisWindowSize")
+
     def _preview_frame(self):
         if self.preview is None:
             return
         try:
+            if self.preview.minimized_and_stalled():
+                self.finish_movie("Preview paused")
+                if hasattr(self, "video_button"):
+                    self.video_button.setEnabled(False)
+                self.view.setText("NIS is minimized. Restore it to resume the preview.")
+                self.status.setText("NIS preview paused")
+                self.waiting_since = time.monotonic()
+                self.full_frame = None
+                if hasattr(self, "region_action"):
+                    self.region_action.setEnabled(False)
+                return
             image = self.preview.frame()
             if image.isNull():
                 if self.waiting_since is None:
@@ -104,6 +233,21 @@ class MicroscopePanel(Card):
             if self.waiting_since is not None:
                 self.status.setText("NIS preview · exposure and Auto capture in NIS")
                 self.waiting_since = None
+            self.full_frame = image
+            if hasattr(self, "region_action"):
+                self.region_action.setEnabled(self.movie is None)
+                self.video_button.setEnabled(True)
+            if isinstance(self.region, QRect) and isinstance(self.region_size, QSize):
+                if image.size() == self.region_size:
+                    image = image.copy(self.region)
+                else:
+                    self.reset_region()
+                    self.status.setText("NIS window resized · select the microscope image area again")
+            if self.movie is not None:
+                try:
+                    self.movie.append(image)
+                except (OSError, RuntimeError) as exc:
+                    self.finish_movie(str(exc))
             self.view.setPixmap(QPixmap.fromImage(image).scaled(
                 self.view.size(), Qt.KeepAspectRatio, Qt.FastTransformation))
         except RuntimeError as exc:
@@ -111,7 +255,13 @@ class MicroscopePanel(Card):
             self.status.setText(str(exc))
 
     def detach_live(self):
+        self.finish_movie("Preview stopped")
+        if hasattr(self, "video_button"):
+            self.video_button.setEnabled(False)
         self.preview_timer.stop()
+        self.full_frame = None
+        if hasattr(self, "region_action"):
+            self.region_action.setEnabled(False)
         preview, self.preview = self.preview, None
         if preview is not None:
             preview.stop()
@@ -147,15 +297,22 @@ class MicroscopePanel(Card):
 
     def _import(self, path: Path, watched: bool = False):
         try:
-            context = None
+            self.remember_context()
+            context = self.contexts[-1]
             if watched:
                 index = max(0, bisect_right(self.context_times, path.stat().st_mtime) - 1)
                 context = self.contexts[index]
-                if path.parent.resolve() == (context[0] / "images").resolve():
+                if path.parent.resolve() == self.media_folder(context).resolve():
                     self.watcher.mark_done(path, (path.stat().st_size, path.stat().st_mtime))
                     self.status.setText("Choose a separate NIS save folder to enable automatic import.")
                     return
-            ev = self.ws.import_image(path, updated=watched and self.watcher.is_update(path), context=context)
+            ev = self.ws.import_image(path, updated=watched and self.watcher.is_update(path), context=context[:3],
+                                      cell=f"Cell{context[3]}", index=context[5], stem=context[4] or f"Cell{context[3]}")
+        except sqlite3.Error as exc:
+            self.status.setText(f"Media index error: {exc}")
+            if watched:
+                self.watcher.mark_failed(path)
+            return
         except OSError as exc:
             if watched:
                 n = self.watcher.mark_failed(path)
@@ -208,7 +365,12 @@ class MicroscopePanel(Card):
         if self.current:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.current)))
 
+    @staticmethod
+    def media_folder(context):
+        return context[5].parent / f"Cell{context[3]}" / f"Pipette-{context[2]:02d}"
+
     def open_images(self):
-        d = self.ws.experiment.folder() / "images"
+        self.remember_context()
+        d = self.media_folder(self.contexts[-1])
         d.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))

@@ -294,11 +294,29 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     panel.watcher.stable_s = 0
     panel._poll()
     panel._poll()
-    assert (original_folder / "images" / photo.name).read_bytes() == photo.read_bytes()
-    assert not (ws.experiment.folder() / "images" / photo.name).exists()
+    media = ws.experiment.media_index().parent
+    assert (media / "Cell1/Pipette-01/Cell1.tif").read_bytes() == photo.read_bytes()
+    assert not (ws.experiment.folder() / "images" / "Cell1.tif").exists()
     event = json.loads((original_folder / "events.jsonl").read_text().splitlines()[-1])
+    assert event["cell"] == "Cell1"
     assert event["pipette"] == 1
     assert event["recording"] is None
+    panel._import(photo)
+    second_folder = ws.experiment.folder()
+    assert (media / "Cell1/Pipette-02/Cell1.tif").read_bytes() == photo.read_bytes()
+    panel._import(photo)
+    assert (media / "Cell1/Pipette-02/Cell1_2.tif").is_file()
+    panel.cell = 2
+    panel.photo_name = "Cell2_approach"
+    panel.remember_context()
+    panel._import(photo)
+    event = json.loads((second_folder / "events.jsonl").read_text().splitlines()[-1])
+    assert event["cell"] == "Cell2" and event["pipette"] == 2
+    assert (media / "Cell2/Pipette-02/Cell2_approach.tif").is_file()
+    import sqlite3
+    with sqlite3.connect(ws.experiment.media_index()) as db:
+        pairs = set(db.execute("SELECT cell, pipette FROM files WHERE kind='photo'"))
+    assert pairs == {("Cell1", 1), ("Cell1", 2), ("Cell2", 2)}
     panel.close()
 
 
@@ -324,9 +342,83 @@ def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch
         assert panel.preview is None and not panel.preview_timer.isActive()
         app.processEvents()
 
+    from PySide6.QtCore import QRect
+    panel.toggle_live(True)
+    panel.region = QRect(0, 0, 8, 32)
+    panel.region_size = frame.size()
+    panel._preview_frame()
+    cropped = panel.view.pixmap()
+    assert abs(cropped.width() / cropped.height() - 0.25) < 0.05
+    monkeypatch.setattr(NisPreview, "minimized_and_stalled", lambda self: True)
+    panel._preview_frame()
+    assert "minimized" in panel.view.text()
+    monkeypatch.setattr(NisPreview, "minimized_and_stalled", lambda self: False)
+    panel._preview_frame()
+    assert not panel.view.pixmap().isNull()
+    panel.detach_live()
+
     monkeypatch.setattr(NisPreview, "frame", lambda self: QImage())
     panel.toggle_live(True)
     panel.waiting_since = time.monotonic() - 6
     panel._preview_frame()
     assert panel.preview is None and "No NIS frames" in panel.status.text()
     panel.close()
+
+
+def test_nis_cursor_free_capture_owns_frame_and_requests_no_cursor():
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication
+    from lda.hardware.cameras.nis_window import NisPreview
+
+    app = QApplication.instance() or QApplication([])
+    callbacks = {}
+
+    class Capture:
+        def __init__(self, **options):
+            assert options == {"cursor_capture": False, "window_name": "NIS-Elements F"}
+
+        def event(self, handler):
+            callbacks[handler.__name__] = handler
+            return handler
+
+        def start_free_threaded(self):
+            return SimpleNamespace(stop=lambda: None)
+
+    preview = NisPreview(None)
+    preview._start_cursor_free(Capture, "NIS-Elements F")
+    pixels = np.full((10, 20, 4), 255, dtype=np.uint8)
+    callbacks["on_frame_arrived"](SimpleNamespace(frame_buffer=pixels), None)
+    pixels.fill(0)
+    assert preview.frame().pixelColor(2, 2).red() == 255
+    callbacks["on_closed"]()
+    with pytest.raises(RuntimeError, match="NIS closed"):
+        preview.frame()
+    preview.stop()
+
+
+def test_media_index_links_tdms_and_movie_to_same_cell(ws):
+    import sqlite3
+    from pathlib import Path
+    from nptdms import TdmsFile
+
+    ws.cell = "Cell2"
+    ws.start_recording()
+    session = ws.recording.active
+    wait(lambda: session.queued_samples > 0)
+    ws.stop_recording()
+    wait(lambda: session.status == "completed", ws=ws)
+    ws.poll()
+    exp = ws.experiment
+    index = exp.media_index()
+    group = json.loads(TdmsFile.read_metadata(session.path).properties["metadata_json"])["media"]
+    assert group["cell"] == "Cell2"
+    assert (session.path.parent / group["index"]).resolve() == index.resolve()
+    video = index.parent / "Cell2/Pipette-01/Approach.mp4"
+    video.parent.mkdir(parents=True)
+    video.touch()
+    ws.media_event("video", video, (exp.folder(), exp.experiment_id, 1), "Cell2", index,
+                   time.time(), time.time(), {"video_file": str(video)})
+    with sqlite3.connect(index) as db:
+        rows = db.execute("SELECT kind,path FROM files WHERE cell='Cell2' AND pipette=1")
+        paths = {kind: (index.parent / Path(path)).resolve() for kind, path in rows}
+    assert paths == {"video": video.resolve(), "tdms": session.path.resolve()}

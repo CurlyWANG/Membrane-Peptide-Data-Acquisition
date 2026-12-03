@@ -9,6 +9,7 @@ from __future__ import annotations
 import collections
 import json
 import logging
+import sqlite3
 import math
 import shutil
 import time
@@ -25,6 +26,7 @@ from ..protocols.library import ProtocolLibrary
 from ..protocols.models import Protocol
 from ..protocols.parameter_sweep import ParameterSweep
 from ..storage.file_manager import ExperimentManager
+from ..storage.media_index import register, register_session, relative
 from .acquisition import AcquisitionEngine
 from .event_bus import EventBus
 from .models import ProtocolState
@@ -52,6 +54,7 @@ class RecordOptions:
 class Workstation:
     def __init__(self, profile: Optional[HardwareProfile] = None, data_root: Optional[Path] = None,
                  library_dir: Optional[Path] = None):
+        self.cell = "Cell1"
         self.bus = EventBus()
         self.output = OutputEngine(self.bus)
         self.acquisition = AcquisitionEngine(self.bus)
@@ -237,17 +240,30 @@ class Workstation:
                 problems.append(f"{c.name}: {exc}")
         return problems
 
-    def import_image(self, path: Path, updated: bool = False, context=None) -> dict:
+    def media_event(self, kind, path, context, cell, index, start, end, extra):
+        folder, experiment, pipette = context
+        register(index, kind, path, experiment, pipette, cell, start, end)
+        info = dict(extra, cell=cell, experiment=experiment, pipette=pipette,
+                    media_index=relative(index, folder), media_path=relative(path, index.parent))
+        event = self.experiment.add_event({"photo": "Image captured", "video": "Video saved"}[kind],
+                                          path.name, extra=info, folder=folder)
+        self.bus.publish("event.added", event)
+        return event
+
+    def import_image(self, path: Path, updated: bool = False, context=None, *, cell=None, stem=None, index=None) -> dict:
         from ..hardware.cameras.folder_watch import import_image
-        folder = context[0] if context else self.experiment.folder()
-        dest, info = import_image(Path(path), folder / "images")
-        kind = "Image updated" if updated else "Image captured"
-        if context and context != (self.experiment.folder(), self.experiment.experiment_id, self.experiment.pipette):
-            info.update(experiment=context[1], pipette=context[2], source="system")
-            ev = self.experiment.add_event(kind, dest.name, extra=info, folder=folder)
-            self.bus.publish("event.added", ev)
-            return ev
-        return self.add_event(kind, dest.name, extra_info=info)
+        exp = self.experiment
+        context = context or (exp.folder(), exp.experiment_id, exp.pipette)
+        cell = cell or self.cell
+        index = index or exp.media_index()
+        dest, info = import_image(Path(path), index.parent / cell / f"Pipette-{context[2]:02d}", stem)
+        stamp = info["signature"][1]
+        info["updated"] = updated
+        try:
+            return self.media_event("photo", dest, context, cell, index, stamp, stamp, info)
+        except sqlite3.Error:
+            dest.unlink(missing_ok=True)
+            raise
 
     def output_value(self, channel_id: str) -> Optional[float]:
         """Value being generated now (at the newest acquired sample)."""
@@ -280,6 +296,9 @@ class Workstation:
 
     def _metadata_snapshot(self, mode: str, protocol: Optional[Protocol] = None) -> dict:
         md = self.experiment.recording_metadata()
+        exp = self.experiment
+        md["media"] = dict(experiment=exp.experiment_id, pipette=exp.pipette, cell=self.cell,
+                           index=relative(exp.media_index(), exp.folder()))
         a, p = self.profile.amplifier, self.profile
         md["acquisition"] = {
             "sampling_rate": p.sample_rate, "amplifier": a.model, "alpha": a.alpha, "beta": a.beta,
@@ -533,6 +552,11 @@ class Workstation:
                 self.add_event(kind, desc, sample, internal=True)
             elif item[0] == "recording_finished":
                 s = item[1]
+                try:
+                    register_session(s)
+                except (sqlite3.Error, OSError) as exc:
+                    self.last_error = f"Could not index {s.name}: {exc}"
+                    log.exception(self.last_error)
                 self.bus.publish("ui.recording_finished", s)
                 rep = self._repeat
                 if rep and rep.get("session") is s:

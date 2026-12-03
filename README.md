@@ -100,8 +100,16 @@ are exact by construction and recordings can be cut to exactly those samples. Co
 - Legacy LDA V3 TDMS layout is unknown: such files open generically in the Data viewer; no dedicated adapter yet.
 - Camera (Windows): start NIS-Elements F, enable Live, then click **Microscope → NIS Live**.
   Keep NIS open and unminimized. The panel displays a read-only window preview; click again to stop it. Use the native NIS exposure controls and **Auto** to save TIFFs.
+  On 64-bit Windows, install the optional cursor-free preview with
+  `.venv\Scripts\python -m pip install windows-capture==2.0.1` and restart the application.
+  Without it, the Qt preview may include the desktop pointer. Select the image rectangle in the
+  Microscope folder menu after starting Live; select again if the NIS layout changes.
+  With Live updating, click **Record**, enter a file name and click **Stop** to finish the MP4.
+  The video uses the current preview crop, before scaling to the panel. With no crop it records the
+  full NIS window. Photos and videos share the selected Cell and pipette media folder. Recording requires
+  PySide6 6.8+ and an available MP4 encoder. Keep NIS unminimized during recording.
   Set the NIS auto-save folder and **Microscope → folder → Watch NIS-Elements save folder** to the same
-  dedicated input folder, separate from the pipette image archive. New files are copied unchanged after
+  dedicated input folder, separate from the media archive. New files are copied unchanged after
   they stabilize. Pipette attribution uses the file modification time during this application session.
   Camera exposure timestamps and a calibrated scale bar are unavailable. Live preview requires the Qt Multimedia FFmpeg backend and
   validation on the lab Windows workstation. The folder import also works with NIS in a separate window.

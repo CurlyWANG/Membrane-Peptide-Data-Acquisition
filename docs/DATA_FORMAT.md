@@ -62,3 +62,29 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\xe_stage_preview.ps1"
 Acquisition → Refresh rates 可选择 SICM 实际读取目标 1、2.5、5、10 Hz（默认 5 Hz）；Measured Values 界面刷新可设 2、5、10、20 Hz。状态栏显示最近可用读数的采集频率，悬停可查看偏差与半往返延迟估计。只有新版联网读数端会应用采集目标。Target capture period 为毫秒；比较连续序号对应的 SICM Unix time 可复算实际采集间隔。屏幕上相同数值可能被采到多次。
 
 Event Log 和 pipette 目录中的 events.jsonl 按有效观测值记录 Motor Z / Piezo Z 的变化。每个轴的首个有效值建立基线；连续相同值、失效值及重复网络包不会产生位置变化事件。事件包括旧值、新值和观测时间；联网时同时保存读数会话和序号，已授时时保存原始时间、偏差和网络延迟估计。事件表示首次观测到新位置的时刻。
+
+### Cell, pipette and media lookup
+
+New captures use a sibling of the data root named `<data-root-name>-Media`.
+Under each experiment, photos and movies share `Cell1/Pipette-01/` (for example).
+Select the Cell in the Microscope panel when changing cells. The selection is independent
+of the pipette number. Changing either during a movie ends that clip.
+
+New TDMS files include a `media` object in `metadata_json` with the starting Cell,
+pipette, experiment and path to the experiment's `media_index.sqlite` relative to the
+TDMS directory. A Cell change during recording adds a sample-indexed `cell` marker.
+Completed TDMS files, photos and movies are listed in the SQLite table `files`.
+Paths in the table are relative to the index directory when on the same drive.
+Keep the data and media roots together when transferring an experiment.
+
+For example, to get all associated files for Cell2 on pipette 1:
+
+```sql
+SELECT kind, path, start_time, end_time FROM files
+WHERE cell = 'Cell2' AND pipette = 1 ORDER BY start_time;
+```
+
+Times are Unix seconds. Photos use file modification time, movies use host start and
+stop times, and TDMS uses estimated acquisition times. The shared group also links
+photos taken before or after electrical recording. It does not imply simultaneous
+exposure. Older files retain their original layout and have no automatic Cell labels.

@@ -99,6 +99,11 @@ class ExperimentManager:
         except (TypeError, ValueError):
             return 1
 
+    def media_index(self) -> Path:
+        root = self.data_root.absolute()
+        media = root.parent / (root.name + "-Media")
+        return media / _safe_name(self.experiment_id) / "media_index.sqlite"
+
     def _base_folder(self) -> Path:
         rel = self.folder_pattern.format(experiment=_safe_name(self.experiment_id), pipette=self.pipette)
         return self.data_root / Path(*[_safe_name(p) for p in Path(rel).parts])
