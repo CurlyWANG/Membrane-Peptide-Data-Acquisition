@@ -316,7 +316,7 @@ class MainWindow(QMainWindow):
         self.recording_tab = RecordingTab(ws, t)
         self.recording_tab.open_file.connect(self.open_in_viewer)
         self.metadata_tab = MetadataTab(ws, t)
-        self.psd_tab = PsdTab(ws, t)
+        self.psd_tab = PsdTab(ws, t, self.settings)
         self.metadata_tab.saved.connect(self._experiment_changed)
         self.metadata_tab.custom_requested.connect(self.edit_metadata)
         for w, name in ((self.quick, "Quick Control"), (self.builder, "Protocol Builder"),
@@ -781,6 +781,8 @@ class MainWindow(QMainWindow):
         elif topic == "sweep.changed":
             self.quick.step.update_trial()
         elif topic in ("recording.started", "recording.file_changed", "ui.recording_finished"):
+            if topic == "ui.recording_finished":
+                self.psd_tab.recording_finished(payload)
             self.session.update_next()
             self.recording_tab.refresh_files()
 

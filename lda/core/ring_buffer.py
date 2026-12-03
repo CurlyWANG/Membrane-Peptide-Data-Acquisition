@@ -11,6 +11,7 @@ class RingBuffer:
         self.rows = rows
         self.capacity = int(capacity)
         self._buf = np.zeros((rows, self.capacity))
+        self._continuous_start = 0
         self._end = 0          # absolute index one past the newest sample
         self._lock = threading.Lock()
 
@@ -20,14 +21,14 @@ class RingBuffer:
 
     @property
     def start(self) -> int:
-        return max(0, self._end - self.capacity)
+        return max(self._continuous_start, self._end - self.capacity)
 
     def append(self, start: int, data: np.ndarray) -> None:
         n = data.shape[1]
         with self._lock:
             if start != self._end:
                 # discontinuity: never splice silently; the caller reports the gap
-                self._end = start
+                self._continuous_start = start
             if n >= self.capacity:
                 data = data[:, -self.capacity:]
                 start = start + n - self.capacity

@@ -329,3 +329,23 @@ def test_xe_trace_embedded_at_capture_time(ws, tmp_path):
             assert list(f["XE Stage"]["Status"][:]) == ["decoded", "INVALID - LCD covered"]
     finally:
         source.close()
+
+
+def test_psd_group_exports_match_recorded_plateaus(ws):
+    from lda.analysis.psd import export_check, noise_protocol
+    groups = [(0, 0.11), (150, 0.08), (-150, 0.09)]
+    ws.arm_output(True)
+    ws.run_protocol(noise_protocol("ao_cmd", groups, 0.025))
+    run = ws.protocols.run
+    wait(lambda: finished(ws), ws=ws)
+    folder = export_check(run.session.path, run, "ai_im", groups, 0.025)
+    manifest = json.loads((folder / "groups.json").read_text())
+    with RecordingFile(run.session.path) as rec:
+        for row, (voltage, duration) in zip(manifest["groups"], groups, strict=True):
+            pos = row["first_sample"] - rec.start_sample
+            end = pos + row["samples"]
+            assert end - pos == round(duration * RATE)
+            assert np.allclose(rec.read(rec.channel("Command/Voltage Command"), pos, end), voltage)
+            data = np.loadtxt(folder / row["file"], delimiter=",", skiprows=1)
+            assert data.shape == (row["samples"] // 2 + 1, 2)
+    assert ws.output_value("ao_cmd") == 0 or wait(lambda: ws.output_value("ao_cmd") == 0)
