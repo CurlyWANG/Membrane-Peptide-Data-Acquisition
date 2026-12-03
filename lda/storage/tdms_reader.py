@@ -96,11 +96,13 @@ class RecordingFile:
     def start_sample(self) -> int:
         return int(self.props.get("start_sample", 0) or 0)
 
-    def stage_points(self):
+    def stage_points(self, axis="Z"):
         if not self.props.get("xe_stage_count"):
             return None
         group = self._f["XE Stage"]
-        return group["Elapsed"][:], group["Z"][:]
+        if axis not in group:
+            return None
+        return group["Elapsed"][:], group[axis][:]
 
     def channel(self, key: str) -> ChannelRef:
         for c in self.channels:

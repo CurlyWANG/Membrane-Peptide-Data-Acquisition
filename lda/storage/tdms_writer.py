@@ -122,15 +122,23 @@ class TdmsSessionWriter:
         self._sync()
 
     def write_stage(self, rows, start_wall):
-        stamps, positions, statuses, images = zip(*rows)
-        self._writer.write_segment([
+        stamps, positions, statuses, images = zip(*(row[:4] for row in rows))
+        channels = [
             GroupObject("XE Stage", {"source": "Motors LCD OCR"}),
             ChannelObject("XE Stage", "Elapsed", np.asarray(stamps) - start_wall, {"unit_string": "s"}),
             ChannelObject("XE Stage", "Unix time", np.asarray(stamps), {"unit_string": "s"}),
             ChannelObject("XE Stage", "Z", np.asarray(positions), {"unit_string": "µm"}),
             ChannelObject("XE Stage", "Status", list(statuses)),
             ChannelObject("XE Stage", "Image", list(images)),
-        ])
+        ]
+        if len(rows[0]) == 7 or any(len(row) > 4 and "Piezo Z" in row[4] for row in rows):
+            piezo = [row[4].get("Piezo Z", np.nan) for row in rows]
+            channels.append(ChannelObject("XE Stage", "Piezo Z", np.asarray(piezo),
+                                          {"unit_string": "µm", "source": "XE Z Scanner UI Automation"}))
+        if len(rows[0]) == 7:
+            channels.append(ChannelObject("XE Stage", "Reader session", [r[5] for r in rows]))
+            channels.append(ChannelObject("XE Stage", "Sequence", np.asarray([r[6] for r in rows])))
+        self._writer.write_segment(channels)
 
     def update_root(self, props: dict) -> None:
         self._writer.write_segment([RootObject(_clean(props))])

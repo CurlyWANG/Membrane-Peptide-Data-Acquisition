@@ -1,4 +1,5 @@
 # Windows PowerShell 5.1. Run on the XE computer in an interactive desktop session.
+param([switch]$Network, [switch]$PickScanner)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
@@ -116,6 +117,66 @@ Write-Host 'Move the mouse away. Keep the LCD visible. Ctrl+C stops preview.'
 $out = Join-Path ([Environment]::GetFolderPath('MyDocuments')) ('XE-Z-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $null = New-Item -ItemType Directory -Path $out -ErrorAction Stop
 Write-Host "Recording Z Stage evidence in $out"
+# XE exposes Z Scanner through UI Automation even though the Motors LCD is painted.
+# Require a unit-bearing numeric value under its label or its adjacent sibling.
+function Read-ScannerUm($control) {
+    if ($null -eq $control) { return }
+    $pattern = $null
+    $texts = @($control.Current.Name)
+    if ($control.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        $texts = @($pattern.Current.Value) + $texts
+    }
+    foreach ($raw in $texts) {
+        if ([string]$raw -match '^\s*([+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+))\s*(?:u|\u00b5|\u03bc)m\s*$') {
+            return [double]::Parse($matches[1].Replace(',','.'),[Globalization.CultureInfo]::InvariantCulture)
+        }
+    }
+}
+
+function Find-ScannerControl {
+    $root = $uia::RootElement
+    $pidCondition = [Windows.Automation.PropertyCondition]::new($uia::ProcessIdProperty,$item.Current.ProcessId)
+    $labelCondition = [Windows.Automation.PropertyCondition]::new($uia::NameProperty,'Z Scanner')
+    $windows = $root.FindAll([Windows.Automation.TreeScope]::Children,$pidCondition)
+    $found = @{}
+    foreach ($window in $windows) {
+        $labels = $window.FindAll([Windows.Automation.TreeScope]::Descendants,$labelCondition)
+        foreach ($label in $labels) {
+            $candidates = @($label)
+            $children = $label.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+            foreach ($child in $children) { $candidates += $child }
+            $matchesHere = @($candidates | Where-Object { $null -ne (Read-ScannerUm $_) })
+            if ($matchesHere.Count -eq 0) {
+                $next = $walker.GetNextSibling($label)
+                if ($null -ne (Read-ScannerUm $next)) { $matchesHere = @($next) }
+            }
+            foreach ($candidate in $matchesHere) { $found[($candidate.GetRuntimeId() -join ',')] = $candidate }
+        }
+    }
+    if ($found.Count -eq 1) { return @($found.Values)[0] }
+}
+
+if ($Network) {
+    $udp = [Net.Sockets.UdpClient]::new(48271)
+    $session = [Guid]::NewGuid().ToString('N')
+    $history = [Collections.Generic.Queue[object]]::new()
+    $sequence = 0
+    Write-Host "SICM reader ready on UDP 48271 ($env:COMPUTERNAME)"
+}
+$nextScannerSearch = Get-Date
+$scanner = $null
+if ($Network -and $PickScanner) {
+    Write-Host 'Point at the numeric Z Scanner readout within 5 seconds.'
+    Start-Sleep 5
+    $point = [Windows.Forms.Cursor]::Position
+    $candidate = $uia::FromPoint([Windows.Point]::new($point.X,$point.Y))
+    if ($candidate.Current.ProcessId -ne $item.Current.ProcessId) { throw 'Pointer is outside XE.' }
+    $value = Read-ScannerUm $candidate
+    if ($null -eq $value -or (Read-Host "Confirm Z Scanner displays $value um by typing YES") -ne 'YES') {
+        throw 'Z Scanner binding was not confirmed.'
+    }
+    $scanner = $candidate
+}
 $sha = [Security.Cryptography.SHA256]::Create()
 while ($true) {
     $stamp = [DateTimeOffset]::Now
@@ -144,8 +205,53 @@ while ($true) {
             $reading=Read-Stage $frame (Find-Lcd $frame)
         } finally { $frame.Dispose() }
     } catch { $reading="INVALID - $($_.Exception.Message)" }
-    [pscustomobject]@{wall_time=$stamp.ToString('o'); stage_um=$(if ($reading -match '^\d+\.\d+$') { $reading }); status=$(if ($reading -like 'INVALID*') { $reading } else { 'decoded' }); image=$imageName} |
-        Export-Csv (Join-Path $out 'trace.csv') -Append -NoTypeInformation -ErrorAction Stop
-    Write-Host ("{0:HH:mm:ss.fff}  Z Stage (um)  {1}" -f (Get-Date),$reading)
+    $row = [ordered]@{
+        wall_time=$stamp.ToString('o')
+        stage_um=$(if ($reading -match '^\d+\.\d+$') { $reading })
+        status=$(if ($reading -like 'INVALID*') { $reading } else { 'decoded' })
+        image=$imageName
+    }
+    $axes = @{}
+    if ($Network) {
+        try {
+            if ($null -eq $scanner -and (Get-Date) -ge $nextScannerSearch) {
+                $nextScannerSearch = (Get-Date).AddSeconds(5)
+                $scanner = Find-ScannerControl
+            }
+            $scannerValue = Read-ScannerUm $scanner
+            if ($null -ne $scannerValue) { $axes['Piezo Z'] = $scannerValue }
+            else { $scanner = $null }
+        } catch { $scanner = $null }
+    }
+    $diskRow = [ordered]@{}
+    foreach ($key in $row.Keys) { $diskRow[$key]=$row[$key] }
+    if ($Network) { $diskRow['Piezo Z'] = $axes['Piezo Z'] }
+    [pscustomobject]$diskRow | Export-Csv (Join-Path $out 'trace.csv') -Append -NoTypeInformation -ErrorAction Stop
+    if ($Network) {
+        $sequence++
+        $row.seq = $sequence
+        $row.axes = $axes
+        $history.Enqueue($row)
+        if ($history.Count -gt 512) { [void]$history.Dequeue() }
+        for ($n=0; $n -lt 16 -and $udp.Available; $n++) {
+            $peer = [Net.IPEndPoint]::new([Net.IPAddress]::Any,0)
+            try {
+                $query = [Text.Encoding]::ASCII.GetString($udp.Receive([ref]$peer))
+                if ($query -notmatch '^LDA-XE/1 GET ([a-f0-9]{32}|-) ([0-9]{1,12})$') { continue }
+                $after = [long]$matches[2]
+                if ($matches[1] -ne $session) { $after = $sequence-1 }
+                $batch = @($history | Where-Object { $_.seq -gt $after } | Select-Object -First 12)
+                $packet = @{protocol='LDA-XE/1'; computer=$env:COMPUTERNAME; session=$session; latest=$sequence; rows=$batch}
+                $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $packet -Depth 6 -Compress))
+                [void]$udp.Send($bytes,$bytes.Length,$peer)
+            } catch [Net.Sockets.SocketException] { Write-Verbose $_ }
+        }
+    }
+    $line = "{0:HH:mm:ss.fff}  Z Stage (um)  {1}" -f (Get-Date),$reading
+    if ($Network) {
+        $piezo = if ($axes.ContainsKey('Piezo Z')) { $axes['Piezo Z'] } else { 'unavailable' }
+        $line += "    Z Scanner (um)  $piezo"
+    }
+    Write-Host $line
     Start-Sleep -Milliseconds 400
 }
