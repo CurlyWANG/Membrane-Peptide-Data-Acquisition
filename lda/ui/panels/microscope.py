@@ -12,8 +12,8 @@ from bisect import bisect_right
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QPixmap, QWindow
-from PySide6.QtWidgets import QFileDialog, QLabel, QMenu, QSizePolicy, QToolButton, QWidget
+from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtWidgets import QFileDialog, QLabel, QMenu, QSizePolicy, QToolButton
 
 from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher
 from ..theme import icon
@@ -27,13 +27,14 @@ class MicroscopePanel(Card):
         self.settings = settings
         self.watcher = FolderWatcher()
         self.current: Path | None = None
-        self.native = self.foreign = self.container = None
+        self.preview = None
+        self.preview_timer = QTimer(self, interval=80, timeout=self._preview_frame)
         self.contexts = []
         self.context_times = []
         self.remember_context()
         if sys.platform == "win32":
             self.live = QToolButton(text="NIS Live", checkable=True)
-            self.live.setToolTip("Attach the running NIS window. Use its exposure and Auto capture controls.")
+            self.live.setToolTip("Show a live copy of the NIS window. Use Auto and exposure in NIS.")
             self.live.clicked.connect(self.toggle_live)
             self.add_header_widget(self.live)
         b = self.add_tool(icon("folder", theme["text"]), "Image folder")
@@ -74,42 +75,53 @@ class MicroscopePanel(Card):
         if not checked:
             self.detach_live()
             return
-        from ...hardware.cameras.nis_window import NisWindow
+        if self.preview is not None:
+            return
         try:
-            self.native = NisWindow()
-            self.native.user.ShowWindow(self.native.hwnd, 9)  # SW_RESTORE before reparenting
-            self.foreign = QWindow.fromWinId(self.native.hwnd)
-            if self.foreign is None:
-                raise OSError("Windows did not provide an embeddable NIS window.")
-            self.container = QWidget.createWindowContainer(self.foreign, self)
-            self.body.insertWidget(0, self.container, 1)
-            self.view.hide()
-            self.container.show()
-            if not self.native.user.IsChild(int(self.window().winId()), self.native.hwnd):
-                raise OSError("Windows could not attach NIS. Use NIS beside this application.")
-            if self.watcher.folder:
-                self.status.setText(f"NIS connected · Auto → {self.watcher.folder.name}")
-            else:
-                self.status.setText("NIS connected · choose the NIS auto-save folder to archive photos.")
-        except (OSError, RuntimeError) as exc:
+            from ...hardware.cameras.nis_window import NisPreview
+            self.preview = NisPreview(self)
+            self.preview.start()
+        except (ImportError, OSError, RuntimeError) as exc:
+            self.detach_live()
+            self.status.setText(str(exc))
+            return
+        self.waiting_since = time.monotonic()
+        self.view.setText("Waiting for the NIS live image…")
+        self.status.setText("Starting NIS preview")
+        self.preview_timer.start()
+
+    def _preview_frame(self):
+        if self.preview is None:
+            return
+        try:
+            image = self.preview.frame()
+            if image.isNull():
+                if self.waiting_since is None:
+                    self.waiting_since = time.monotonic()
+                if time.monotonic() - self.waiting_since > 5:
+                    raise RuntimeError("No NIS frames. Restore the NIS window, select Live, then reconnect.")
+                return
+            if self.waiting_since is not None:
+                self.status.setText("NIS preview · exposure and Auto capture in NIS")
+                self.waiting_since = None
+            self.view.setPixmap(QPixmap.fromImage(image).scaled(
+                self.view.size(), Qt.KeepAspectRatio, Qt.FastTransformation))
+        except RuntimeError as exc:
             self.detach_live()
             self.status.setText(str(exc))
 
     def detach_live(self):
-        if self.foreign is not None:
-            self.foreign.setParent(None)
-            self.foreign.deleteLater()
-        if self.container is not None:
-            self.body.removeWidget(self.container)
-            self.container.hide()
-            self.container.deleteLater()
-        if self.native is not None:
-            self.native.restore()
-        self.native = self.foreign = self.container = None
+        self.preview_timer.stop()
+        preview, self.preview = self.preview, None
+        if preview is not None:
+            preview.stop()
+            preview.deleteLater()
         if hasattr(self, "live"):
             self.live.setChecked(False)
-        self.view.show()
+        self.view.clear()
         self._show_text()
+        if self.current is not None:
+            self.show_image(self.current)
 
     def _show_text(self):
         if self.watcher.folder:
@@ -130,9 +142,6 @@ class MicroscopePanel(Card):
 
     def _poll(self):
         self.remember_context()
-        if self.native is not None and not self.native.exists():
-            self.detach_live()
-            self.status.setText("NIS closed. Reopen it to reconnect.")
         for p in self.watcher.poll():
             self._import(p, watched=True)
 
@@ -174,6 +183,9 @@ class MicroscopePanel(Card):
 
     def show_image(self, path: Path):
         self.current = path
+        if self.preview is not None:
+            return
+        self._pix = None
         if path.suffix.lower() not in PREVIEW_EXT:
             self.view.setText(f"{path.name}\n(no preview for this format)")
             return
@@ -185,7 +197,7 @@ class MicroscopePanel(Card):
         self._fit()
 
     def _fit(self):
-        if getattr(self, "_pix", None) is not None and self.current is not None:
+        if self.preview is None and getattr(self, "_pix", None) is not None and self.current is not None:
             self.view.setPixmap(self._pix.scaled(self.view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def resizeEvent(self, e):

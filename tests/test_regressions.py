@@ -300,3 +300,33 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     assert event["pipette"] == 1
     assert event["recording"] is None
     panel.close()
+
+
+def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+    from lda.hardware.cameras.nis_window import NisPreview
+    from lda.ui.panels.microscope import MicroscopePanel
+    from lda.ui.theme import Theme
+
+    app = QApplication.instance() or QApplication([])
+    panel = MicroscopePanel(ws, Theme("light"), QSettings(str(tmp_path / "nis.ini"), QSettings.IniFormat))
+    frame = QImage(64, 48, QImage.Format_RGB32)
+    frame.fill(Qt.white)
+    monkeypatch.setattr(NisPreview, "start", lambda self: None)
+    monkeypatch.setattr(NisPreview, "frame", lambda self: frame)
+    for _ in range(3):
+        panel.toggle_live(True)
+        panel._preview_frame()
+        assert not panel.view.pixmap().isNull()
+        panel.detach_live()
+        assert panel.preview is None and not panel.preview_timer.isActive()
+        app.processEvents()
+
+    monkeypatch.setattr(NisPreview, "frame", lambda self: QImage())
+    panel.toggle_live(True)
+    panel.waiting_since = time.monotonic() - 6
+    panel._preview_frame()
+    assert panel.preview is None and "No NIS frames" in panel.status.text()
+    panel.close()
