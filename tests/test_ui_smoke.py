@@ -238,3 +238,47 @@ def test_sicm_front_panel_timing(tmp_path, monkeypatch):
         assert "Waiting for fresh data" in w.measure.sicm_timing.text()
     finally:
         w.close()
+
+
+def test_quick_defaults_are_explicit_and_survive_restart(tmp_path):
+    from PySide6.QtCore import QSettings, QTimer
+    from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QPushButton
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    def open_window():
+        ws = Workstation(default_profile(), data_root=tmp_path, library_dir=tmp_path / "lib")
+        return MainWindow(ws, QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat))
+
+    w = open_window()
+    try:
+        panels = w.quick.by_key
+        panels["bias"].target.setValue(75)
+        panels["iv"].by_dur.setChecked(True)
+        panels["iv"].dur.setValue(3)
+        panels["step"].ladder.setChecked(True)
+        panels["function"].freq.setValue(5)
+        panels["cycle"].table.item(0, 0).setText("-25")
+        expected = {}
+        for key, panel in panels.items():
+            def click_save():
+                dlg = app.activeModalWidget()
+                if key == "function":
+                    dlg.findChild(QDoubleSpinBox).setValue(45)
+                next(b for b in dlg.findChildren(QPushButton) if b.text() == "Set as default").click()
+            QTimer.singleShot(0, click_save)
+            panel.options()
+            expected[key] = panel.state()
+        panels["bias"].target.setValue(25)
+    finally:
+        w.close()
+    w = open_window()
+    try:
+        assert {key: p.state() for key, p in w.quick.by_key.items()} == expected
+        assert w.quick.by_key["function"].phase == 45
+        assert w.quick.by_key["bias"].target.value() == 75
+        assert not w.ws.output.armed and not w.ws.monitoring
+    finally:
+        w.close()

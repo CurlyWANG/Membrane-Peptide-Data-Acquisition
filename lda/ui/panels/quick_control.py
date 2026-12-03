@@ -5,7 +5,9 @@ never outputs anything; only Apply / ±Step / Return / Run do, and only while th
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+import json
+
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QRadioButton,
                                QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QWidget)
@@ -21,6 +23,9 @@ class QuickPanel(Card):
     key = ""
     title_text = ""
     trial_default = ""
+    numeric_fields = ()
+    choices = ()
+    toggles = ()
 
     def __init__(self, qc):
         super().__init__(self.title_text, margins=(8, 5, 8, 6), spacing=4)
@@ -155,17 +160,53 @@ class QuickPanel(Card):
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
+        save_default = bb.addButton("Set as default", QDialogButtonBox.ActionRole)
+        save_default.setToolTip("Use this panel’s current values the next time LDA Studio opens")
+        save_default.clicked.connect(lambda: dlg.done(2))
         f.addRow(bb)
-        if dlg.exec():
+        result = dlg.exec()
+        if result:
             self.trial_override = trial.currentData() or ""
             self.apply_options(widgets)
             self.changed()
+            if result == 2:
+                settings = self.qc.settings
+                settings.setValue(f"quick/defaults/{self.key}", json.dumps(self.state()))
+                settings.sync()
+                if settings.status() != settings.Status.NoError:
+                    self.flash("Could not save this panel’s default settings.")
 
     def state(self) -> dict:
-        return {"trial_override": self.trial_override}
+        state = {"trial_override": self.trial_override, "channel": self.channel_id}
+        for key in self.numeric_fields:
+            state[key] = getattr(self, key).value()
+        for key in self.choices:
+            state[key] = getattr(self, key).currentText()
+        for key in self.toggles:
+            state[key] = getattr(self, key).isChecked()
+        if self.record is not None:
+            state["record"] = self.record.isChecked()
+        return state
 
     def restore(self, d: dict):
         self.trial_override = d.get("trial_override", self.trial_override)
+        for key in self.numeric_fields:
+            if key in d:
+                widget = getattr(self, key)
+                with QSignalBlocker(widget):
+                    widget.setValue(d[key])
+        for key in self.choices:
+            widget = getattr(self, key)
+            with QSignalBlocker(widget):
+                widget.setCurrentText(d.get(key, widget.currentText()))
+        for key in self.toggles:
+            if d.get(key):
+                getattr(self, key).setChecked(True)
+        index = self.channel.findData(d.get("channel"))
+        if index >= 0:
+            self.channel.setCurrentIndex(index)
+        if self.record is not None and "record" in d:
+            self.record.setChecked(d["record"])
 
 
 def _preview(plot, p, rate, end_value=None):
@@ -178,6 +219,7 @@ def _preview(plot, p, rate, end_value=None):
 
 # ---------------------------------------------------------------------------
 class ManualBiasPanel(QuickPanel):
+    numeric_fields = ("target", "step", "ret")
     key, title_text = "bias", "Manual Bias"
 
     def __init__(self, qc):
@@ -236,6 +278,8 @@ class ManualBiasPanel(QuickPanel):
 
 # ---------------------------------------------------------------------------
 class IVPanel(QuickPanel):
+    numeric_fields = ("start", "end", "rate", "dur", "ret")
+    toggles = ("by_rate", "by_dur")
     key, title_text, trial_default = "iv", "I–V Sweep", "IV"
 
     def __init__(self, qc):
@@ -306,6 +350,9 @@ class IVPanel(QuickPanel):
 
 # ---------------------------------------------------------------------------
 class StepPanel(QuickPanel):
+    numeric_fields = ("start", "end", "inc", "dur", "ret")
+    choices = ("mode",)
+    toggles = ("pulse", "ramp", "ladder")
     key, title_text, trial_default = "step", "EP Step / Parameter Sweep", "EP"
 
     def __init__(self, qc):
@@ -407,6 +454,13 @@ class StepPanel(QuickPanel):
         self.ws.sweep.next() if d > 0 else self.ws.sweep.previous()
         self.update_trial()
 
+    def state(self):
+        return {**super().state(), "interval": self.ws.sweep.settings.interval}
+
+    def restore(self, d):
+        super().restore(d)
+        self.ws.sweep.settings.interval = d.get("interval", self.ws.sweep.settings.interval)
+
     def _settings_common(self):
         s = self.ws.sweep.settings
         s.record = bool(self.record.isChecked())
@@ -463,6 +517,8 @@ class StepPanel(QuickPanel):
 
 # ---------------------------------------------------------------------------
 class FunctionPanel(QuickPanel):
+    numeric_fields = ("amp", "offset", "freq", "dur", "cycles", "duty")
+    choices = ("shape",)
     key, title_text = "function", "Function Generator"
 
     def __init__(self, qc):
@@ -498,6 +554,13 @@ class FunctionPanel(QuickPanel):
         self.dur.valueChanged.connect(self._from_duration)
         self.cycles.valueChanged.connect(self._from_cycles)
         self.finish()
+
+    def state(self):
+        return {**super().state(), "phase": self.phase}
+
+    def restore(self, d):
+        super().restore(d)
+        self.phase = d.get("phase", self.phase)
 
     def _from_duration(self, *_):
         self.cycles.blockSignals(True)
@@ -541,6 +604,7 @@ class FunctionPanel(QuickPanel):
 
 # ---------------------------------------------------------------------------
 class CyclePanel(QuickPanel):
+    numeric_fields = ("cycles",)
     key, title_text = "cycle", "Voltage Cycling"
 
     def __init__(self, qc):
@@ -564,11 +628,23 @@ class CyclePanel(QuickPanel):
         self.cycles = self.row(2, "Cycles", ispin(1, 1, 100000), "")
         self.finish()
 
+    def state(self):
+        levels = [[self.table.item(r, c).text() for c in range(2)] for r in range(self.table.rowCount())]
+        return {**super().state(), "levels": levels, "end_behavior": self.end_behavior}
+
+    def restore(self, d):
+        super().restore(d)
+        self.end_behavior = d.get("end_behavior", self.end_behavior)
+        if "levels" in d:
+            self.table.setRowCount(0)
+            for level, duration in d["levels"]:
+                self._add(level, duration)
+
     def _add(self, v, d):
         r = self.table.rowCount()
         self.table.insertRow(r)
         for c, x in enumerate((v, d)):
-            it = QTableWidgetItem(f"{x:g}")
+            it = QTableWidgetItem(x if isinstance(x, str) else f"{x:g}")
             it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.table.setItem(r, c, it)
 
@@ -611,6 +687,7 @@ class QuickControl(QScrollArea):
         self.lay.setContentsMargins(5, 5, 5, 5)
         self.lay.setSpacing(5)
         self._layout_key = None
+        self._defaults_loaded = False
         self.panels = [cls(self) for cls in PANELS]
         vis = settings.value("quick/visible")
         visible = set(vis.split(",")) if isinstance(vis, str) else DEFAULT_VISIBLE
@@ -671,6 +748,15 @@ class QuickControl(QScrollArea):
     def configure(self, profile):
         for p in self.panels:
             p.configure(profile)
+            if not self._defaults_loaded:
+                saved = self.settings.value(f"quick/defaults/{p.key}")
+                if saved:
+                    try:
+                        p.restore(json.loads(saved))
+                        p._channel_changed()
+                    except (ValueError, TypeError, AttributeError, OverflowError):
+                        p.flash("Could not load this panel’s default settings.")
+        self._defaults_loaded = True
         self._arrange()
 
     def update_state(self):
