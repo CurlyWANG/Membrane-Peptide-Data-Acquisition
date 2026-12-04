@@ -1,13 +1,13 @@
 """Bottom tabs other than Quick Control: Protocol Builder, Protocol Library, Recording, Metadata."""
 from __future__ import annotations
 
-import os
+from datetime import datetime
 from pathlib import Path
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout,
+from PySide6.QtWidgets import (QTableWidget, QTableWidgetItem, QProgressBar, QHeaderView, QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
@@ -29,6 +29,8 @@ def _form():
 
 # ===========================================================================
 class BuilderTab(QWidget):
+    stored = Signal(str)
+
     def __init__(self, ws, theme, parent=None):
         super().__init__(parent)
         self.ws, self.theme = ws, theme
@@ -202,6 +204,7 @@ class BuilderTab(QWidget):
     def _store(self):
         p = self.current()                      # exactly what Run would execute
         self.ws.library.save(p)
+        self.stored.emit(p.name)
         self.protocol = p
         self.refresh_names()
         self.msg.setText("")
@@ -335,6 +338,7 @@ class BuilderTab(QWidget):
 
 # ===========================================================================
 class LibraryTab(QWidget):
+    refreshed = Signal()
     open_in_builder = Signal(object)
     run_protocol = Signal(object)
 
@@ -349,6 +353,9 @@ class LibraryTab(QWidget):
         self.list = QListWidget()
         self.list.itemDoubleClicked.connect(lambda *_: self._open())
         self.list.currentRowChanged.connect(self._show)
+        self.search = QLineEdit(placeholderText="Filter protocols…")
+        self.search.textChanged.connect(self._filter)
+        card.body.addWidget(self.search)
         card.body.addWidget(self.list, 1)
         card.setToolTip(str(self.lib.folder))
         lay.addWidget(card, 3)
@@ -384,6 +391,14 @@ class LibraryTab(QWidget):
             self.list.addItem(it)
             if n == select:
                 self.list.setCurrentItem(it)
+
+        self._filter(self.search.text())
+        self.refreshed.emit()
+
+    def _filter(self, text):
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            item.setHidden(text.casefold() not in item.text().casefold())
 
     def _name(self):
         it = self.list.currentItem()
@@ -475,6 +490,7 @@ class LibraryTab(QWidget):
 # ===========================================================================
 class RecordingTab(QWidget):
     open_file = Signal(object)
+    files_requested = Signal()
 
     def __init__(self, ws, theme, parent=None):
         super().__init__(parent)
@@ -508,18 +524,29 @@ class RecordingTab(QWidget):
         st = Card("Current recording")
         self.status = label("", "", wrap=True)
         st.body.addWidget(self.status)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.hide()
+        st.body.addWidget(self.progress)
         st.body.addStretch(1)
         lay.addWidget(st, 2)
         files = Card("Files of this pipette")
-        self.files = QListWidget()
-        self.files.itemDoubleClicked.connect(lambda it: self.open_file.emit(Path(it.data(256))))
+        self.files = QTableWidget(0, 6)
+        self.files.setHorizontalHeaderLabels(["File", "Type", "Label", "Duration", "Size", "Time"])
+        self.files.verticalHeader().hide()
+        self.files.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.files.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.files.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.files.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.files.cellDoubleClicked.connect(lambda row, col: self._open_row(row))
         files.body.addWidget(self.files, 1)
         fb = QHBoxLayout()
-        o_b, f_b, r_b = QPushButton("Open in Data Viewer"), QPushButton("Show folder"), QPushButton("Refresh")
-        o_b.clicked.connect(lambda: self.files.currentItem() and self.open_file.emit(Path(self.files.currentItem().data(256))))
+        o_b, f_b = QPushButton("Open in Data"), QPushButton("Show folder")
+        o_b.clicked.connect(lambda: self._open_row(self.files.currentRow()))
         f_b.clicked.connect(self._show_folder)
-        r_b.clicked.connect(self.refresh_files)
-        for b in (o_b, f_b, r_b):
+        for b in (o_b, f_b):
             fb.addWidget(b)
         fb.addStretch(1)
         files.body.addLayout(fb)
@@ -542,14 +569,30 @@ class RecordingTab(QWidget):
 
     def refresh_files(self):
         self._preview_key = None
-        self.files.clear()
-        folder = self.ws.experiment.folder()
-        if not folder.exists():
-            return
-        for p in sorted(folder.glob("*.tdms"), key=os.path.getmtime, reverse=True)[:200]:
-            it = QListWidgetItem(f"{p.name}    {p.stat().st_size / 1e6:.1f} MB")
-            it.setData(256, str(p))
-            self.files.addItem(it)
+        self.files_requested.emit()
+
+    def _open_row(self, row):
+        if row >= 0:
+            self.open_file.emit(Path(self.files.item(row, 0).data(Qt.UserRole)))
+
+    def display_files(self, rows):
+        current = self.files.item(self.files.currentRow(), 0)
+        selected = current.data(Qt.UserRole) if current else None
+        self.files.setRowCount(len(rows))
+        active = self.ws.recording.active
+        for i, row in enumerate(rows):
+            duration = fmt_duration(row.duration) if row.duration is not None else "—"
+            if active and active.path == row.path:
+                duration = "Recording…"
+            values = (row.path.name, row.trial, row.label, duration, f"{row.size/1e6:.1f} MB", row.clock)
+            for j, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setToolTip(str(value))
+                if j == 0:
+                    item.setData(Qt.UserRole, str(row.path))
+                self.files.setItem(i, j, item)
+            if str(row.path) == selected:
+                self.files.selectRow(i)
 
     def _show_folder(self):
         folder = self.ws.experiment.folder()
@@ -559,13 +602,17 @@ class RecordingTab(QWidget):
     def update_state(self):
         rec = self.ws.recording.active
         last = self.ws.recording.last_session
+        self.progress.setVisible(bool(rec and rec.end_sample is not None and rec.start_sample is not None))
         if rec is not None:
+            if rec.end_sample is not None and rec.start_sample is not None:
+                self.progress.setValue(round(1000 * rec.queued_samples / max(1, rec.end_sample - rec.start_sample)))
             progress = ""
             if rec.series and rec.start_sample is not None:
                 index = rec.series.writer_index
                 progress = f"File {index + 1} of {rec.series.count} · "
             self.status.setText(f"{progress}Recording {rec.name}\nOwner: {rec.owner}   Mode: {rec.mode}\n"
                                 f"Duration {fmt_duration(rec.duration())}   {rec.queued_samples:,} samples\n"
+                                f"Started {datetime.fromtimestamp(rec.created):%H:%M:%S}   Dropped {self.ws.recording.dropped_samples:,}\n"
                                 f"Data integrity: {rec.integrity}")
         else:
             key = (self.ws.trial_type, self.ws.experiment.trial_label, self.ws.experiment.simulated)

@@ -379,7 +379,7 @@ def test_data_overview_after_amplifier_change(tmp_path):
         w.open_in_viewer(path)
         for _ in range(100):
             QTest.qWait(20)
-            if w.viewer.overview_key == path:
+            if w.viewer.overview_key == path and w.data_files.currentItem() is not None:
                 break
         assert w.viewer.overview_key == path
         assert ws.monitoring
@@ -390,3 +390,37 @@ def test_data_overview_after_amplifier_change(tmp_path):
         ws.stop_monitoring()
         w.close()
         app.processEvents()
+
+
+def test_file_browser_groups_pipettes_and_reads_other_experiment(tmp_path):
+    from lda.ui.panels.recording_files import RecordingFiles
+    from lda.storage.file_manager import ExperimentManager
+    from nptdms import RootObject, TdmsWriter
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    em = ExperimentManager(tmp_path, simulated=True)
+
+    def save():
+        em.save()
+        path = em.next_file("IV")
+        with TdmsWriter(path) as writer:
+            writer.write_segment([RootObject({"trial_type": "IV", "trial_label": "bare",
+                                             "sample_count": 2500, "sample_rate": 5000})])
+        return path
+
+    first = save()
+    em.new_pipette()
+    second = save()
+    other = ExperimentManager(tmp_path, simulated=True)
+    other.metadata["experiment"]["id"] = "Other"
+    other.save()
+    catalog = RecordingFiles(app)
+    try:
+        _, _, experiments, groups = catalog._read(second.parent, em.experiment_id, None, True)
+        assert set(experiments.values()) == {em.experiment_id, "Other"}
+        assert groups[first.parent][0].duration == 0.5
+        assert groups[second.parent][0].label == "bare"
+        assert {row.path for rows in groups.values() for row in rows} == {first, second}
+    finally:
+        catalog.shutdown()

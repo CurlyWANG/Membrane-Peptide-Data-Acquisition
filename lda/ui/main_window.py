@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QMenu, QGridLayout, QListWidget, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+from PySide6.QtWidgets import (QMenu, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -31,6 +31,7 @@ from .panels.event_log import EventLogPanel
 from .panels.measurements import MeasurementsPanel
 from .panels.microscope import MicroscopePanel
 from .panels.psd import PsdTab
+from .panels.recording_files import RecordingFiles
 from .panels.quick_control import QuickControl
 from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
@@ -82,11 +83,15 @@ class MainWindow(QMainWindow):
         self.viewer = DataViewer(self.theme, embedded=True)
         self.data_page = QSplitter(Qt.Horizontal)
         self.data_files = QListWidget()
-        self.data_files.setAccessibleName("Current pipette files")
-        self.data_files.itemClicked.connect(lambda item: self.open_in_viewer(Path(item.data(Qt.UserRole))))
-        self.data_files.itemActivated.connect(lambda item: self.open_in_viewer(Path(item.data(Qt.UserRole))))
+        self.data_files.setAccessibleName("Experiment files grouped by pipette")
+        self.data_files.itemClicked.connect(self._open_data_item)
+        self.data_files.itemActivated.connect(self._open_data_item)
         file_card = Card("Files")
-        self.data_filter = QLineEdit(placeholderText="Filter current pipette files…")
+        self.data_experiment = QComboBox()
+        self.data_experiment.setAccessibleName("Browse experiment")
+        self.data_experiment.activated.connect(lambda _: self._refresh_data_files())
+        file_card.body.addWidget(self.data_experiment)
+        self.data_filter = QLineEdit(placeholderText="Filter filenames, trial types or labels…")
         self.data_filter.textChanged.connect(self._filter_data_files)
         file_card.body.addWidget(self.data_filter)
         file_card.body.addWidget(self.data_files, 1)
@@ -97,6 +102,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.data_page)
         root.addWidget(self.stack, 1)
         self.setCentralWidget(central)
+        self.file_catalog = RecordingFiles(self)
+        self.file_catalog.ready.connect(self._show_recording_files)
+        self.recording_tab.files_requested.connect(self._refresh_data_files)
         self._build_statusbar()
         self._build_menus()
         if settings.value("sicm/auto", False, type=bool):
@@ -324,6 +332,8 @@ class MainWindow(QMainWindow):
         self.library_tab = LibraryTab(ws, t)
         self.library_tab.open_in_builder.connect(self._open_in_builder)
         self.library_tab.run_protocol.connect(self._run_saved)
+        self.builder.stored.connect(self.library_tab.refresh)
+        self.library_tab.refreshed.connect(self.builder.refresh_names)
         self.recording_tab = RecordingTab(ws, t)
         self.recording_tab.open_file.connect(self.open_in_viewer)
         self.metadata_tab = MetadataTab(ws, t)
@@ -456,6 +466,8 @@ class MainWindow(QMainWindow):
                 sb.addWidget(lab)
         self.stage_label = QLabel()
         sb.addWidget(self.stage_label)
+        self.file_version = QLabel()
+        sb.addPermanentWidget(self.file_version)
 
     def _build_menus(self):
         mb = self.main_menu
@@ -606,15 +618,57 @@ class MainWindow(QMainWindow):
             self._refresh_data_files()
 
     def _refresh_data_files(self):
+        exp = self.ws.experiment
+        browse = self.stack.currentWidget() is self.data_page
+        root = self.data_experiment.currentData() if browse else None
+        self.file_catalog.load(exp.folder(), exp.experiment_id, Path(root) if root else None, browse)
+
+    def _show_recording_files(self, result):
+        current, root, experiments, groups = result
+        if current != self.ws.experiment.folder():
+            return
+        if current in groups:
+            self.recording_tab.display_files(groups[current])
+        if self.stack.currentWidget() is not self.data_page:
+            return
+        self.data_experiment.clear()
+        for folder, name in sorted(experiments.items(), key=lambda pair: str(pair[1])):
+            self.data_experiment.addItem(str(name), str(folder))
+        self.data_experiment.setCurrentIndex(self.data_experiment.findData(str(root)))
         self.data_files.clear()
-        for i in range(self.recording_tab.files.count()):
-            self.data_files.addItem(self.recording_tab.files.item(i).clone())
+        selected = self.viewer.file.path if self.viewer.file else None
+        for folder, rows in groups.items():
+            if folder.parent != root or not rows:
+                continue
+            header = QListWidgetItem(f"{folder.name.split('__')[0]} · {len(rows)} files")
+            header.setFlags(Qt.NoItemFlags)
+            self.data_files.addItem(header)
+            for row in rows:
+                detail = " · ".join(str(value) for value in (row.trial, row.label,
+                                    fmt_duration(row.duration) if row.duration is not None else "",
+                                    f"{row.size/1e6:.1f} MB", row.clock) if value)
+                item = QListWidgetItem(f"{row.path.name}\n{detail}")
+                item.setData(Qt.UserRole, str(row.path))
+                item.setToolTip(str(row.path))
+                self.data_files.addItem(item)
+                if row.path == selected:
+                    self.data_files.setCurrentItem(item)
         self._filter_data_files(self.data_filter.text())
 
     def _filter_data_files(self, text):
+        header, matches = None, 0
         for row in range(self.data_files.count()):
             item = self.data_files.item(row)
-            item.setHidden(text.casefold() not in item.text().casefold())
+            if not item.data(Qt.UserRole):
+                if header:
+                    header.setHidden(matches == 0)
+                header, matches = item, 0
+            else:
+                visible = text.casefold() in item.text().casefold()
+                item.setHidden(not visible)
+                matches += int(visible)
+        if header:
+            header.setHidden(matches == 0)
 
     def _tab_changed(self, _i):
         self.panel_nav.setVisible(self.tabs.currentWidget() is self.quick)
@@ -623,12 +677,17 @@ class MainWindow(QMainWindow):
         if self.tabs.currentWidget() is self.metadata_tab:
             self.metadata_tab.load()
 
+    def _open_data_item(self, item):
+        path = item.data(Qt.UserRole)
+        if path:
+            self.open_in_viewer(Path(path))
+
     def open_in_viewer(self, path: Path):
         if self.stack.currentWidget() is not self.data_page:
             self.navigate("data")
         path = Path(path)
         for index in range(self.data_files.count()):
-            if Path(self.data_files.item(index).data(Qt.UserRole)) == path:
+            if self.data_files.item(index).data(Qt.UserRole) == str(path):
                 self.data_files.setCurrentRow(index)
                 break
         if self.viewer.file is None or self.viewer.file.path != path:
@@ -836,6 +895,7 @@ class MainWindow(QMainWindow):
             self._experiment_changed()
 
     def _experiment_changed(self):
+        self.data_experiment.clear()
         self.microscope.remember_context()
         self.session.refresh()
         self.quick.file_names.clear()
@@ -908,8 +968,6 @@ class MainWindow(QMainWindow):
             self.quick.file_names.clear()
             self.session.update_next()
             self.recording_tab.refresh_files()
-            if self.stack.currentWidget() is self.data_page:
-                self._refresh_data_files()
 
     def _update_ui(self):
         recorder = self.ws.recording
@@ -1010,6 +1068,10 @@ class MainWindow(QMainWindow):
         self.st["hw"].setText(_dot(col, dev))
         amp = p.amplifier
         self.st["amp"].setText(f"{amp.model} · α {amp.alpha:g} · {amp.filter_khz:g} kHz")
+        file = self.viewer.file if self.stack.currentWidget() is self.data_page else None
+        self.file_version.setVisible(bool(file))
+        if file:
+            self.file_version.setText(f"Recorded with {file.props.get('app_version', 'unknown')} · {file.props.get('app_commit', 'unknown')}")
         self.st["camera"].setText("NIS · watching" if self.microscope.watcher.folder else "NIS · no folder")
         self.st["rate"].setText(f"{p.sample_rate/1000:g} kS/s")
         backlog = ws.backend.input_backlog() if (mon and ws.backend) else 0
@@ -1070,5 +1132,6 @@ class MainWindow(QMainWindow):
         if ws.recording.stage_trace:
             ws.recording.stage_trace.close()
         self.microscope.detach_live()
+        self.file_catalog.shutdown()
         self.viewer.close()
         super().closeEvent(e)
