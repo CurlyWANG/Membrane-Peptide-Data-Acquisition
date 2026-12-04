@@ -2,7 +2,15 @@
 
 - 版本号规则、发布步骤、回退方法见 [docs/VERSIONING.md](docs/VERSIONING.md)。
 - 日期为美东时间。每个版本都有对应的 git 标签 `v<版本号>`。git 历史从 1.0.0-alpha.3 开始，alpha.1 和 alpha.2 只有文字记录。
-- 每个版本的"验证情况"写明这一版实际测试过什么。**到目前为止所有版本都没有在 PCI-6281 真实硬件上运行过。**
+- 每个版本的"验证情况"写明这一版实际测试过什么。用户已在实验室 Windows 电脑上运行 alpha.33。各版本的真机验收以对应版本记录为准。
+
+## [1.0.0-alpha.34] — 2026-12-04
+
+- Quick Control 点选跳转后高亮对应卡片。Panels → Reorder panels… 可以上下移动各卡并保存顺序，卡片标题取消拖动。
+- 采集状态条的标题与空白处可触发该段当前可用的操作。Output 与 Zero 之间增加分隔线，Run Protocol 保留独立菜单箭头。
+- Experiment 和 Label 加宽，顶栏五个字段按同一行对齐。Live / History / PSD 使用同一种按钮。设置入口统一为有齿轮廓图标。
+- Manual Bias 设置新增命令历史窗口（1–600 秒，初始 60 秒）。OK 立即更新显示，Set as default 保存下次启动用的时长。
+- Detection 新文件按“浓度、肽名、Label”排列。例：`0003-Detection 0.5 uM Alamethicin Inside Pipette-000.tdms`。文件夹与 TDMS 元数据保留原单位。
 
 ## [1.0.0-alpha.33] — 2026-12-04
 

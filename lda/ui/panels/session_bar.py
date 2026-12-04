@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QInputDialog, QLineEdit, QSpinBox, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QInputDialog, QLineEdit, QSizePolicy, QSpinBox, QWidget
 
 from ..widgets.common import caption, vsep
 
@@ -27,15 +27,17 @@ class SessionBar(QWidget):
         self.setObjectName("sessionBar")
         self.ws = ws
         self.recent_ids = list(recent_ids or [])
-        lay = QHBoxLayout(self)
+        lay = QGridLayout(self)
         lay.setContentsMargins(8, 2, 8, 2)
-        lay.setSpacing(7)
+        lay.setHorizontalSpacing(7)
+        lay.setVerticalSpacing(2)
+        lay.setAlignment(Qt.AlignVCenter)
 
         self.exp = QComboBox()
         self.exp.setEditable(True)
         self.exp.setMinimumContentsLength(10)
         self.exp.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.exp.setMinimumWidth(150)
+        self.exp.setMinimumWidth(190)
         self.exp.setToolTip("Experiment ID (folder name). Type a new ID or pick a recent one.")
         self.exp.lineEdit().editingFinished.connect(self._exp_edited)
         self.exp.activated.connect(lambda _i: self._exp_edited())
@@ -44,6 +46,8 @@ class SessionBar(QWidget):
                             "peptide details are kept, pipette-specific fields are cleared.")
         self.pip.valueChanged.connect(self._pip_changed)
         self.trial = QComboBox()
+        self.trial.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.trial.setMinimumContentsLength(5)
         self.trial.setToolTip("Recording type · AP = Approach, LT = Lift, DT = Detection")
         self.trial.activated.connect(self._trial_selected)
         self.trial_no = PadSpin(3, 0)
@@ -52,25 +56,21 @@ class SessionBar(QWidget):
         self.trial_no.valueChanged.connect(self._trial_no_changed)
         self.trial_label = QLineEdit()
         self.trial_label.setPlaceholderText("e.g. bare, 1st site")
-        self.trial_label.setToolTip("Optional text after the trial type in the recording filename")
+        self.trial_label.setToolTip("Optional text at the end of the trial name, before the file number")
         self.trial_label.textChanged.connect(self._label_changed)
-        def field(title, widget, stretch=0):
-            pair = QVBoxLayout()
-            pair.setSpacing(0)
+        self.exp.setMaximumWidth(240)
+        self.trial_label.setMinimumWidth(190)
+        for column, title, widget in ((0, "Experiment", self.exp), (1, "Pipette", self.pip),
+                                      (3, "Trial type", self.trial), (4, "Trial", self.trial_no),
+                                      (5, "Label", self.trial_label)):
             label = caption(title)
             label.setBuddy(widget)
-            pair.addWidget(label)
-            pair.addWidget(widget, 1)
-            lay.addLayout(pair, stretch)
-
-        self.exp.setMaximumWidth(290)
-        field("Experiment", self.exp, 2)
-        field("Pipette", self.pip)
-        lay.addWidget(vsep())
-        field("Trial type", self.trial)
-        field("Trial", self.trial_no)
-        self.trial_label.setMinimumWidth(self.trial_label.fontMetrics().horizontalAdvance("e.g. bare, 1st site") + 28)
-        field("Label", self.trial_label, 3)
+            lay.addWidget(label, 0, column)
+            widget.setSizePolicy(widget.sizePolicy().horizontalPolicy(), QSizePolicy.Preferred)
+            lay.addWidget(widget, 1, column)
+        lay.addWidget(vsep(), 0, 2, 2, 1)
+        lay.setColumnStretch(0, 1)
+        lay.setColumnStretch(5, 1)
         self.refresh()
 
     def refresh(self):

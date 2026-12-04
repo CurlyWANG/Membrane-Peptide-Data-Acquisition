@@ -185,9 +185,12 @@ class ExperimentManager:
     def _next(self, folder, trial, db=None):
         seq, number = self._numbers(folder, trial, db)
         name = TRIAL_NAMES.get(trial, trial)
-        parts = [name, self.trial_label.strip()]
+        parts = [name]
         if name == "Detection":
-            parts.append(self._concentration())
+            concentration = self._concentration()
+            parts.append(re.sub(r"[µμ]M$", "uM", concentration))
+            parts.append(str(self.metadata["peptide"].get("type") or "").strip())
+        parts.append(self.trial_label.strip())
         caption = " ".join(v for v in parts if v)
         stem = _safe_name(self.file_pattern.format(trial=caption, n=number, pipette=self.pipette,
                                                    experiment=self.experiment_id))

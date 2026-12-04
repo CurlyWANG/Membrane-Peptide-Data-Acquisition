@@ -2,9 +2,9 @@
 import pytest
 
 pytest.importorskip('PySide6')
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QListWidget, QPushButton
 
 
 def settle(app):
@@ -278,6 +278,10 @@ def test_experiment_layout_at_lab_resolution(window, size):
     app, w = window
     w.resize(*size)
     settle(app)
+    fields = [w.session.exp, w.session.pip, w.session.trial, w.session.trial_no, w.session.trial_label]
+    assert len({(field.y(), field.height()) for field in fields}) == 1
+    assert min(w.session.exp.width(), w.session.trial_label.width()) >= 190
+    assert len({(b.y(), b.height()) for b in (w.plots.live_b, w.plots.hist_b, w.psd_full)}) == 1
     for scroll in (w.experiment_scroll, w.control_scroll, w.quick):
         assert scroll.horizontalScrollBar().maximum() == 0
         assert scroll.verticalScrollBar().maximum() == 0
@@ -293,7 +297,23 @@ def test_experiment_layout_at_lab_resolution(window, size):
     assert w.tabs.currentWidget() is w.quick
     cycle = w.quick.by_key["cycle"]
     w.quick._toggle(cycle, True)
-    w.quick.move_panel(cycle, w.quick.iv)
+    settle(app)
+    w.quick.jump_buttons["cycle"].click()
+    settle(app)
+    assert w.quick.jump_buttons["cycle"].isChecked()
+
+    def reorder():
+        dialog = app.activeModalWidget()
+        items = dialog.findChild(QListWidget)
+        items.setCurrentRow(4)
+        up = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Move up")
+        for _ in range(3):
+            up.click()
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+
+    QTimer.singleShot(0, reorder)
+    menu = w.quick.panels_menu(w)
+    next(action for action in menu.actions() if action.text() == "Reorder panels…").trigger()
     settle(app)
     visible = [p for p in w.quick.panels if p.isVisible()]
     assert len({p.y() for p in visible}) == 1
@@ -307,3 +327,40 @@ def test_experiment_layout_at_lab_resolution(window, size):
     assert w.page_stop.isVisible()
     w.navigate("data")
     assert w.page_stop.isVisible()
+
+
+def test_strip_padding_uses_the_current_action_once(window):
+    from PySide6.QtTest import QSignalSpy
+    app, w = window
+    w.resize(1536, 824)
+    settle(app)
+
+    def click_padding(tile):
+        point = QPoint(3, 3)
+        assert tile.childAt(point) is None
+        QTest.mouseClick(tile, Qt.LeftButton, pos=point)
+        w._update_ui()
+        settle(app)
+
+    arm = QSignalSpy(w.arm_b.clicked)
+    click_padding(w.output_tile)
+    assert arm.count() == 0
+    click_padding(w.input_tile)
+    assert w.ws.monitoring
+    click_padding(w.output_tile)
+    assert arm.count() == 1 and w.ws.output.armed
+    zero = QSignalSpy(w.zero_b.clicked)
+    click_padding(w.zero_tile)
+    assert zero.count() == 1 and w.ws.output.armed
+    record = QSignalSpy(w.record_b.clicked)
+    click_padding(w.record_tile)
+    assert record.count() == 1 and w.ws.recording.active is not None
+    run = QSignalSpy(w.run_b.clicked)
+    stop = QSignalSpy(w.stopp_b.clicked)
+    click_padding(w.protocol_tile)
+    assert run.count() == 1 and w.ws.protocols.active
+    click_padding(w.protocol_tile)
+    assert stop.count() == 1 and run.count() == 1
+    QTest.mouseClick(w.record_b, Qt.LeftButton)
+    assert record.count() == 2
+    w.stop_all()

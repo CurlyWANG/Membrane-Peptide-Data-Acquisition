@@ -227,14 +227,15 @@ def test_pipette_recording_names(tmp_path):
             ("IV", "bare", "0000-IV bare-000"),
             ("AP", "1st site", "0001-Approach 1st site-000"),
             ("LT", "", "0002-Lift-000"),
-            ("IV", "sealed", "0003-IV sealed-001")]:
+            ("DT", "Inside Pipette", "0003-Detection 0.5 uM Alamethicin Inside Pipette-000"),
+            ("IV", "sealed", "0004-IV sealed-001")]:
         em.trial_label = label
         assert em.next_file(trial) == em.claim_file(trial) == folder / (name + ".tdms")
     md["peptide"]["concentration"] = "0.1"
     em.update(md)
     other = ExperimentManager(tmp_path)
     other.restore(em.state())
-    assert other.claim_file("DT") == folder / "0004-Detection 0.1 µM-000.tdms"
+    assert other.claim_file("DT") == folder / "0005-Detection 0.1 uM Alamethicin-001.tdms"
     em.new_pipette()
     assert em.next_file("IV").parent != folder
     assert em.next_file("IV").name == "0000-IV-000.tdms"

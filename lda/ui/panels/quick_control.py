@@ -10,11 +10,10 @@ import json
 
 import numpy as np
 
-from PySide6.QtGui import QDrag
-from PySide6.QtCore import QEvent, QMimeData, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QRadioButton,
-                               QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QWidget)
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+                               QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QMenu, QPushButton, QRadioButton,
+                               QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, cycling, function_wave, iv_sweep
@@ -46,12 +45,6 @@ class QuickPanel(Card):
         self.channel.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.channel.setMinimumContentsLength(10)
         self._hl.addWidget(self.channel)
-        self.setAcceptDrops(True)
-        self.drag_start = None
-        for handle in (self.title, self.header):
-            handle.installEventFilter(self)
-            handle.setCursor(Qt.OpenHandCursor)
-            handle.setToolTip("Drag to reorder panels")
         self.body.addLayout(self.grid)
         self.msg = QLabel("", objectName="errorText")
         self.msg.setWordWrap(True)
@@ -60,33 +53,6 @@ class QuickPanel(Card):
         self.add_tool(icon("gear", self.theme["muted"]), "Panel options", self.options)
         self.run_b = None
         self.record = None
-
-    def eventFilter(self, obj, event):
-        if obj in (self.title, self.header):
-            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
-                self.drag_start = event.globalPosition().toPoint()
-            elif event.type() == QEvent.MouseMove and self.drag_start is not None and event.buttons() & Qt.LeftButton:
-                if (event.globalPosition().toPoint() - self.drag_start).manhattanLength() >= QApplication.startDragDistance():
-                    self.drag_start = None
-                    drag = QDrag(self)
-                    mime = QMimeData()
-                    mime.setData("application/x-lda-panel", self.key.encode())
-                    drag.setMimeData(mime)
-                    drag.exec(Qt.MoveAction)
-                    return True
-            elif event.type() == QEvent.MouseButtonRelease:
-                self.drag_start = None
-        return super().eventFilter(obj, event)
-
-    def dragEnterEvent(self, event):
-        if event.source() in self.qc.panels:
-            event.acceptProposedAction()
-
-    def dropEvent(self, event):
-        source = event.source()
-        if source in self.qc.panels:
-            self.qc.move_panel(source, self)
-            event.acceptProposedAction()
 
     # ---- layout helpers -----------------------------------------------------
     def row(self, r, label, widget, unit=None, col=0, span=1):
@@ -283,10 +249,11 @@ class QuickPanel(Card):
 
 def _value_ticks(plot, values):
     """Label only the lowest and highest level (and 0 between them): enough to read a preview."""
-    vals = [float(v) for v in values if v == v]
-    if not vals:
+    vals = np.asarray(values, dtype=float)
+    vals = vals[np.isfinite(vals)]
+    if not vals.size:
         return
-    lo, hi = min(vals), max(vals)
+    lo, hi = float(vals.min()), float(vals.max())
     ticks = [(lo, f"{lo:.3g}"), (hi, f"{hi:.3g}")]
     if lo < 0 < hi and min(abs(lo), abs(hi)) > 0.12 * (hi - lo):
         ticks.append((0.0, "0"))
@@ -322,10 +289,11 @@ def _preview(plot, protocol, rate, end_value=None):
 class ManualBiasPanel(QuickPanel):
     numeric_fields = ("target", "step", "ret")
     key, title_text = "bias", "Manual Bias"
+    max_history_seconds = 600
 
     def __init__(self, qc):
         super().__init__(qc)
-        self.samples = deque(maxlen=1500)
+        self.samples = deque()
         self.history_key = None
         self.target = spin(0.0, decimals=1, width=66)
         self.target.setAccessibleName("Command voltage")
@@ -353,9 +321,7 @@ class ManualBiasPanel(QuickPanel):
             presets.addWidget(button)
         self.body.addLayout(presets)
         self.add_preview()
-        self.plot.setXRange(-60, 0, padding=0)
-        self.plot.getAxis("bottom").setTicks([[(-60, "−60 s"), (0, "now")]])
-        self.plot.setTitle("Command · last 60 s", color=self.theme["muted"], size="8pt")
+        self.set_history_window(60)
         self.plot.setToolTip("Command at each display refresh, in channel units")
         footer = QHBoxLayout()
         self.limits = QLabel(objectName="muted")
@@ -363,6 +329,38 @@ class ManualBiasPanel(QuickPanel):
         footer.addWidget(self.apply_b)
         self.body.addLayout(footer)
         self.body.addWidget(self.msg)
+
+    def extra_options(self, form):
+        duration = ispin(self.history_seconds, 1, self.max_history_seconds, "s")
+        form.addRow("Command history window", duration)
+        return {"history_seconds": duration}
+
+    def apply_options(self, widgets):
+        self.set_history_window(widgets["history_seconds"].value())
+
+    def state(self):
+        return {**super().state(), "history_seconds": self.history_seconds}
+
+    def restore(self, settings):
+        super().restore(settings)
+        self.set_history_window(settings.get("history_seconds", 60))
+
+    def set_history_window(self, seconds):
+        self.history_seconds = max(1, min(int(seconds), self.max_history_seconds))
+        span = self.history_seconds
+        self.plot.setXRange(-span, 0, padding=0)
+        self.plot.getAxis("bottom").setTicks([[(-span, f"−{span} s"), (0, "now")]])
+        self.plot.setTitle(f"Command · last {span} s", color=self.theme["muted"], size="8pt")
+        self._draw_history()
+
+    def _draw_history(self):
+        if self.samples:
+            points = np.asarray(self.samples)
+            now = points[-1, 0]
+            start = points[:, 0].searchsorted(now - self.history_seconds)
+            visible = points[start:]
+            self.plot.curve.setData(visible[:, 0] - now, visible[:, 1], connect="finite")
+            _value_ticks(self.plot, visible[:, 1])
 
     def _ret_label(self, v):
         self.ret_b.setToolTip(f"Return to {v:g} {self.unit}")
@@ -400,11 +398,9 @@ class ManualBiasPanel(QuickPanel):
         if self.ws.monitoring and (not self.samples or now > self.samples[-1][0]):
             value = self.ws.output_value(self.channel_id)
             self.samples.append((now, np.nan if value is None else value))
-            while self.samples and self.samples[0][0] < now - 60:
+            while self.samples and self.samples[0][0] < now - self.max_history_seconds:
                 self.samples.popleft()
-            points = np.asarray(self.samples)
-            self.plot.curve.setData(points[:, 0] - now, points[:, 1], connect="finite")
-            _value_ticks(self.plot, points[:, 1])
+            self._draw_history()
         busy = active and self.ws.protocols.run.protocol.output_channel == self.channel_id
         for w in (self.dec, self.apply_b, self.inc, self.ret_b):
             w.setEnabled(armed and not busy)
@@ -932,34 +928,74 @@ class QuickControl(QScrollArea):
             button = QToolButton(text=names[panel.key], objectName="jump", checkable=True)
             button.setAutoExclusive(True)
             button.setToolTip(f"Scroll to {panel.title_text}")
-            button.clicked.connect(lambda checked=False, target=panel: self.ensureWidgetVisible(target, 0, 0))
+            button.clicked.connect(lambda checked=False, target=panel: self._jump_to(target))
             self.jump_buttons[panel.key] = button
         self._layout_key = None
         self._arrange()
 
+    def _jump_to(self, panel):
+        self.ensureWidgetVisible(panel, 0, 0)
+        self.jump_buttons[panel.key].setChecked(True)
+
     def _update_jump(self, *_):
-        """Highlight the jump button of the panel that shows the most of itself."""
         if not self.jump_buttons:
             return
-        view = self.viewport().rect()
-        offset = self.horizontalScrollBar().value()
-        best, best_w = None, -1
-        for panel in self.panels:
-            if panel.isHidden():
-                continue
-            left, right = panel.x() - offset, panel.x() + panel.width() - offset
-            shown = max(0, min(right, view.right()) - max(left, view.left()))
-            if shown > best_w:
-                best, best_w = panel, shown
-        if best is not None and best.key in self.jump_buttons:
-            self.jump_buttons[best.key].setChecked(True)
+        scroll = self.horizontalScrollBar()
+        left = scroll.value()
+        right = left + self.viewport().width()
+        visible = [p for p in self.panels if not p.isHidden()]
+        if not visible:
+            return
+        for panel in visible:
+            if self.jump_buttons[panel.key].isChecked() and left <= panel.x() and panel.x() + panel.width() <= right:
+                return
+        if left == scroll.maximum() and left > 0:
+            target = visible[-1]
+        else:
+            def fraction(panel):
+                width = max(1, panel.width())
+                return max(0, min(right, panel.x() + width) - max(left, panel.x())) / width
+            target = max(visible, key=fraction)
+        self.jump_buttons[target.key].setChecked(True)
 
-    def move_panel(self, source, target):
-        index = self.panels.index(target)
-        self.panels.remove(source)
-        self.panels.insert(index, source)
-        self.settings.setValue("quick/order", ",".join(p.key for p in self.panels))
-        self._arrange()
+    def edit_order(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Panel order")
+        layout = QVBoxLayout(dialog)
+        items = QListWidget()
+        for panel in self.panels:
+            items.addItem(panel.title_text)
+            items.item(items.count() - 1).setData(Qt.UserRole, panel.key)
+        layout.addWidget(items)
+        actions = QHBoxLayout()
+        up, down = QPushButton("Move up"), QPushButton("Move down")
+        for button in (up, down):
+            actions.addWidget(button)
+        layout.addLayout(actions)
+
+        def move(delta):
+            row = items.currentRow()
+            item = items.takeItem(row)
+            items.insertItem(row + delta, item)
+            items.setCurrentRow(row + delta)
+
+        def selection_changed(row):
+            up.setEnabled(row > 0)
+            down.setEnabled(0 <= row < items.count() - 1)
+
+        up.clicked.connect(lambda: move(-1))
+        down.clicked.connect(lambda: move(1))
+        items.currentRowChanged.connect(selection_changed)
+        items.setCurrentRow(0)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec():
+            keys = [items.item(i).data(Qt.UserRole) for i in range(items.count())]
+            self.panels = [self.by_key[key] for key in keys]
+            self.settings.setValue("quick/order", ",".join(keys))
+            self._arrange()
 
     def reset_order(self):
         self.panels.sort(key=lambda panel: PANELS.index(type(panel)))
@@ -980,6 +1016,7 @@ class QuickControl(QScrollArea):
             a.setChecked(not p.isHidden())
             a.toggled.connect(lambda on, pp=p: self._toggle(pp, on))
         m.addSeparator()
+        m.addAction("Reorder panels…", self.edit_order)
         m.addAction("Restore default order", self.reset_order)
 
     def _toggle(self, p, on):

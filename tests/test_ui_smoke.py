@@ -254,7 +254,7 @@ def test_sicm_front_panel_timing(tmp_path, monkeypatch):
 
 def test_quick_defaults_are_explicit_and_survive_restart(tmp_path):
     from PySide6.QtCore import QSettings, QTimer
-    from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QPushButton, QSpinBox
     from lda.core.workstation import Workstation
     from lda.hardware.config import default_profile
     from lda.ui.main_window import MainWindow
@@ -277,6 +277,8 @@ def test_quick_defaults_are_explicit_and_survive_restart(tmp_path):
         for key, panel in panels.items():
             def click_save():
                 dlg = app.activeModalWidget()
+                if key == "bias":
+                    dlg.findChild(QSpinBox).setValue(180)
                 if key == "function":
                     dlg.findChild(QDoubleSpinBox).setValue(45)
                 next(b for b in dlg.findChildren(QPushButton) if b.text() == "Set as default").click()
@@ -290,7 +292,15 @@ def test_quick_defaults_are_explicit_and_survive_restart(tmp_path):
     try:
         assert {key: p.state() for key, p in w.quick.by_key.items()} == expected
         assert w.quick.by_key["function"].phase == 45
-        assert w.quick.by_key["bias"].target.value() == 75
+        bias = w.quick.by_key["bias"]
+        assert bias.target.value() == 75
+        assert bias.history_seconds == 180
+        bias.samples.extend([(10, -150), (100, 150), (160, 0)])
+        bias.set_history_window(60)
+        assert list(bias.plot.curve.xData) == [-60, 0]
+        bias.set_history_window(180)
+        assert list(bias.plot.curve.xData) == [-150, -60, 0]
+        assert bias.plot.viewRange()[0] == [-180, 0]
         assert not w.ws.output.armed and not w.ws.monitoring
     finally:
         w.close()

@@ -4,8 +4,39 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtWidgets import (QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox,
+from PySide6.QtWidgets import (QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox, QStackedWidget,
                                QWidget)
+
+
+class ControlTile(QFrame):
+    """Give a strip button the surrounding caption and padding as additional hit area."""
+    def __init__(self, control):
+        super().__init__(objectName="controlTile")
+        self.control = control
+        self._pressed_button = None
+
+    def _button(self):
+        if isinstance(self.control, QStackedWidget):
+            return self.control.currentWidget()
+        return self.control
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            button = self._button()
+            self._pressed_button = button if button.isEnabled() else None
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            super().mouseReleaseEvent(event)
+            return
+        button, self._pressed_button = self._pressed_button, None
+        if (button is self._button() and button.isEnabled()
+                and self.rect().contains(event.position().toPoint())):
+            button.click()
+        event.accept()
 
 
 class StateButton(QPushButton):

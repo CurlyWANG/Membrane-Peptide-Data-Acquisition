@@ -36,7 +36,7 @@ from .panels.quick_control import QuickControl
 from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
 from .theme import Theme, icon
-from .widgets.common import Card, FileListDelegate, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
+from .widgets.common import Card, ControlTile, FileListDelegate, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
 from .widgets.plot_area import ABBR, PlotArea
 
 RATES = [10_000, 20_000, 25_000, 50_000, 100_000]
@@ -215,17 +215,18 @@ class MainWindow(QMainWindow):
         group.setSpacing(0)
         tiles = []
 
-        def segment(label, control, divider=True):
-            if tiles and divider:
+        def segment(label, control):
+            if tiles:
                 line = QFrame(objectName="segDivider")
                 line.setFixedWidth(1)
                 group.addWidget(line)
-            tile = QFrame(objectName="controlTile")
+            tile = ControlTile(control)
             tile.setAttribute(Qt.WA_StyledBackground, True)
             column = QVBoxLayout(tile)
-            column.setContentsMargins(12, 4, 14, 4)
+            column.setContentsMargins(7, 4, 8, 4)
             column.setSpacing(0)
             if label is not None:
+                label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
                 column.addWidget(label)
             column.addWidget(control)
             group.addWidget(tile)
@@ -244,8 +245,8 @@ class MainWindow(QMainWindow):
         self.zero_b.setObjectName("zero")
         self.zero_b.setIcon(QIcon())
         self.zero_b.setMinimumHeight(0)
-        self.zero_tile = segment(None, self.zero_b, divider=False)
-        self.zero_tile.layout().setContentsMargins(4, 4, 12, 4)
+        self.zero_tile = segment(None, self.zero_b)
+        self.zero_tile.layout().setContentsMargins(4, 4, 6, 4)
         self.ao_value.setParent(self.arm_b)
         self.ao_value.hide()
         self.protocol_actions = QStackedWidget()
@@ -265,14 +266,14 @@ class MainWindow(QMainWindow):
             self.rate_combo.addItem(f"{value:,} S/s", value)
         for value in WINDOWS:
             self.win_combo.addItem(f"{value} s", value)
-        lay.addSpacing(10)
+        lay.addSpacing(5)
         line = QFrame(objectName="segDivider")
         line.setFixedSize(1, 34)
         lay.addWidget(line, 0, Qt.AlignVCenter)
         lay.addSpacing(4)
-        lay.addWidget(self.session)
-        self.session.setMaximumWidth(540)
-        lay.addStretch(1)
+        lay.addWidget(self.session, 1)
+        self.session.setMaximumWidth(760)
+        lay.setAlignment(Qt.AlignLeft)
         self.stop_b.setText("Stop all  F12")
         self.stop_b.setIcon(icon("stop", "#ffffff"))
         self.stop_b.setObjectName("stopAll")
@@ -364,7 +365,7 @@ class MainWindow(QMainWindow):
         self.plots.layout().addWidget(self.plot_split, 1)
         self.psd_b = QCheckBox("Show PSD beside Live")
         self.plots.toolbar.insertWidget(1, self.psd_b)
-        self.psd_full = QToolButton(text="PSD", checkable=True, objectName="seg")
+        self.psd_full = QPushButton("PSD", checkable=True, objectName="seg")
         self.plots.live_b.group().addButton(self.psd_full)
         self.plots.live_b.parentWidget().layout().addWidget(self.psd_full)
         self.psd_full.toggled.connect(self._show_spectrum)
@@ -1210,6 +1211,9 @@ class MainWindow(QMainWindow):
         self.ao_caption.setText(f"Output · {port}" + (" armed" if armed else ""))
         self.arm_b.setText(self.ao_value.text() if armed else ("Arm · " + self.ao_value.text() if mon else "Arm"))
         self.arm_b.setToolTip(self.ao_value.toolTip() + (" · Click to disarm" if armed else " · Click to arm"))
+        self.output_tile.setToolTip(self.arm_b.toolTip())
+        self.zero_tile.setToolTip(self.zero_b.toolTip())
+        self.input_tile.setToolTip(st["error"] if st["error"] and not mon else self.monitor_b.toolTip())
         for tile, state in ((self.input_tile, "ok" if mon else "idle"),
                             (self.output_tile, "armed" if armed else "idle"),
                             (self.zero_tile, "armed" if armed else "idle"),
@@ -1232,6 +1236,7 @@ class MainWindow(QMainWindow):
             self.pill_proto.setText(_dot(t["accent"], "Protocol: waiting for next trial"))
         else:
             self.pill_proto.setText(_dot(t["faint"], "Protocol: Idle"))
+        self.protocol_tile.setToolTip(self.pill_proto.toolTip() if active else self.protocol_actions.currentWidget().toolTip())
 
         dev = f"{'Simulation' if p.simulated else 'NI-DAQmx'}: " + (
             f"{ws.device_info.product.split(' (')[0]} ({p.device})" if ws.device_info and not p.simulated else p.device)
@@ -1265,6 +1270,7 @@ class MainWindow(QMainWindow):
         name = rec.name if rec else self.recording_tab._next_name
         self.record_b.setText(self.record_b.fontMetrics().elidedText(name, Qt.ElideMiddle, self.record_b.minimumWidth() - 48))
         self.record_b.setToolTip(name)
+        self.record_tile.setToolTip(name)
         self.pill_rec.setText(_dot(t["rec"], f"Recording {fmt_duration(rec.duration())}") if rec else "Next file")
         self.page_status.setText("  ·  ".join(("Monitoring" if mon else "Inputs off", self.ao_caption.text(), self.ao_value.text(), self.pill_rec.text())))
 

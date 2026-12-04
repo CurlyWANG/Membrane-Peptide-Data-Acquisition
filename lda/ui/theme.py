@@ -333,11 +333,19 @@ def icon(kind: str, color: str, size: int = 16) -> QIcon:
         p.drawLine(QPointF(s * 0.2, s * 0.22), QPointF(s * 0.2, s * 0.78))
         p.drawLine(QPointF(s * 0.8, s * 0.22), QPointF(s * 0.8, s * 0.78))
     elif kind == "gear":
-        p.drawEllipse(QRectF(s * 0.34, s * 0.34, s * 0.32, s * 0.32))
-        for i in range(8):
-            a = i * math.pi / 4
-            p.drawLine(QPointF(s / 2 + math.cos(a) * s * 0.24, s / 2 + math.sin(a) * s * 0.24),
-                       QPointF(s / 2 + math.cos(a) * s * 0.4, s / 2 + math.sin(a) * s * 0.4))
+        cog = QPainterPath()
+        for tooth in range(8):
+            for angle, radius in ((-22.5, 0.32), (-13, 0.32), (-9, 0.44), (9, 0.44), (13, 0.32)):
+                a = math.radians(45 * tooth + angle)
+                point = QPointF(s * (0.5 + radius * math.cos(a)), s * (0.5 + radius * math.sin(a)))
+                if cog.elementCount():
+                    cog.lineTo(point)
+                else:
+                    cog.moveTo(point)
+        cog.closeSubpath()
+        cog.addEllipse(QRectF(s * 0.34, s * 0.34, s * 0.32, s * 0.32))
+        cog.setFillRule(Qt.OddEvenFill)
+        p.fillPath(cog, col)
     elif kind == "zoom_in" or kind == "zoom_out":
         p.drawEllipse(QRectF(s * 0.14, s * 0.14, s * 0.5, s * 0.5))
         p.drawLine(QPointF(s * 0.56, s * 0.56), QPointF(s * 0.86, s * 0.86))
