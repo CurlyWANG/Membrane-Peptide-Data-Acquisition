@@ -141,7 +141,7 @@ QFrame#controlTile QPushButton#arm:checked {{ color: {c['accent']}; }}
 QFrame#controlTile QPushButton#zero {{ color: {c['armed']}; padding: 0px 4px; }}
 QFrame#controlTile QPushButton#zero:disabled {{ color: {c['faint']}; }}
 QFrame#controlTile QPushButton#record:checked {{ color: {c['text']}; }}
-QFrame#controlTile QToolButton#bar, QFrame#controlTile QToolButton#bar:hover, QFrame#controlTile QToolButton#bar:disabled {{ padding: 0px 27px 0px 8px; min-height: 20px; }}
+QFrame#controlTile QToolButton#bar, QFrame#controlTile QToolButton#bar:hover, QFrame#controlTile QToolButton#bar:disabled {{ padding: 0px 32px 0px 13px; min-height: 20px; }}
 QToolButton#bar::menu-button {{ border: none; width: 16px; }}
 QWidget#sessionBar QLabel#caption {{ font-size: 11px; }}
 QWidget#sessionBar QLineEdit, QWidget#sessionBar QComboBox, QWidget#sessionBar QSpinBox {{ min-height: 20px; }}

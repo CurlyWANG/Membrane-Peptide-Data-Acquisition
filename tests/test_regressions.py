@@ -334,17 +334,25 @@ def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch
     from lda.ui.theme import Theme
 
     app = QApplication.instance() or QApplication([])
-    panel = MicroscopePanel(ws, Theme("light"), QSettings(str(tmp_path / "nis.ini"), QSettings.IniFormat))
+    source = tmp_path / "WZ"
+    source.mkdir()
+    settings = QSettings(str(tmp_path / "nis.ini"), QSettings.IniFormat)
+    settings.setValue("camera/folder", str(source))
+    panel = MicroscopePanel(ws, Theme("light"), settings)
+    assert panel.watcher.folder == source and panel.status.text() == "Idle"
     frame = QImage(64, 48, QImage.Format_RGB32)
     frame.fill(Qt.white)
     monkeypatch.setattr(NisPreview, "start", lambda self: None)
     monkeypatch.setattr(NisPreview, "frame", lambda self: frame)
     for _ in range(3):
         panel.toggle_live(True)
+        assert panel.status.text() == "Starting…"
         panel._preview_frame()
+        assert panel.status.text() == "Live"
         assert not panel.view.pixmap().isNull()
         panel.detach_live()
         assert panel.preview is None and not panel.preview_timer.isActive()
+        assert panel.status.text() == "Idle"
         app.processEvents()
 
     from PySide6.QtTest import QTest
@@ -355,12 +363,14 @@ def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch
     photo = tmp_path / "snapshot.png"
     assert frame.save(str(photo))
     panel.toggle_live(True)
+    panel._preview_frame()
     panel._import(photo)
-    assert panel.preview is not None
+    assert panel.preview is not None and panel.status.text() == "Live"
     item = panel.recent_photos.item(0)
     QTest.mouseClick(panel.recent_photos.viewport(), Qt.LeftButton,
                      pos=panel.recent_photos.visualItemRect(item).center())
     assert panel.preview is None and panel.current.name == item.text()
+    assert panel.status.text() == "Idle"
     assert not panel.view.pixmap().isNull()
     panel._import(photo)
     assert panel.current.name == item.text()
@@ -380,16 +390,19 @@ def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch
     monkeypatch.setattr(NisPreview, "minimized_and_stalled", lambda self: True)
     panel._preview_frame()
     assert "minimized" in panel.view.text()
+    assert panel.status.text() == "Paused"
     monkeypatch.setattr(NisPreview, "minimized_and_stalled", lambda self: False)
     panel._preview_frame()
     assert not panel.view.pixmap().isNull()
+    assert panel.status.text() == "Live"
     panel.detach_live()
 
     monkeypatch.setattr(NisPreview, "frame", lambda self: QImage())
     panel.toggle_live(True)
     panel.waiting_since = time.monotonic() - 6
     panel._preview_frame()
-    assert panel.preview is None and "No NIS frames" in panel.status.text()
+    assert panel.preview is None and panel.status.text() == "Preview error"
+    assert "No NIS frames" in panel.status.toolTip()
     panel.close()
 
 

@@ -160,7 +160,7 @@ class MainWindow(QMainWindow):
         t = self.theme
         bar = QWidget(objectName="topBar")
         lay = QHBoxLayout(bar)
-        lay.setContentsMargins(10, 3, 10, 3)
+        lay.setContentsMargins(10, 3, 0, 3)
         lay.setSpacing(0)
 
         def live_caption():
@@ -377,6 +377,7 @@ class MainWindow(QMainWindow):
         self.measure = MeasurementsPanel(ws, t)
         self.measure.setMinimumWidth(230)
         self.microscope = MicroscopePanel(ws, t, self.settings)
+        self.microscope.notice.connect(lambda text: self.statusBar().showMessage(text, 8000))
         self.events = EventLogPanel(ws, t)
         self.rsplit = QSplitter(Qt.Vertical)
         self.rsplit.addWidget(self.microscope)
@@ -1256,7 +1257,7 @@ class MainWindow(QMainWindow):
         if self.devices.isVisible():
             self.camera_source.setText(str(self.microscope.watcher.folder or ""))
             self.camera_archive.setText(str(ws.experiment.media_index().parent))
-        self.st["camera"].setText("NIS · watching" if self.microscope.watcher.folder else "NIS · no folder")
+        self.st["camera"].setText(f"NIS · {self.microscope.status.text()}")
         self.st["rate"].setText(f"{p.sample_rate/1000:g} kS/s")
         backlog = ws.backend.input_backlog() if (mon and ws.backend) else 0
         self.st["buf"].setText(f"Buffer: {backlog / p.sample_rate:.2f} s ({backlog:,} samples)")

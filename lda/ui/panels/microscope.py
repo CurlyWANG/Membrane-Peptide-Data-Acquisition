@@ -13,7 +13,7 @@ import time
 from bisect import bisect_right
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QSizePolicy, QToolButton, QVBoxLayout
 
@@ -23,6 +23,8 @@ from ..widgets.common import Card
 
 
 class MicroscopePanel(Card):
+    notice = Signal(str)
+
     def __init__(self, ws, theme, settings, parent=None):
         super().__init__("Microscope", parent, margins=(8, 8, 8, 8))
         self.ws = ws
@@ -121,11 +123,9 @@ class MicroscopePanel(Card):
         gallery.addLayout(sidebar, 1)
         self.body.addLayout(gallery, 1)
         self.body.addLayout(naming)
-        self.status = QLabel("", objectName="faint")
-        self.status.setWordWrap(True)
+        self.status = QLabel("Idle", objectName="muted")
         self.header.layout().insertWidget(2, self.status, 1)
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.status.setWordWrap(False)
         folder = settings.value("camera/folder")
         if folder and Path(folder).is_dir():
             self.watcher.set_folder(Path(folder))
@@ -179,13 +179,12 @@ class MicroscopePanel(Card):
             self.preview = NisPreview(self)
             self.preview.start()
         except (ImportError, OSError, RuntimeError) as exc:
-            self.detach_live()
-            self.status.setText(str(exc))
+            self._preview_failed(exc)
             return
         self.recent_photos.clearSelection()
         self.waiting_since = time.monotonic()
         self.view.setText("Waiting for the NIS live image…")
-        self.status.setText("Starting NIS preview")
+        self._set_status("Starting…")
         self.preview_timer.start()
 
     def toggle_movie(self):
@@ -212,24 +211,25 @@ class MicroscopePanel(Card):
             self.movie_context = context
             self.movie_started = time.time()
         except ImportError as exc:
-            self.status.setText(f"Video needs PySide6 6.8+ with Qt Multimedia: {exc}")
+            self.notice.emit(f"Video needs PySide6 6.8+ with Qt Multimedia: {exc}")
             return
         except FileExistsError:
-            self.status.setText("That video already exists. Choose another name.")
+            self.notice.emit("That video already exists. Choose another name.")
             return
         except (ValueError, OSError, RuntimeError) as exc:
-            self.status.setText(f"Cannot start video: {exc}")
+            self.notice.emit(f"Cannot start video: {exc}")
             return
         self.recent_photos.setEnabled(False)
         self.video_button.setText("Stop")
         self.video_button.setIcon(self.stop_icon)
         self.video_button.setToolTip("Stop recording and save the video")
-        self.status.setText(f"Recording {self.movie.path.name}")
+        self._set_status("Recording", self.movie.path.name)
 
     def finish_movie(self, reason=""):
         if self.movie is None:
             return
         movie, self.movie = self.movie, None
+        self._set_status("Live")
         self.recent_photos.setEnabled(True)
         self.video_button.setText("Record")
         self.video_button.setIcon(self.record_icon)
@@ -240,9 +240,9 @@ class MicroscopePanel(Card):
             self.ws.media_event("video", movie.path, context[:3], f"Cell{context[3]}", context[5],
                                 self.movie_started, time.time(), {"video_file": str(movie.path)})
             self.remember_media_folder(movie.path)
-            self.status.setText(f"Saved {movie.path.name}" + (f" · {reason}" if reason else ""))
+            self.notice.emit(f"Saved {movie.path.name}" + (f" · {reason}" if reason else ""))
         except (OSError, RuntimeError, sqlite3.Error) as exc:
-            self.status.setText(f"Video {movie.path.name}: {exc}")
+            self.notice.emit(f"Video {movie.path.name}: {exc}")
 
     def choose_region(self):
         if self.movie is not None or self.full_frame is None:
@@ -271,7 +271,7 @@ class MicroscopePanel(Card):
                 if hasattr(self, "video_button"):
                     self.video_button.setEnabled(False)
                 self.view.setText("NIS is minimized. Restore it to resume the preview.")
-                self.status.setText("NIS preview paused")
+                self._set_status("Paused", "Restore the NIS window to resume the preview.")
                 self.waiting_since = time.monotonic()
                 self.full_frame = None
                 if hasattr(self, "region_action"):
@@ -285,7 +285,8 @@ class MicroscopePanel(Card):
                     raise RuntimeError("No NIS frames. Restore the NIS window, select Live, then reconnect.")
                 return
             if self.waiting_since is not None:
-                self.status.setText("NIS preview · exposure and Auto capture in NIS")
+                if self.movie is None:
+                    self._set_status("Live")
                 self.waiting_since = None
             self.full_frame = image
             if hasattr(self, "region_action"):
@@ -296,7 +297,7 @@ class MicroscopePanel(Card):
                     image = image.copy(self.region)
                 else:
                     self.reset_region()
-                    self.status.setText("NIS window resized · select the microscope image area again")
+                    self.notice.emit("NIS window resized · select the microscope image area again")
             if self.movie is not None:
                 try:
                     self.movie.append(image)
@@ -305,8 +306,16 @@ class MicroscopePanel(Card):
             self.view.setPixmap(QPixmap.fromImage(image).scaled(
                 self.view.size(), Qt.KeepAspectRatio, Qt.FastTransformation))
         except RuntimeError as exc:
-            self.detach_live()
-            self.status.setText(str(exc))
+            self._preview_failed(exc)
+
+    def _set_status(self, state, detail=""):
+        self.status.setText(state)
+        self.status.setToolTip(detail)
+
+    def _preview_failed(self, exc):
+        self.detach_live()
+        self._set_status("Preview error", str(exc))
+        self.notice.emit(str(exc))
 
     def detach_live(self):
         self.finish_movie("Preview stopped")
@@ -323,17 +332,17 @@ class MicroscopePanel(Card):
         if hasattr(self, "live"):
             self.live.setChecked(False)
         self.view.clear()
+        self._set_status("Idle")
         self._show_text()
         if self.current is not None:
             self.show_image(self.current)
 
     def _show_text(self):
+        if self.preview is not None or self.current is not None:
+            return
         if self.watcher.folder:
-            self.status.setText(f"Watching {self.watcher.folder.name}")
-            if self.current is None:
-                self.view.setText("New images saved in the watched folder appear here.")
+            self.view.setText("New images saved in the watched folder appear here.")
         else:
-            self.status.setText("")
             self.view.setText("Choose the NIS save folder on Devices.")
 
     def choose_folder(self):
@@ -358,22 +367,22 @@ class MicroscopePanel(Card):
                 context = self.contexts[index]
                 if path.parent.resolve() == self.media_folder(context).resolve():
                     self.watcher.mark_done(path, (path.stat().st_size, path.stat().st_mtime))
-                    self.status.setText("Choose a separate NIS save folder to enable automatic import.")
+                    self.notice.emit("Choose a separate NIS save folder to enable automatic import.")
                     return
             ev = self.ws.import_image(path, updated=watched and self.watcher.is_update(path), context=context[:3],
                                       cell=f"Cell{context[3]}", index=context[5], stem=context[4] or f"Cell{context[3]}")
         except sqlite3.Error as exc:
-            self.status.setText(f"Media index error: {exc}")
+            self.notice.emit(f"Media index error: {exc}")
             if watched:
                 self.watcher.mark_failed(path)
             return
         except OSError as exc:
             if watched:
                 n = self.watcher.mark_failed(path)
-                self.status.setText(f"Import of {path.name} failed ({exc}); "
-                                    + ("will retry." if n < 5 else "giving up after 5 attempts."))
+                self.notice.emit(f"Import of {path.name} failed ({exc}); "
+                                 + ("will retry." if n < 5 else "giving up after 5 attempts."))
             else:
-                self.status.setText(f"Import failed: {exc}")
+                self.notice.emit(f"Import failed: {exc}")
             return
         if watched:
             self.watcher.mark_done(path, tuple(ev["signature"]))
@@ -388,12 +397,11 @@ class MicroscopePanel(Card):
             self.recent_photos.takeItem(20)
         if self.preview is not None or not selected:
             self.show_image(saved)
-        self.status.setText(f"Imported {Path(ev['image_file']).name}")
 
     def import_latest(self):
         p = self.watcher.latest()
         if p is None:
-            self.status.setText("No image in the watched folder." if self.watcher.folder else "Choose a folder first.")
+            self.notice.emit("No image in the watched folder." if self.watcher.folder else "Choose a folder first.")
             return
         self._import(p)
 
@@ -411,7 +419,6 @@ class MicroscopePanel(Card):
             self.detach_live()
         else:
             self.show_image(path)
-        self.status.setText(path.name)
 
     def show_image(self, path: Path):
         self.open_photo_action.setEnabled(True)
@@ -455,4 +462,4 @@ class MicroscopePanel(Card):
         folder = self.last_media_folder
         if folder and folder.is_dir() and QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
             return
-        self.status.setText("Could not open the last saved media folder.")
+        self.notice.emit("Could not open the last saved media folder.")
