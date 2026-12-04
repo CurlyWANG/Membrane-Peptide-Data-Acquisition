@@ -367,8 +367,12 @@ class PlotArea(QWidget):
             line = pg.InfiniteLine(pos=t, angle=90, movable=False,
                                    pen=pg.mkPen(self.theme["faint"], width=1, style=Qt.DotLine),
                                    label=text if i == 0 else None,
-                                   labelOpts={"position": 0.95 - 0.09 * (len(self.markers) % 4),
-                                              "color": self.theme["muted"], "anchors": [(0, 0), (0, 0)]})
+                                   labelOpts={"position": 0.97 - 0.1 * (len(self.markers) % 4),
+                                              "color": self.theme["rec"] if "Recording" in text else self.theme["muted"],
+                                              "fill": pg.mkBrush(QColor(self.theme["surface"]).red(),
+                                                                 QColor(self.theme["surface"]).green(),
+                                                                 QColor(self.theme["surface"]).blue(), 225),
+                                              "anchors": [(0, 0), (0, 0)]})
             p.addItem(line)
             lines.append((p, line))
         self.markers.append((sample, lines))

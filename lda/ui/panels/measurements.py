@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QHeaderView, QLabel, QM
 from ...analysis.noise import rms_noise
 from ...analysis.resistance import apparent_conductance_ns, step_resistance
 from ..theme import icon
-from ..widgets.common import Card, fmt_si, fmt_value
+from ..widgets.common import Card, ReadingLabel, fmt_si, fmt_value
 
 STAT_WINDOWS = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0]
 
@@ -45,7 +45,7 @@ class MeasurementsPanel(QWidget):
                 ("Piezo Z", "Piezo Z", "XE Z Scanner position"))):
             n = QLabel(name, objectName="valueName")
             n.setToolTip(tip)
-            v = QLabel("—", objectName="valueBig")
+            v = ReadingLabel("—", objectName="valueBig")
             v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             v.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             v.setMinimumWidth(90)
@@ -123,7 +123,7 @@ class MeasurementsPanel(QWidget):
         for row, ch in enumerate(ins + outs):
             name = "DAQ command" if ch is self.cmd else ch.name
             port = QLabel(f"{ch.physical.upper()} · {name}")
-            value = QLabel("—", alignment=Qt.AlignRight)
+            value = QLabel("—", alignment=Qt.AlignRight | Qt.AlignVCenter)
             tip = "Latest acquired input sample" if ch.is_input else "Command written to the DAQ at the latest acquired sample"
             if ch is self.cmd or ch is self.vm:
                 symbol = "Vcmd" if ch is self.cmd else "Vm"
@@ -153,6 +153,8 @@ class MeasurementsPanel(QWidget):
             v.setText("—")
 
     def _set(self, key, value, unit):
+        if value == "-0.00":
+            value = "0.00"
         self.rows[key].setText(f"{value} {unit}".strip())
 
     def update_values(self) -> None:
@@ -166,8 +168,8 @@ class MeasurementsPanel(QWidget):
         _, d = ring.last(max(10, int(self.avg_s * rate)))
         for row, value in enumerate(self.raw_values):
             value.setText(f"{d[row, -1]:.4f} V")
-        self.rows["r"].setText("— Ω")
-        self.rows["g"].setText("— S")
+        self.rows["r"].setText("—")
+        self.rows["g"].setText("—")
         vm_mean = cur_mean = None
         if self.vm is not None and self.vm.id in self.idx:
             vm_mean = float(np.mean(self.vm.to_physical(d[self.idx[self.vm.id]])))

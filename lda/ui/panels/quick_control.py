@@ -11,7 +11,7 @@ import json
 import numpy as np
 
 from PySide6.QtGui import QDrag
-from PySide6.QtCore import QEvent, QMimeData, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QRadioButton,
                                QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QWidget)
@@ -101,20 +101,34 @@ class QuickPanel(Card):
         return widget
 
     def add_preview(self):
-        self.plot = mini_plot(self.theme, 130, 66)
+        import pyqtgraph as pg
+        t = self.theme
+        self.plot = mini_plot(t, 130, 66)
+        self.plot.setObjectName("preview")
         self.plot.setMinimumWidth(0)
         self.plot.setMaximumWidth(16777215)
         self.plot.setMinimumHeight(56)
         self.plot.setMaximumHeight(16777215)
         self.plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.plot.setBackground(self.theme["surface_alt"])
+        self.plot.setBackground(t["surface_alt"])
+        item = self.plot.getPlotItem()
+        item.layout.setContentsMargins(2, 6, 8, 2)
         self.plot.showAxis("bottom")
-        axis = self.plot.getAxis("bottom")
-        axis.setStyle(tickLength=0)
-        axis.setHeight(16)
-        axis.setTextPen(self.theme["muted"])
-        axis.setPen(self.theme["border"])
-        axis.setTickFont(self.plot.getAxis("left").style["tickFont"])
+        for name in ("left", "bottom"):
+            axis = self.plot.getAxis(name)
+            axis.setStyle(tickLength=0, tickTextOffset=4)
+            axis.setTextPen(t["muted"])
+            axis.setPen(pg.mkPen(t["surface_alt"]))
+        self.plot.getAxis("bottom").setHeight(14)
+        self.plot.getAxis("left").setWidth(34)
+        self.plot.getAxis("bottom").setTickFont(self.plot.getAxis("left").style["tickFont"])
+        pen = pg.mkPen(t["accent"], width=1.6)
+        pen.setCosmetic(True)
+        self.plot.curve.setPen(pen)
+        zero = pg.InfiniteLine(pos=0, angle=0, movable=False,
+                               pen=pg.mkPen(t["border_strong"], width=1, style=Qt.DashLine))
+        zero.setZValue(-5)
+        self.plot.addItem(zero)
         self.body.addWidget(self.plot, 1)
 
     def finish(self, run_text="Run", record=True):
@@ -267,6 +281,20 @@ class QuickPanel(Card):
             self.record.setChecked(d["record"])
 
 
+def _value_ticks(plot, values):
+    """Label only the lowest and highest level (and 0 between them): enough to read a preview."""
+    vals = [float(v) for v in values if v == v]
+    if not vals:
+        return
+    lo, hi = min(vals), max(vals)
+    ticks = [(lo, f"{lo:.3g}"), (hi, f"{hi:.3g}")]
+    if lo < 0 < hi and min(abs(lo), abs(hi)) > 0.12 * (hi - lo):
+        ticks.append((0.0, "0"))
+    plot.getAxis("left").setTicks([sorted(set(ticks)), []])
+    pad = 0.12 * ((hi - lo) or max(abs(hi), 1.0))
+    plot.setYRange(lo - pad, hi + pad, padding=0)
+
+
 def _preview(plot, protocol, rate, end_value=None):
     """Plot segment endpoints or sampled oscillator values at their actual sample times."""
     times, values = [], []
@@ -284,6 +312,7 @@ def _preview(plot, protocol, rate, end_value=None):
         times.append(offset / rate)
         values.append(end_value)
     plot.curve.setData(times, values)
+    _value_ticks(plot, values)
     if offset:
         seconds = offset / rate
         plot.getAxis("bottom").setTicks([[(0, "0"), (seconds, f"{seconds:.3g} s")]])
@@ -318,7 +347,7 @@ class ManualBiasPanel(QuickPanel):
         presets = QHBoxLayout()
         presets.addWidget(QLabel("Presets", objectName="muted"))
         for value in (0, 10, 20, 50, 100):
-            button = QToolButton(text=str(value))
+            button = QToolButton(text=str(value), objectName="chip")
             button.setToolTip(f"Set the command field to {value}. Click Apply to output.")
             button.clicked.connect(lambda checked=False, level=value: self.target.setValue(level))
             presets.addWidget(button)
@@ -375,6 +404,7 @@ class ManualBiasPanel(QuickPanel):
                 self.samples.popleft()
             points = np.asarray(self.samples)
             self.plot.curve.setData(points[:, 0] - now, points[:, 1], connect="finite")
+            _value_ticks(self.plot, points[:, 1])
         busy = active and self.ws.protocols.run.protocol.output_channel == self.channel_id
         for w in (self.dec, self.apply_b, self.inc, self.ret_b):
             w.setEnabled(armed and not busy)
@@ -540,10 +570,12 @@ class StepPanel(QuickPanel):
             button.setToolTip(button.toolTip() or button.text())
             button.setAccessibleName(button.text())
             button.setText("")
-        btns.insertWidget(0, self.record)
-        btns.insertWidget(1, self.next_file, 1)
-        for b in (self.prev_b, self.run_b, self.next_b, self.rep_b):
+        for b in (self.prev_b, self.next_b, self.rep_b):
             btns.addWidget(b)
+        btns.addSpacing(4)
+        btns.addWidget(self.record)
+        btns.addWidget(self.next_file, 1)
+        btns.addWidget(self.run_b)
         self.body.insertLayout(self.body.count() - 1, btns)
         self.changed()
 
@@ -863,6 +895,7 @@ class QuickControl(QScrollArea):
         self.panels.sort(key=lambda panel: order.index(panel.key) if panel.key in order else len(order))
         self.jump_layout = None
         self.jump_buttons = {}
+        self.horizontalScrollBar().valueChanged.connect(self._update_jump)
         self._arrange()
 
     def resizeEvent(self, event):
@@ -890,16 +923,36 @@ class QuickControl(QScrollArea):
                 button = self.jump_buttons[panel.key]
                 self.jump_layout.insertWidget(i, button)
                 button.show()
+            QTimer.singleShot(0, self._update_jump)
 
     def add_jump_buttons(self, layout):
         self.jump_layout = layout
         names = {"bias": "Manual", "iv": "I–V", "step": "EP", "function": "Function", "cycle": "Cycling"}
         for panel in self.panels:
-            button = QToolButton(text=names[panel.key], objectName="flat")
+            button = QToolButton(text=names[panel.key], objectName="jump", checkable=True)
+            button.setAutoExclusive(True)
+            button.setToolTip(f"Scroll to {panel.title_text}")
             button.clicked.connect(lambda checked=False, target=panel: self.ensureWidgetVisible(target, 0, 0))
             self.jump_buttons[panel.key] = button
         self._layout_key = None
         self._arrange()
+
+    def _update_jump(self, *_):
+        """Highlight the jump button of the panel that shows the most of itself."""
+        if not self.jump_buttons:
+            return
+        view = self.viewport().rect()
+        offset = self.horizontalScrollBar().value()
+        best, best_w = None, -1
+        for panel in self.panels:
+            if panel.isHidden():
+                continue
+            left, right = panel.x() - offset, panel.x() + panel.width() - offset
+            shown = max(0, min(right, view.right()) - max(left, view.left()))
+            if shown > best_w:
+                best, best_w = panel, shown
+        if best is not None and best.key in self.jump_buttons:
+            self.jump_buttons[best.key].setChecked(True)
 
     def move_panel(self, source, target):
         index = self.panels.index(target)

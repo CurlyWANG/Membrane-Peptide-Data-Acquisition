@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtWidgets import (QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox,
                                QWidget)
 
@@ -29,6 +29,52 @@ class StateButton(QPushButton):
 
     def minimumSizeHint(self):
         return self.sizeHint()
+
+
+class ReadingLabel(QLabel):
+    """A live reading drawn as a bold value plus a lighter unit in a fixed-width column.
+
+    text() stays the plain "value unit" string, so callers and tests are unchanged; only the
+    painting splits it so values line up on the right and units line up in their own column.
+    """
+    UNIT_W = 30
+    UNITS = {"mV", "V", "pA", "nA", "µA", "S", "mS", "µS", "nS", "pS", "Ω", "kΩ", "MΩ", "GΩ", "TΩ", "µm", "Hz", "kHz"}
+
+    def _split(self):
+        text = self.text()
+        value, _, unit = text.rpartition(" ")
+        return (value, unit) if value and unit in self.UNITS else (text, "")
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        return QSize(size.width() + self.UNIT_W, size.height())
+
+    def minimumSizeHint(self):
+        size = super().minimumSizeHint()
+        return QSize(size.width() + self.UNIT_W, size.height())
+
+    def paintEvent(self, event):
+        from PySide6.QtGui import QPainter
+        value, unit = self._split()
+        p = QPainter(self)
+        rect = self.contentsRect()
+        color = self.palette().color(self.foregroundRole())
+        p.setPen(color)
+        p.setFont(self.font())
+        p.drawText(rect.adjusted(0, 0, -self.UNIT_W - 4, 0), Qt.AlignRight | Qt.AlignVCenter, value)
+        if unit:
+            small = self.font()
+            if small.pixelSize() > 0:
+                small.setPixelSize(max(10, round(small.pixelSize() * 0.8)))
+            else:
+                small.setPointSizeF(max(7.5, small.pointSizeF() * 0.8))
+            small.setWeight(small.Weight.Normal)
+            p.setFont(small)
+            muted = self.palette().color(self.foregroundRole())
+            muted.setAlphaF(0.62)
+            p.setPen(muted)
+            p.drawText(rect.adjusted(rect.width() - self.UNIT_W, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, unit)
+        p.end()
 
 
 class OutputValueLabel(QLabel):
@@ -259,3 +305,63 @@ def mini_plot(theme, width=130, height=78):
     pen.setCosmetic(True)
     w.curve = w.plot([], [], pen=pen)
     return w
+
+
+class FileListDelegate:
+    """Factory for a list delegate that draws a file as name + muted detail line, and groups as headers.
+
+    Items whose text has a newline are files ("name\ndetail"); items without user data are group headers.
+    """
+    @staticmethod
+    def create(theme, parent=None):
+        from PySide6.QtGui import QColor, QFont, QPen
+        from PySide6.QtWidgets import QStyle, QStyledItemDelegate
+
+        class _Delegate(QStyledItemDelegate):
+            def sizeHint(self, option, index):
+                size = super().sizeHint(option, index)
+                is_file = index.data(Qt.UserRole) is not None
+                return QSize(size.width(), 40 if is_file else 28)
+
+            def paint(self, p, option, index):
+                p.save()
+                r = option.rect
+                text = index.data(Qt.DisplayRole) or ""
+                is_file = index.data(Qt.UserRole) is not None
+                if not is_file:
+                    f = QFont(option.font)
+                    f.setBold(True)
+                    p.setFont(f)
+                    p.setPen(QColor(theme["muted"]))
+                    p.drawText(r.adjusted(8, 6, -8, 0), Qt.AlignLeft | Qt.AlignVCenter, text)
+                    p.restore()
+                    return
+                selected = bool(option.state & QStyle.State_Selected)
+                hover = bool(option.state & QStyle.State_MouseOver)
+                if selected or hover:
+                    bg = r.adjusted(2, 1, -2, -1)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(theme["accent_soft"] if selected else theme["surface_alt"]))
+                    p.drawRoundedRect(bg, 5, 5)
+                    if selected:
+                        p.setBrush(QColor(theme["accent"]))
+                        p.drawRoundedRect(bg.x(), bg.y() + 4, 3, bg.height() - 8, 1.5, 1.5)
+                name, _, detail = text.partition("\n")
+                mono = QFont("Consolas")
+                mono.setStyleHint(QFont.Monospace)
+                mono.setPointSizeF(option.font.pointSizeF() if option.font.pointSizeF() > 0 else 9)
+                p.setFont(mono)
+                p.setPen(QColor(theme["text"]))
+                fm = p.fontMetrics()
+                p.drawText(r.adjusted(12, 4, -8, -r.height() // 2), Qt.AlignLeft | Qt.AlignVCenter,
+                           fm.elidedText(name, Qt.ElideMiddle, r.width() - 20))
+                small = QFont(option.font)
+                if small.pointSizeF() > 0:
+                    small.setPointSizeF(small.pointSizeF() * 0.88)
+                p.setFont(small)
+                p.setPen(QColor(theme["muted"]))
+                p.drawText(r.adjusted(12, r.height() // 2, -8, -3), Qt.AlignLeft | Qt.AlignVCenter,
+                           p.fontMetrics().elidedText(detail, Qt.ElideRight, r.width() - 20))
+                p.restore()
+
+        return _Delegate(parent)

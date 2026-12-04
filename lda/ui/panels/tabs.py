@@ -16,7 +16,7 @@ from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, SEGMENT_SPECS, Pr
 from ...protocols.waveform_generator import preview, total_samples
 from ...storage.metadata import GROUP_LABELS, METADATA_SCHEMA
 from ..theme import icon
-from ..widgets.common import Card, fmt_duration, ispin, label, spin
+from ..widgets.common import Card, StateButton, fmt_duration, ispin, label, spin
 
 
 def _form():
@@ -45,7 +45,7 @@ class BuilderTab(QWidget):
         left = Card("Segments")
         self.name = QComboBox()
         self.name.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.name.setMinimumContentsLength(6)
+        self.name.setMinimumContentsLength(14)
         self.name.activated.connect(self._load_selected)
         save, save_as, new = QPushButton("Save"), QPushButton("Save as…"), QPushButton("New")
         save.setObjectName("primary")
@@ -114,9 +114,11 @@ class BuilderTab(QWidget):
         self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         right.body.addWidget(self.info)
         rr = QHBoxLayout()
-        self.record = QCheckBox("Record with Protocol")
+        self.record = QCheckBox("Save")
+        self.record.setToolTip("Save the inputs for exactly the protocol's duration to a new TDMS file")
         self.record.setChecked(True)
-        self.run_b = QPushButton("Run", objectName="run")
+        self.run_b = StateButton("Run + Save", labels=("Run (no file)",), objectName="run")
+        self.record.toggled.connect(lambda on: self.run_b.setText("Run + Save" if on else "Run (no file)"))
         self.run_b.setIcon(icon("play", theme["ok"]))
         self.run_b.clicked.connect(self.run)
         rr.addWidget(self.record)
@@ -537,6 +539,10 @@ class RecordingTab(QWidget):
         files = Card("Files of this pipette")
         self.files = QTableWidget(0, 6)
         self.files.setHorizontalHeaderLabels(["File", "Type", "Label", "Duration", "Size", "Time"])
+        self.files.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.files.setShowGrid(False)
+        self.files.setAlternatingRowColors(False)
+        self.files.verticalHeader().setDefaultSectionSize(26)
         self.files.verticalHeader().hide()
         self.files.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.files.setSelectionBehavior(QAbstractItemView.SelectRows)

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
@@ -36,7 +36,7 @@ from .panels.quick_control import QuickControl
 from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
 from .theme import Theme, icon
-from .widgets.common import Card, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
+from .widgets.common import Card, FileListDelegate, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
 from .widgets.plot_area import ABBR, PlotArea
 
 RATES = [10_000, 20_000, 25_000, 50_000, 100_000]
@@ -86,7 +86,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(device_scroll)
         self.viewer = DataViewer(self.theme, embedded=True)
         self.data_page = QSplitter(Qt.Horizontal)
-        self.data_files = QListWidget()
+        self.data_files = QListWidget(objectName="fileList")
+        self.data_files.setMouseTracking(True)
+        self.data_files.setItemDelegate(FileListDelegate.create(self.theme, self.data_files))
         self.data_files.setAccessibleName("Experiment files grouped by pipette")
         self.data_files.itemClicked.connect(self._open_data_item)
         self.data_files.itemActivated.connect(self._open_data_item)
@@ -158,7 +160,7 @@ class MainWindow(QMainWindow):
         bar = QWidget(objectName="topBar")
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(10, 3, 10, 3)
-        lay.setSpacing(1)
+        lay.setSpacing(0)
 
         def live_caption():
             label = QLabel(objectName="caption")
@@ -206,28 +208,55 @@ class MainWindow(QMainWindow):
         self.arm_b.setToolTip("Outputs stay at their safe values until armed. Disarming returns them to safe "
                               "values and stops any protocol.")
         self.arm_b.clicked.connect(self.toggle_arm)
-        def segment(label, control):
+        # One segmented control: Inputs › Output (+ Zero) › Protocol › Recording.
+        self.seg_group = QFrame(objectName="segGroup")
+        group = QHBoxLayout(self.seg_group)
+        group.setContentsMargins(0, 0, 0, 0)
+        group.setSpacing(0)
+        tiles = []
+
+        def segment(label, control, divider=True):
+            if tiles and divider:
+                line = QFrame(objectName="segDivider")
+                line.setFixedWidth(1)
+                group.addWidget(line)
             tile = QFrame(objectName="controlTile")
+            tile.setAttribute(Qt.WA_StyledBackground, True)
             column = QVBoxLayout(tile)
-            column.setContentsMargins(6, 2, 6, 1)
+            column.setContentsMargins(12, 4, 14, 4)
             column.setSpacing(0)
-            column.addWidget(label)
+            if label is not None:
+                column.addWidget(label)
             column.addWidget(control)
-            lay.addWidget(tile)
+            group.addWidget(tile)
+            tiles.append(tile)
             return tile
 
+        for b in (self.monitor_b, self.arm_b, self.record_b, self.zero_b, self.run_b, self.stopp_b):
+            b.setIconSize(QSize(12, 12))
+        for b in (self.monitor_b, self.arm_b, self.zero_b):
+            # Each button keeps its reserved width; a changing caption above it must not resize it.
+            b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.input_tile = segment(self.pill_mon, self.monitor_b)
         self.output_tile = segment(self.ao_caption, self.arm_b)
         self.zero_b.setText("Zero")
-        lay.addWidget(self.zero_b)
+        self.zero_b._labels = ("Zero",)
+        self.zero_b.setObjectName("zero")
+        self.zero_b.setIcon(QIcon())
+        self.zero_b.setMinimumHeight(0)
+        self.zero_tile = segment(None, self.zero_b, divider=False)
+        self.zero_tile.layout().setContentsMargins(4, 4, 12, 4)
         self.ao_value.setParent(self.arm_b)
         self.ao_value.hide()
         self.protocol_actions = QStackedWidget()
         self.protocol_actions.addWidget(self.run_b)
         self.protocol_actions.addWidget(self.stopp_b)
-        segment(self.pill_proto, self.protocol_actions)
+        self.protocol_tile = segment(self.pill_proto, self.protocol_actions)
         self.record_tile = segment(self.pill_rec, self.record_b)
-        self.record_b.setMinimumWidth(204)
+        tiles[0].setProperty("edge", "first")
+        tiles[-1].setProperty("edge", "last")
+        lay.addWidget(self.seg_group)
+        self.record_b.setMinimumWidth(220)
         self.record_b.setMaximumWidth(240)
         self.record_b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.rate_combo = QComboBox()
@@ -236,9 +265,13 @@ class MainWindow(QMainWindow):
             self.rate_combo.addItem(f"{value:,} S/s", value)
         for value in WINDOWS:
             self.win_combo.addItem(f"{value} s", value)
-        lay.addSpacing(8)
+        lay.addSpacing(10)
+        line = QFrame(objectName="segDivider")
+        line.setFixedSize(1, 34)
+        lay.addWidget(line, 0, Qt.AlignVCenter)
+        lay.addSpacing(4)
         lay.addWidget(self.session)
-        self.session.setMaximumWidth(590)
+        self.session.setMaximumWidth(540)
         lay.addStretch(1)
         self.stop_b.setText("Stop all  F12")
         self.stop_b.setIcon(icon("stop", "#ffffff"))
@@ -297,18 +330,25 @@ class MainWindow(QMainWindow):
         recent = json.loads(self.settings.value("experiment/recent") or "[]")
         self.session = SessionBar(ws, t, recent)
         self.session.experiment_changed.connect(self._experiment_changed)
-        controls = QHBoxLayout()
+        strip = QWidget(objectName="stripCard")
+        strip.setAttribute(Qt.WA_StyledBackground, True)
+        controls = QHBoxLayout(strip)
+        controls.setContentsMargins(4, 4, 6, 4)
+        controls.setSpacing(8)
         self.control_scroll = QScrollArea()
         self.control_scroll.setWidgetResizable(True)
         self.control_scroll.setFrameShape(QFrame.NoFrame)
         bar = self._build_topbar()
         self.control_scroll.setWidget(bar)
         self.control_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.control_scroll.setFixedHeight(bar.minimumSizeHint().height() + 6)
+        bar.ensurePolished()      # style sheet paddings decide the tile heights
+        self.control_scroll.setFixedHeight(bar.sizeHint().height() + 6)
         self.control_scroll.setStyleSheet("QScrollBar:horizontal { height: 6px; }")
         controls.addWidget(self.control_scroll, 1)
+        self.stop_b.setMinimumHeight(42)
+        self.stop_b.setIconSize(QSize(12, 12))
         controls.addWidget(self.stop_b)
-        lay.addLayout(controls)
+        lay.addWidget(strip)
 
         self.plots = PlotArea(ws, t)
         self.plots.set_window(self.win_combo.currentData())
@@ -411,6 +451,8 @@ class MainWindow(QMainWindow):
         from ..hardware.config import AXOPATCH_ALPHAS, AXOPATCH_BETAS, AXOPATCH_FILTERS_KHZ
         page = QWidget()
         column = QVBoxLayout(page)
+        column.setContentsMargins(8, 6, 8, 8)
+        column.setSpacing(8)
         heading = QHBoxLayout()
         heading.addWidget(QLabel("Devices", objectName="pageTitle"))
         heading.addStretch()
@@ -420,50 +462,78 @@ class MainWindow(QMainWindow):
         grid.setSpacing(8)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
-        column.addLayout(grid, 1)
+        column.addLayout(grid)
+        column.addStretch(1)
         daq = Card("NI DAQ")
         self.daq_summary = QLabel(objectName="muted")
         daq_columns = QHBoxLayout()
         daq_form = QVBoxLayout()
         daq_form.addWidget(self.daq_summary)
+        daq_form.addSpacing(6)
         daq_form.addWidget(caption("Sampling rate"))
         daq_form.addWidget(self.rate_combo)
+        self.rate_combo.setMaximumWidth(200)
         daq_form.addStretch()
         daq_columns.addLayout(daq_form, 2)
         daq_columns.addWidget(self.measure.raw_card, 3)
         daq.body.addLayout(daq_columns)
         self.hardware_button = QPushButton("Hardware profile and channels…", clicked=self.configure_hardware)
-        daq.body.addWidget(self.hardware_button)
+        self.hardware_button.setToolTip("Stop monitoring to change the sampling rate, channels or amplifier wiring")
+        hw_row = QHBoxLayout()
+        hw_row.addWidget(self.hardware_button)
+        hw_row.addStretch()
+        daq.body.addLayout(hw_row)
         daq.body.addStretch()
         grid.addWidget(daq, 0, 0)
         amplifier = Card("Amplifier · manual settings")
         self.amp_summary = QLabel(objectName="trialStatus")
         amplifier.body.addWidget(self.amp_summary)
         self.amp_controls = {}
-        for key, title, values in (("alpha", "Gain α", AXOPATCH_ALPHAS), ("beta", "β", AXOPATCH_BETAS),
-                                   ("filter_khz", "Filter (kHz)", AXOPATCH_FILTERS_KHZ)):
-            row = QHBoxLayout()
-            row.addWidget(QLabel(title), 1)
+        amp_grid = QGridLayout()
+        amp_grid.setHorizontalSpacing(10)
+        amp_grid.setVerticalSpacing(6)
+        amp_grid.setColumnStretch(3, 1)
+        amplifier.body.addSpacing(4)
+        amplifier.body.addLayout(amp_grid)
+        for r, (key, title, values) in enumerate((("alpha", "Gain α", AXOPATCH_ALPHAS), ("beta", "β (config)", AXOPATCH_BETAS),
+                                                  ("filter_khz", "Filter", AXOPATCH_FILTERS_KHZ))):
+            name_label = QLabel(title, objectName="muted")
+            name_label.setMinimumWidth(96)
+            amp_grid.addWidget(name_label, r, 0)
             combo = QComboBox()
             for value in values:
-                combo.addItem(f"{value:g}", float(value))
+                combo.addItem(f"{value:g} kHz" if key == "filter_khz" else f"{value:g}", float(value))
             combo.activated.connect(lambda index, name=key, box=combo: self._set_amp(name, box.itemData(index)))
-            combo.setMinimumWidth(140)
-            row.addWidget(combo)
-            amplifier.body.addLayout(row)
+            combo.setMinimumWidth(150)
+            amp_grid.addWidget(combo, r, 1)
+            amp_grid.addWidget(caption("front-panel switch · applies while recording" if key != "beta"
+                                       else "headstage configuration"), r, 2)
             self.amp_controls[key] = combo
             if key in ("alpha", "filter_khz"):
                 if key == "alpha":
-                    self.measure.mv.body.addWidget(caption("Axopatch 200B · manual settings"))
+                    strip = QWidget(objectName="ampStrip")
+                    strip.setAttribute(Qt.WA_StyledBackground, True)
+                    strip_lay = QVBoxLayout(strip)
+                    strip_lay.setContentsMargins(8, 5, 8, 6)
+                    strip_lay.setSpacing(3)
+                    head = QHBoxLayout()
+                    head.addWidget(caption(f"{self.ws.profile.amplifier.model} · gain and filter"))
+                    head.addStretch()
+                    strip_lay.addLayout(head)
                     compact = QHBoxLayout()
-                    self.measure.mv.body.addLayout(compact)
+                    compact.setSpacing(6)
+                    strip_lay.addLayout(compact)
+                    self.measure.mv.body.addWidget(strip)
                     self.quick_amp = {}
-                compact.addWidget(caption("α" if key == "alpha" else "kHz"))
+                label = QLabel("α" if key == "alpha" else "Filter", objectName="muted")
+                compact.addWidget(label)
                 mirror = QComboBox()
                 for value in values:
-                    mirror.addItem(f"{value:g}", float(value))
+                    mirror.addItem(f"{value:g}" if key == "alpha" else f"{value:g} kHz", float(value))
+                mirror.setToolTip("Applies immediately, also while recording; the change is marked in the file.")
                 mirror.activated.connect(lambda index, name=key, box=mirror: self._set_amp(name, box.itemData(index)))
-                compact.addWidget(mirror)
+                label.setBuddy(mirror)
+                compact.addWidget(mirror, 1)
                 self.quick_amp[key] = mirror
         amplifier.body.addStretch()
         grid.addWidget(amplifier, 0, 1)
@@ -482,8 +552,12 @@ class MainWindow(QMainWindow):
         connect.addWidget(self.stage_ip_button)
         connect.addStretch()
         stage.body.addLayout(connect)
-        stage.body.addWidget(caption("Position capture rate"))
-        stage.body.addWidget(self.capture_rate)
+        rate_row = QHBoxLayout()
+        rate_row.addWidget(QLabel("Position capture", objectName="muted"))
+        self.capture_rate.setMinimumWidth(150)
+        rate_row.addWidget(self.capture_rate)
+        rate_row.addStretch()
+        stage.body.addLayout(rate_row)
         self.stage_menu_button = QToolButton()
         stage.body.addWidget(self.stage_menu_button)
         stage.body.addWidget(self.measure.sicm_timing)
@@ -964,7 +1038,7 @@ class MainWindow(QMainWindow):
         cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
         self.ao_caption.setText("Command voltage" if cmd and cmd.id == p.amplifier.command_channel else (cmd.name if cmd else "AO"))
         self.ao_value.set_range(cmd.out_min if cmd else 0, cmd.out_max if cmd else 0, cmd.unit if cmd else "")
-        self.arm_b.setMinimumWidth(self.ao_value.sizeHint().width() + self.arm_b.fontMetrics().horizontalAdvance("Arm · ") + 24)
+        self.arm_b.setMinimumWidth(self.arm_b.fontMetrics().horizontalAdvance(f"Arm · {-max(abs(cmd.out_min), abs(cmd.out_max)) if cmd else 0:.1f} {cmd.unit if cmd else ""}") + 30)
         self._sync_rate_combo()
         self.session.refresh()
 
@@ -1138,6 +1212,8 @@ class MainWindow(QMainWindow):
         self.arm_b.setToolTip(self.ao_value.toolTip() + (" · Click to disarm" if armed else " · Click to arm"))
         for tile, state in ((self.input_tile, "ok" if mon else "idle"),
                             (self.output_tile, "armed" if armed else "idle"),
+                            (self.zero_tile, "armed" if armed else "idle"),
+                            (self.protocol_tile, "run" if active or ws.sweep_auto_running else "idle"),
                             (self.record_tile, "rec" if rec else "idle")):
             if tile.property("state") != state:
                 tile.setProperty("state", state)

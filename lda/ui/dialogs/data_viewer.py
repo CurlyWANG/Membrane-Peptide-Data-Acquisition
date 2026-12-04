@@ -47,6 +47,7 @@ class DataViewer(QWidget):
         top = QHBoxLayout()
         top.addWidget(open_b)
         top.addSpacing(10)
+        open_b.setVisible(not embedded)       # the Data page has its own "Open other…" next to the file list
         top.addWidget(self.title)
         top.addWidget(self.status)
         top.addWidget(self.info, 1)
@@ -84,7 +85,15 @@ class DataViewer(QWidget):
         column.addWidget(label("Whole file · drag the range to zoom", "muted"))
         column.addWidget(self.overview)
         column.addWidget(self.gw, 1)
-        split.addWidget(charts)
+        from PySide6.QtWidgets import QLabel, QStackedWidget
+        self.empty = QLabel("Select a recording on the left to view it.\n"
+                            "Open other… browses files outside this experiment.")
+        self.empty.setObjectName("emptyState")
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.chart_stack = QStackedWidget()
+        self.chart_stack.addWidget(self.empty)
+        self.chart_stack.addWidget(charts)
+        split.addWidget(self.chart_stack)
         split.addWidget(side)
         split.setStretchFactor(0, 1)
         split.setSizes([900, 300])
@@ -108,6 +117,7 @@ class DataViewer(QWidget):
         if self.file:
             self.file.close()
         self.file = f = opened
+        self.chart_stack.setCurrentIndex(1)
         self.overview_key = None
         self.overview_curve.clear()
         self.title.setToolTip(str(path))

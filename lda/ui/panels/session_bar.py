@@ -1,7 +1,7 @@
 """Session bar: experiment, pipette, trial type and number, trial label, operator and date."""
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QInputDialog, QLineEdit, QSpinBox, QWidget
 
 from ..widgets.common import caption, vsep
@@ -12,7 +12,8 @@ class PadSpin(QSpinBox):
         super().__init__()
         self.digits = digits
         self.setRange(lo, hi)
-        self.setFixedWidth(60)
+        self.setFixedWidth(52)
+        self.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
     def textFromValue(self, v):
         return f"{v:0{self.digits}d}"
@@ -34,7 +35,7 @@ class SessionBar(QWidget):
         self.exp.setEditable(True)
         self.exp.setMinimumContentsLength(10)
         self.exp.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.exp.setMinimumWidth(130)
+        self.exp.setMinimumWidth(150)
         self.exp.setToolTip("Experiment ID (folder name). Type a new ID or pick a recent one.")
         self.exp.lineEdit().editingFinished.connect(self._exp_edited)
         self.exp.activated.connect(lambda _i: self._exp_edited())
@@ -63,13 +64,13 @@ class SessionBar(QWidget):
             lay.addLayout(pair, stretch)
 
         self.exp.setMaximumWidth(290)
-        field("Experiment ID", self.exp, 2)
-        field("Pipette no.", self.pip)
+        field("Experiment", self.exp, 2)
+        field("Pipette", self.pip)
         lay.addWidget(vsep())
         field("Trial type", self.trial)
-        field("Trial no.", self.trial_no)
+        field("Trial", self.trial_no)
         self.trial_label.setMinimumWidth(self.trial_label.fontMetrics().horizontalAdvance("e.g. bare, 1st site") + 28)
-        field("Trial label", self.trial_label, 3)
+        field("Label", self.trial_label, 3)
         self.refresh()
 
     def refresh(self):
@@ -80,6 +81,7 @@ class SessionBar(QWidget):
         self.exp.clear()
         self.exp.addItems(ids[:12])
         self.exp.setCurrentIndex(0)
+        self.exp.lineEdit().setCursorPosition(0)
         self.pip.setValue(e.pipette)
         self.trial.clear()
         self.trial.addItems(e.trial_types)

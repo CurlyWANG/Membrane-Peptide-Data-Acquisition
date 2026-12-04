@@ -4,6 +4,18 @@
 - 日期为美东时间。每个版本都有对应的 git 标签 `v<版本号>`。git 历史从 1.0.0-alpha.3 开始，alpha.1 和 alpha.2 只有文字记录。
 - 每个版本的"验证情况"写明这一版实际测试过什么。**到目前为止所有版本都没有在 PCI-6281 真实硬件上运行过。**
 
+## [1.0.0-alpha.33] — 2026-12-04
+
+- 采集控制条改为一个整体的分段控件：Inputs、Output、Zero、Protocol、Recording 共用外框和分隔线，状态只用底色区分（绿＝监测、橙＝已 Arm、蓝＝协议运行、红＝记录中）。Zero 并入输出段；Run Protocol 不再被截断。命名字段的标签简化为 Experiment / Pipette / Trial type / Trial / Label。
+- 数字输入框去掉上下箭头，滚轮和方向键仍可步进。
+- Measured Values 的数值与单位分两列对齐，空值统一显示 —，不再出现 −0.00。放大器 α / Filter 小条加底色，滤波显示为 "5 kHz"。
+- Quick Control：波形预览只标最高、最低和 0，零线为虚线；Presets 改为按钮；EP 的上一级 / 下一级 / 重复移到底栏左侧；标签栏右侧的面板跳转按钮高亮当前看到的面板。
+- 曲线上的事件标签加底色，"Recording started" 用红色，不再与曲线混在一起。
+- Devices 页卡片按内容高度排列，放大器设置改为“名称 · 下拉 · 说明”三列。Data 页文件列表分两行显示文件名和详情，未打开文件时显示提示。
+- Protocols 的 "Record with Protocol" 改为 "Save"，运行按钮显示 "Run + Save" / "Run (no file)"，与 Quick Control 一致。Recording 文件表头左对齐，去掉网格线。
+- 只改界面，采集、命令输出和 TDMS 文件格式沿用 alpha.32。
+- 验证情况：模拟采集 + Qt offscreen，1536×824 与 1920×1040、浅色与深色主题截图检查；pytest 结果见提交说明。未在 Windows 采集机或 PCI-6281 真机上运行。
+
 ## [1.0.0-alpha.32] — 2026-12-04
 
 - 按设计图调整全局导航、实验状态条、读数、事件行和 Quick Control。手动偏置预览显示最近 60 秒按界面刷新采样的命令值。I–V 的起始保持和扫描方向、函数发生器的相位可在卡内编辑。
