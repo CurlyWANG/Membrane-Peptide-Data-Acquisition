@@ -26,16 +26,20 @@ class MeasurementsPanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
-        self.mv = Card("Measured Values")
+        panel = Card("Measured Values", margins=(4, 3, 4, 3), spacing=2)
+        lay.addWidget(panel)
+        self.mv = Card("Values", margins=(5, 2, 5, 2), spacing=2)
+        self.mv.header.hide()
+        self.mv.setObjectName("readingsBody")
         g = QGridLayout()
         g.setHorizontalSpacing(8)
-        g.setVerticalSpacing(4)
+        g.setVerticalSpacing(1)
         self.rows = {}
         for r, (key, name, tip) in enumerate((
                 ("v", "Membrane voltage", "Mean of the voltage input over the averaging window"),
                 ("i", "Membrane current", "Mean of the current input over the averaging window"),
-                ("g", "Conductance (G)", "Apparent conductance: mean I / mean V"),
-                ("r", "Resistance (R)", "ΔV / ΔI across the most recent command step (transient excluded)"),
+                ("g", "Conductance", "Apparent conductance: mean I / mean V"),
+                ("r", "Resistance", "ΔV / ΔI across the most recent command step (transient excluded)"),
                 ("n", "RMS Noise (I)", "RMS of the current after removing a linear trend"),
                 ("Motor Z", "Motor Z", "XE Motors stage position"),
                 ("Piezo Z", "Piezo Z", "XE Z Scanner position"))):
@@ -56,7 +60,8 @@ class MeasurementsPanel(QWidget):
         self.sicm_timing.setToolTip("Clock offset = SICM time minus acquisition PC time. "
                                     "A positive offset is subtracted from the capture time.")
         self.mv.body.addWidget(self.sicm_timing)
-        gear = self.mv.add_tool(icon("gear", theme["muted"]), "Averaging window")
+        self.mv.body.addStretch(1)
+        gear = panel.add_tool(icon("gear", theme["muted"]), "Averaging window")
         gear.setPopupMode(QToolButton.InstantPopup)
         m = QMenu(gear)
         for ms in (50, 100, 200, 500, 1000):
@@ -66,7 +71,9 @@ class MeasurementsPanel(QWidget):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.mv, "Values")
-        lay.addWidget(self.tabs)
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setExpanding(True)
+        panel.body.addWidget(self.tabs)
 
         self.raw_card = Card("DAQ ports · raw volts")
         self.raw_grid = QGridLayout()

@@ -7,7 +7,7 @@ from pathlib import Path
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QTableWidget, QTableWidgetItem, QProgressBar, QHeaderView, QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout,
+from PySide6.QtWidgets import (QTableWidget, QTableWidgetItem, QProgressBar, QHeaderView, QAbstractItemView, QRadioButton, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
@@ -48,6 +48,7 @@ class BuilderTab(QWidget):
         self.name.setMinimumContentsLength(6)
         self.name.activated.connect(self._load_selected)
         save, save_as, new = QPushButton("Save"), QPushButton("Save as…"), QPushButton("New")
+        save.setObjectName("primary")
         save.clicked.connect(self.save)
         save_as.clicked.connect(self.save_as)
         new.clicked.connect(self.new)
@@ -359,27 +360,19 @@ class LibraryTab(QWidget):
         card.body.addWidget(self.list, 1)
         card.setToolTip(str(self.lib.folder))
         lay.addWidget(card, 3)
-        side = Card("Details")
-        self.detail = label("", "muted", wrap=True)
-        side.body.addWidget(self.detail)
-        grid = QGridLayout()
-        for i, (text, fn, name) in enumerate((("Open in Builder", self._open, "primary"), ("Run", self._run, "run"),
-                                              ("Favourite", self._fav, ""), ("Duplicate", self._dup, ""),
-                                              ("Rename…", self._rename, ""), ("Delete", self._delete, ""),
-                                              ("Import…", self._import, ""), ("Export…", self._export, ""))):
-            b = QPushButton(text)
-            if name:
-                b.setObjectName(name)
-            b.clicked.connect(fn)
-            grid.addWidget(b, i // 2, i % 2)
-        self.back_b = QPushButton("Return to 0 mV")
-        self.back_b.setToolTip("Ramp from the current holding voltage to zero over the selected ramp duration")
-        self.back_b.clicked.connect(self._return_ramp)
-        grid.addWidget(self.back_b, 4, 0, 1, 2)
+        options = QToolButton(text="Actions", objectName="bar")
+        options.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(options)
+        for title, fn in (("Open in Builder", self._open), ("Run", self._run),
+                          ("Favourite", self._fav), ("Duplicate", self._dup),
+                          ("Rename…", self._rename), ("Delete", self._delete), ("Export…", self._export)):
+            menu.addAction(title, fn)
+        options.setMenu(menu)
+        card._hl.addWidget(QPushButton("Import…", clicked=self._import))
+        card._hl.addWidget(options)
+        self.back_b = QPushButton("Return to 0 mV", clicked=self._return_ramp)
+        card.body.addWidget(self.back_b)
         self.back_b.hide()
-        side.body.addLayout(grid)
-        side.body.addStretch(1)
-        lay.addWidget(side, 2)
         self.refresh()
 
     def refresh(self, select=None):
@@ -388,6 +381,7 @@ class LibraryTab(QWidget):
         for n in self.lib.names():
             it = QListWidgetItem(("★  " if n in favs else "    ") + n)
             it.setData(256, n)
+            it.setToolTip(n)
             self.list.addItem(it)
             if n == select:
                 self.list.setCurrentItem(it)
@@ -408,7 +402,6 @@ class LibraryTab(QWidget):
         n = self._name()
         self.back_b.hide()
         if not n:
-            self.detail.setText("Select a protocol.")
             return
         p = self.lib.load(n)
         ch = self.ws.profile.channel(p.output_channel)
@@ -416,7 +409,7 @@ class LibraryTab(QWidget):
                      p.segments[0].p("start") == 0 and p.end_behavior == "hold")
         self.back_b.setVisible(bool(ramp_hold and ch and ch.unit == "mV"))
         segs = "\n".join(f"• {s.describe()}" for s in p.segments[:8]) + ("\n…" if len(p.segments) > 8 else "")
-        self.detail.setText(f"{p.name}\nVersion {p.version}, modified {p.modified or '—'}\n"
+        self.list.currentItem().setToolTip(f"{p.name}\nVersion {p.version}, modified {p.modified or '—'}\n"
                             f"Afterwards: {END_BEHAVIORS.get(p.end_behavior, p.end_behavior)}\n"
                             f"Record with protocol: {'yes' if p.record else 'no'}\n\n{segs}")
 
@@ -505,6 +498,14 @@ class RecordingTab(QWidget):
         for k, v in (("continuous", "Continuous (until stopped)"), ("timed", "Timed"), ("segmented", "Timed series (no gaps)"), ("repeated", "Repeated")):
             self.mode.addItem(v, k)
         self.mode.setCurrentIndex(max(0, self.mode.findData(o.mode)))
+        self.mode_buttons = []
+        for i, description in enumerate(("One file until Stop", "One fixed-length file", "Consecutive files", "Pause between files")):
+            radio = QRadioButton(self.mode.itemText(i).split(" (")[0] + "  ·  " + description)
+            radio.setChecked(i == self.mode.currentIndex())
+            radio.clicked.connect(lambda checked=False, index=i: self.mode.setCurrentIndex(index))
+            self.mode_buttons.append(radio)
+            opt.body.addWidget(radio)
+        self.mode.currentIndexChanged.connect(lambda i: self.mode_buttons[i].setChecked(True))
         self.duration = spin(o.duration_s, 0.01, 86400, 3, "s")
         self.count = ispin(o.repeat_count, 1, 100000, "files")
         self.interval = spin(o.interval_s, 0, 86400, 2, "s")
@@ -515,6 +516,7 @@ class RecordingTab(QWidget):
                         ("Post-record (protocols)", self.post)):
             f.addRow(text, w)
             (w.currentIndexChanged if isinstance(w, QComboBox) else w.valueChanged).connect(self._apply)
+        f.setRowVisible(self.mode, False)
         opt.body.addLayout(f)
         opt.setToolTip("Timed series saves consecutive files while voltage controls and protocols remain available. "
                                  "Pre-record uses samples already in memory. Pauses between repeated files are "
@@ -522,7 +524,7 @@ class RecordingTab(QWidget):
         opt.body.addStretch(1)
         lay.addWidget(opt, 2)
         st = Card("Current recording")
-        self.status = label("", "", wrap=True)
+        self.status = label("", "trialStatus", wrap=True)
         st.body.addWidget(self.status)
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
@@ -549,7 +551,7 @@ class RecordingTab(QWidget):
         for b in (o_b, f_b):
             fb.addWidget(b)
         fb.addStretch(1)
-        files.body.addLayout(fb)
+        files._hl.addLayout(fb)
         lay.addWidget(files, 3)
         self._apply()
         self.refresh_files()
@@ -668,17 +670,17 @@ class MetadataTab(QWidget):
         self.amp_card.body.addStretch(1)
         row.addWidget(self.amp_card, 1)
         outer.addLayout(row, 1)
-        b = QHBoxLayout()
-        b.addWidget(label("Every recording stores a snapshot of these values; changes while monitoring are "
-                          "logged with their sample index.", "faint"))
-        b.addStretch(1)
-        custom = QPushButton("Custom fields…")
-        custom.clicked.connect(self.custom_requested)
-        save = QPushButton("Save metadata", objectName="primary")
-        save.clicked.connect(self.save)
+        self.actions = QWidget()
+        b = QHBoxLayout(self.actions)
+        b.setContentsMargins(0, 0, 4, 0)
+        self.save_state = label("Saved", "muted")
+        b.addWidget(self.save_state)
+        for edit in self.fields.values():
+            edit.textEdited.connect(lambda _: self.save_state.setText("Unsaved changes"))
+        custom = QPushButton("Custom fields…", clicked=self.custom_requested)
+        save = QPushButton("Save metadata", objectName="primary", clicked=self.save)
         b.addWidget(custom)
         b.addWidget(save)
-        outer.addLayout(b)
         self.load()
 
     def configure_amplifier(self, amp):
@@ -691,6 +693,7 @@ class MetadataTab(QWidget):
             widget.setText(str(values.get(key, getattr(amp, key))) or "—")
 
     def load(self):
+        self.save_state.setText("Saved")
         md = self.ws.experiment.metadata
         for (g, k), e in self.fields.items():
             e.setText(str(md.get(g, {}).get(k, "")))
@@ -708,4 +711,5 @@ class MetadataTab(QWidget):
             if not e.isReadOnly():
                 md[g][k] = v
         em.update(md, self.ws.sample_index if self.ws.monitoring else None)
+        self.save_state.setText("Saved")
         self.saved.emit()

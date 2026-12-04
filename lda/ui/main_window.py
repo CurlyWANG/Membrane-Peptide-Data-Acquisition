@@ -10,9 +10,9 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QMenu, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -79,7 +79,11 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_experiment_page())
         self.devices = self._build_devices()
-        self.stack.addWidget(self.devices)
+        device_scroll = QScrollArea()
+        device_scroll.setWidgetResizable(True)
+        device_scroll.setFrameShape(QFrame.NoFrame)
+        device_scroll.setWidget(self.devices)
+        self.stack.addWidget(device_scroll)
         self.viewer = DataViewer(self.theme, embedded=True)
         self.data_page = QSplitter(Qt.Horizontal)
         self.data_files = QListWidget()
@@ -87,6 +91,7 @@ class MainWindow(QMainWindow):
         self.data_files.itemClicked.connect(self._open_data_item)
         self.data_files.itemActivated.connect(self._open_data_item)
         file_card = Card("Files")
+        file_card._hl.addWidget(QPushButton("Open other…", clicked=self.viewer.open_dialog))
         self.data_experiment = QComboBox()
         self.data_experiment.setAccessibleName("Browse experiment")
         self.data_experiment.activated.connect(lambda _: self._refresh_data_files())
@@ -98,7 +103,8 @@ class MainWindow(QMainWindow):
         self.data_page.addWidget(file_card)
         self.data_page.addWidget(self.viewer)
         self.data_page.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.data_page.setSizes([265, 1220])
+        self.data_page.setStretchFactor(1, 1)
+        self.data_page.setSizes([300, 1220])
         self.stack.addWidget(self.data_page)
         root.addWidget(self.stack, 1)
         self.setCentralWidget(central)
@@ -114,7 +120,7 @@ class MainWindow(QMainWindow):
         geo = settings.value("ui/geometry")
         if geo is not None:
             self.restoreGeometry(geo)
-        for sp, key in ((self.vsplit, "ui/v2/vsplit"), (self.hsplit, "ui/v2/hsplit"), (self.rsplit, "ui/v2/rsplit_two_panels")):
+        for sp, key in ((self.vsplit, "ui/v3/vsplit"), (self.hsplit, "ui/v3/hsplit"), (self.rsplit, "ui/v3/rsplit_two_panels")):
             st = settings.value(key)
             if st is not None:
                 sp.restoreState(st)
@@ -152,7 +158,7 @@ class MainWindow(QMainWindow):
         bar = QWidget(objectName="topBar")
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(10, 3, 10, 3)
-        lay.setSpacing(8)
+        lay.setSpacing(1)
 
         def live_caption():
             label = QLabel(objectName="caption")
@@ -201,20 +207,26 @@ class MainWindow(QMainWindow):
                               "values and stops any protocol.")
         self.arm_b.clicked.connect(self.toggle_arm)
         def segment(label, control):
-            column = QVBoxLayout()
-            column.setSpacing(1)
+            tile = QFrame(objectName="controlTile")
+            column = QVBoxLayout(tile)
+            column.setContentsMargins(6, 2, 6, 1)
+            column.setSpacing(0)
             column.addWidget(label)
             column.addWidget(control)
-            lay.addLayout(column)
+            lay.addWidget(tile)
+            return tile
 
-        segment(self.pill_mon, self.monitor_b)
-        segment(self.ao_caption, self.arm_b)
-        segment(self.ao_value, self.zero_b)
+        self.input_tile = segment(self.pill_mon, self.monitor_b)
+        self.output_tile = segment(self.ao_caption, self.arm_b)
+        self.zero_b.setText("Zero")
+        lay.addWidget(self.zero_b)
+        self.ao_value.setParent(self.arm_b)
+        self.ao_value.hide()
         self.protocol_actions = QStackedWidget()
         self.protocol_actions.addWidget(self.run_b)
         self.protocol_actions.addWidget(self.stopp_b)
         segment(self.pill_proto, self.protocol_actions)
-        segment(self.pill_rec, self.record_b)
+        self.record_tile = segment(self.pill_rec, self.record_b)
         self.record_b.setMinimumWidth(204)
         self.record_b.setMaximumWidth(240)
         self.record_b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -224,7 +236,10 @@ class MainWindow(QMainWindow):
             self.rate_combo.addItem(f"{value:,} S/s", value)
         for value in WINDOWS:
             self.win_combo.addItem(f"{value} s", value)
-        lay.addWidget(self.session, 1)
+        lay.addSpacing(8)
+        lay.addWidget(self.session)
+        self.session.setMaximumWidth(590)
+        lay.addStretch(1)
         self.stop_b.setText("Stop all  F12")
         self.stop_b.setIcon(icon("stop", "#ffffff"))
         self.stop_b.setObjectName("stopAll")
@@ -245,9 +260,15 @@ class MainWindow(QMainWindow):
         menu.setPopupMode(QToolButton.InstantPopup)
         menu.setMenu(self.main_menu)
         lay.addWidget(menu)
+        brand = QLabel(objectName="brand")
+        brand.setPixmap(icon("wave", "#ffffff", 18).pixmap(18, 18))
+        brand.setAlignment(Qt.AlignCenter)
+        brand.setFixedSize(26, 26)
+        lay.addWidget(brand)
+        nav.setMinimumHeight(40)
         self.nav_group = QButtonGroup(self)
         self.nav = {}
-        for key, text, kind in (("exp", "Experiment", "trace"), ("hw", "Devices", "chip"), ("data", "Data", "datafile")):
+        for key, text, kind in (("exp", "Experiment", "home"), ("hw", "Devices", "chip"), ("data", "Data", "db")):
             button = QToolButton(objectName="nav", text=text, checkable=True)
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             button.setIcon(icon(kind, t["accent"]))
@@ -257,6 +278,8 @@ class MainWindow(QMainWindow):
             lay.addWidget(button)
         self.nav["exp"].setChecked(True)
         lay.addStretch()
+        self.workspace_title = QLabel(objectName="muted")
+        lay.addWidget(self.workspace_title)
         self.page_status = QLabel()
         self.page_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.page_stop = QPushButton("Stop all  F12", objectName="stopAll", clicked=self.stop_all)
@@ -299,11 +322,11 @@ class MainWindow(QMainWindow):
         self.plot_split.addWidget(self.psd_tab)
         self.plot_split.setChildrenCollapsible(False)
         self.plots.layout().addWidget(self.plot_split, 1)
-        self.psd_b = QToolButton(text="Split PSD", checkable=True, objectName="seg")
+        self.psd_b = QCheckBox("Show PSD beside Live")
         self.plots.toolbar.insertWidget(1, self.psd_b)
         self.psd_full = QToolButton(text="PSD", checkable=True, objectName="seg")
         self.plots.live_b.group().addButton(self.psd_full)
-        self.plots.toolbar.insertWidget(1, self.psd_full)
+        self.plots.live_b.parentWidget().layout().addWidget(self.psd_full)
         self.psd_full.toggled.connect(self._show_spectrum)
         self.psd_b.toggled.connect(self._show_spectrum)
         self.psd_tab.hide()
@@ -355,12 +378,17 @@ class MainWindow(QMainWindow):
         jump.setContentsMargins(0, 0, 4, 0)
         self.quick.add_jump_buttons(jump)
         jump.addWidget(panels)
-        self.tabs.setCornerWidget(self.panel_nav)
+        self.tab_tools = QStackedWidget()
+        self.tab_tools.addWidget(self.panel_nav)
+        self.tab_tools.addWidget(self.metadata_tab.actions)
+        self.tabs.setCornerWidget(self.tab_tools)
         self.tabs.currentChanged.connect(self._tab_changed)
 
         self.vsplit = QSplitter(Qt.Vertical)
         self.vsplit.addWidget(self.hsplit)
         self.vsplit.addWidget(self.tabs)
+        self.vsplit.setStretchFactor(0, 1)
+        self.vsplit.setStretchFactor(1, 0)
         self.vsplit.setSizes([318, 354])
         self.vsplit.setHandleWidth(8)
         self.vsplit.setChildrenCollapsible(False)
@@ -382,30 +410,51 @@ class MainWindow(QMainWindow):
     def _build_devices(self):
         from ..hardware.config import AXOPATCH_ALPHAS, AXOPATCH_BETAS, AXOPATCH_FILTERS_KHZ
         page = QWidget()
-        grid = QGridLayout(page)
+        column = QVBoxLayout(page)
+        heading = QHBoxLayout()
+        heading.addWidget(QLabel("Devices", objectName="pageTitle"))
+        heading.addStretch()
+        heading.addWidget(caption("Stop monitoring to change sampling rate or channel mapping."))
+        column.addLayout(heading)
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        column.addLayout(grid, 1)
         daq = Card("NI DAQ")
-        daq.body.addWidget(caption("Sample rate"))
-        daq.body.addWidget(self.rate_combo)
-        daq.body.addWidget(self.measure.raw_card)
+        self.daq_summary = QLabel(objectName="muted")
+        daq_columns = QHBoxLayout()
+        daq_form = QVBoxLayout()
+        daq_form.addWidget(self.daq_summary)
+        daq_form.addWidget(caption("Sampling rate"))
+        daq_form.addWidget(self.rate_combo)
+        daq_form.addStretch()
+        daq_columns.addLayout(daq_form, 2)
+        daq_columns.addWidget(self.measure.raw_card, 3)
+        daq.body.addLayout(daq_columns)
         self.hardware_button = QPushButton("Hardware profile and channels…", clicked=self.configure_hardware)
         daq.body.addWidget(self.hardware_button)
         daq.body.addStretch()
         grid.addWidget(daq, 0, 0)
         amplifier = Card("Amplifier · manual settings")
+        self.amp_summary = QLabel(objectName="trialStatus")
+        amplifier.body.addWidget(self.amp_summary)
         self.amp_controls = {}
         for key, title, values in (("alpha", "Gain α", AXOPATCH_ALPHAS), ("beta", "β", AXOPATCH_BETAS),
                                    ("filter_khz", "Filter (kHz)", AXOPATCH_FILTERS_KHZ)):
             row = QHBoxLayout()
-            row.addWidget(QLabel(title))
+            row.addWidget(QLabel(title), 1)
             combo = QComboBox()
             for value in values:
                 combo.addItem(f"{value:g}", float(value))
             combo.activated.connect(lambda index, name=key, box=combo: self._set_amp(name, box.itemData(index)))
+            combo.setMinimumWidth(140)
             row.addWidget(combo)
             amplifier.body.addLayout(row)
             self.amp_controls[key] = combo
             if key in ("alpha", "filter_khz"):
                 if key == "alpha":
+                    self.measure.mv.body.addWidget(caption("Axopatch 200B · manual settings"))
                     compact = QHBoxLayout()
                     self.measure.mv.body.addLayout(compact)
                     self.quick_amp = {}
@@ -424,6 +473,15 @@ class MainWindow(QMainWindow):
             self.capture_rate.addItem(f"{1000/ms:g} Hz", ms)
         self.capture_rate.setCurrentIndex(self.capture_rate.findData(self.capture_ms))
         self.capture_rate.activated.connect(lambda index: self._set_capture_period(self.capture_rate.itemData(index)))
+        connect = QHBoxLayout()
+        self.find_stage_button = QPushButton("Find on network", objectName="primary")
+        self.find_stage_button.clicked.connect(lambda: self.sicm_action.trigger())
+        connect.addWidget(self.find_stage_button)
+        self.stage_ip_button = QPushButton("Connect by IP…")
+        self.stage_ip_button.clicked.connect(lambda: self.sicm_ip.trigger())
+        connect.addWidget(self.stage_ip_button)
+        connect.addStretch()
+        stage.body.addLayout(connect)
         stage.body.addWidget(caption("Position capture rate"))
         stage.body.addWidget(self.capture_rate)
         self.stage_menu_button = QToolButton()
@@ -433,10 +491,29 @@ class MainWindow(QMainWindow):
         grid.addWidget(stage, 1, 0)
         camera = Card("Microscope · NIS-Elements")
         button = self.microscope.device_menu
-        button.setText("NIS folder, import and preview area")
+        button.setMaximumSize(16777215, 16777215)
+        button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        button.setText("Live preview area and photo options…")
         button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.camera_source = QLineEdit(readOnly=True, placeholderText="Choose the save folder used by NIS-Elements")
+        self.camera_archive = QLineEdit(readOnly=True)
+        for title, field in (("NIS save folder", self.camera_source), ("Media archive", self.camera_archive)):
+            row = QHBoxLayout()
+            row.addWidget(caption(title))
+            row.addWidget(field, 1)
+            if field is self.camera_source:
+                row.addWidget(QPushButton("Change…", clicked=self.microscope.choose_folder))
+            camera.body.addLayout(row)
         camera.body.addWidget(button)
-        camera.body.addWidget(QPushButton("Open media folder", clicked=self.microscope.open_images))
+        imports = QHBoxLayout()
+        imports.addWidget(QPushButton("Import newest", clicked=self.microscope.import_latest))
+        imports.addWidget(QPushButton("Import file…", clicked=self.microscope.import_file))
+        camera.body.addLayout(imports)
+        self.microscope.folder_button.setParent(camera)
+        self.microscope.folder_button.setText("Open media folder")
+        self.microscope.folder_button.setFixedSize(self.microscope.folder_button.sizeHint().expandedTo(QSize(148, 30)))
+        self.microscope.folder_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        camera.body.addWidget(self.microscope.folder_button)
         camera.body.addStretch()
         grid.addWidget(camera, 1, 1)
         return page
@@ -471,29 +548,33 @@ class MainWindow(QMainWindow):
 
     def _build_menus(self):
         mb = self.main_menu
+        mb.setMinimumWidth(260)
+
+        def section(title):
+            heading = mb.addAction(title.upper())
+            heading.setEnabled(False)
+
         self._shortcut("F5", self.toggle_monitoring_key)
         self._shortcut("F9", self.toggle_recording_key)
         self._shortcut("F12", self.stop_all)
-        m = mb.addMenu("File")
+        section("Data")
+        m = mb
         m.addAction("Open data file…", self.open_viewer_dialog, QKeySequence.Open)
         m.addAction("Show data folder", self._open_data_folder)
         m.addSeparator()
         m.addAction("Quit", self.close, QKeySequence.Quit)
-        m = mb.addMenu("Experiment")
-        m.addAction("Metadata", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.metadata_tab)))
+        section("Experiment")
         m.addAction("Custom metadata fields…", self.edit_metadata)
         m.addAction("New pipette", lambda: self.session.pip.setValue(self.ws.experiment.pipette + 1))
         m.addAction("Add event…", self.events._custom)
-        m = mb.addMenu("Acquisition")
+        section("Acquisition")
         m.addAction("Start/stop monitoring\tF5", self.toggle_monitoring_key)
         m.addAction("Start/stop recording\tF9", self.toggle_recording_key)
         m.addAction("Arm / disarm output", lambda: (self.arm_b.toggle(), self.toggle_arm()))
         m.addAction("Zero output", self.zero_output)
         m.addAction("Stop all\tF12", self.stop_all)
         m.addSeparator()
-        m.addAction("Recording options", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.recording_tab)))
-        m.addAction("Devices", lambda: self.navigate("hw"))
-        stage = m.addMenu("SICM connection")
+        stage = QMenu("SICM connection", self.stage_menu_button)
         gear = self.stage_menu_button
         gear.setText("Connection options…")
         gear.setToolButtonStyle(Qt.ToolButtonTextOnly)
@@ -505,29 +586,21 @@ class MainWindow(QMainWindow):
         launch.setEnabled(sys.platform == "win32")
         self.stage_connect = stage.addAction("Connect to trace.csv…", self._connect_stage)
         self.stage_disconnect = stage.addAction("Disconnect", self._disconnect_stage)
-        m = mb.addMenu("Protocol")
-        m.addAction("Run protocol in builder", self.run_builder_protocol)
-        m.addAction("Stop protocol", self.ws.stop_protocol)
-        m.addSeparator()
-        m.addAction("Protocol Builder", lambda: (self.navigate("exp"), self.tabs.setCurrentWidget(self.protocol_page)))
-        m.addAction("Protocol Library", lambda: self.navigate("proto"))
-        m = mb.addMenu("Analysis")
-        a = m.addAction("Measurement cursors")
-        a.setCheckable(True)
-        a.toggled.connect(self.plots.cursor_b.setChecked)
-        m.addAction("Auto scale plots", self.plots.auto_scale)
-        m = mb.addMenu("View")
+        section("View")
+        m = mb.addMenu("Side panels")
         for text, w in (("Measured Values / Statistics", self.measure), ("Microscope", self.microscope),
                         ("Event Log", self.events)):
             a = m.addAction(text)
             a.setCheckable(True)
             a.setChecked(True)
             a.toggled.connect(w.setVisible)
+        m = mb
         qm = m.addMenu("Quick Control panels")
         qm.aboutToShow.connect(lambda: self.quick.fill_menu(qm))
         m.addSeparator()
         m.addAction("Reset layout", self._reset_layout)
-        m = mb.addMenu("Tools")
+        section("Tools")
+        m = mb
         self.sim_menu = m.addMenu("Simulation")
         self.act_pores = self.sim_menu.addAction("Simulated pore activity")
         self.act_pores.setCheckable(True)
@@ -536,7 +609,7 @@ class MainWindow(QMainWindow):
         self.sim_menu.addAction("Inject a DAQ error", self._inject_error)
         m.addAction("Settings…", self.open_settings)
         m.addAction("Open log folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.logs_dir()))))
-        m = mb.addMenu("Help")
+        mb.addSeparator()
         m.addAction(f"About {APP_NAME}", self._about)
 
     def _find_sicm(self):
@@ -612,6 +685,7 @@ class MainWindow(QMainWindow):
             key = "exp"
         self.stack.setCurrentIndex({"exp": 0, "hw": 1, "data": 2}[key])
         self.nav[key].setChecked(True)
+        self.workspace_title.setVisible(key == "exp")
         self.page_status.setVisible(key != "exp")
         self.page_stop.setVisible(key != "exp")
         if key == "data":
@@ -671,7 +745,8 @@ class MainWindow(QMainWindow):
             header.setHidden(matches == 0)
 
     def _tab_changed(self, _i):
-        self.panel_nav.setVisible(self.tabs.currentWidget() is self.quick)
+        self.tab_tools.setVisible(self.tabs.currentWidget() in (self.quick, self.metadata_tab))
+        self.tab_tools.setCurrentWidget(self.metadata_tab.actions if self.tabs.currentWidget() is self.metadata_tab else self.panel_nav)
         if self.tabs.currentWidget() is self.recording_tab:
             self.recording_tab.refresh_files()
         if self.tabs.currentWidget() is self.metadata_tab:
@@ -874,6 +949,8 @@ class MainWindow(QMainWindow):
 
     def _apply_profile_to_ui(self):
         p = self.ws.profile
+        self.amp_summary.setText(f"{p.amplifier.model}  ·  External command {p.amplifier.command_mv_per_v:g} mV/V")
+        self.daq_summary.setText(f"{p.device}  ·  {len(p.inputs())} inputs  ·  {len(p.outputs())} outputs  ·  {p.ao_lead_ms:g} ms output lead")
         self.plots.rebuild(p)
         self.measure.configure(p)
         for key, combo in (*self.amp_controls.items(), *self.quick_amp.items()):
@@ -887,6 +964,7 @@ class MainWindow(QMainWindow):
         cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
         self.ao_caption.setText("Command voltage" if cmd and cmd.id == p.amplifier.command_channel else (cmd.name if cmd else "AO"))
         self.ao_value.set_range(cmd.out_min if cmd else 0, cmd.out_max if cmd else 0, cmd.unit if cmd else "")
+        self.arm_b.setMinimumWidth(self.ao_value.sizeHint().width() + self.arm_b.fontMetrics().horizontalAdvance("Arm · ") + 24)
         self._sync_rate_combo()
         self.session.refresh()
 
@@ -915,6 +993,8 @@ class MainWindow(QMainWindow):
 
     def _reset_layout(self):
         self.hsplit.setSizes([980, 250, 320])
+        self.vsplit.setStretchFactor(0, 1)
+        self.vsplit.setStretchFactor(1, 0)
         self.vsplit.setSizes([318, 354])
         self.rsplit.setSizes([178, 132])
         for w in (self.measure, self.microscope, self.events):
@@ -976,9 +1056,13 @@ class MainWindow(QMainWindow):
         network = isinstance(trace, SicmLink)
         self.sicm_action.setEnabled(can_change and not network)
         self.sicm_ip.setEnabled(can_change)
+        self.find_stage_button.setEnabled(self.sicm_action.isEnabled())
+        self.stage_ip_button.setEnabled(can_change)
         self.stage_connect.setEnabled(can_change)
         self.stage_disconnect.setEnabled(can_change and trace is not None)
-        self.stage_label.setVisible(trace is not None)
+        self.stage_label.setVisible(True)
+        if trace is None:
+            self.stage_label.setText("SICM ○ not connected")
         values = {}
         self.measure.sicm_timing.setVisible(trace is not None)
         if trace:
@@ -1021,7 +1105,6 @@ class MainWindow(QMainWindow):
         self.record_b.setEnabled(mon)
         self.arm_b.setChecked(armed)
         self.arm_b.setEnabled(mon and bool(ws.profile.outputs()))
-        self.arm_b.setText("Armed" if armed else "Arm")
         self.zero_b.setEnabled(armed)
         self.run_b.setEnabled(armed and not active)
         self.stopp_b.setEnabled(active or ws.sweep_auto_running)
@@ -1048,11 +1131,23 @@ class MainWindow(QMainWindow):
             self.ao_value.setToolTip("Command from the output stream, expressed in the configured channel units")
         self.ao_value.setText(f"{v:.1f} {cmd.unit}" if v is not None else f"— {cmd.unit if cmd else ''}")
 
+        self.workspace_title.setText(f"LDA Studio · {ws.experiment.experiment_id}")
+        port = cmd.physical.upper() if cmd else "AO"
+        self.ao_caption.setText(f"Output · {port}" + (" armed" if armed else ""))
+        self.arm_b.setText(self.ao_value.text() if armed else ("Arm · " + self.ao_value.text() if mon else "Arm"))
+        self.arm_b.setToolTip(self.ao_value.toolTip() + (" · Click to disarm" if armed else " · Click to arm"))
+        for tile, state in ((self.input_tile, "ok" if mon else "idle"),
+                            (self.output_tile, "armed" if armed else "idle"),
+                            (self.record_tile, "rec" if rec else "idle")):
+            if tile.property("state") != state:
+                tile.setProperty("state", state)
+                tile.style().unpolish(tile)
+                tile.style().polish(tile)
         if st["error"] and not mon:
             self.pill_mon.setText(_dot(t["rec"], "Hardware error"))
             self.pill_mon.setToolTip(st["error"])
         else:
-            self.pill_mon.setText(_dot(t["ok"], "Monitoring (Live)") if mon else _dot(t["faint"], "Monitoring: Off"))
+            self.pill_mon.setText("Inputs")
         if active:
             el = run.elapsed(st["sample_index"]) if run.state != ProtocolState.PREPARING else 0.0
             self.pill_proto.setText(_dot(t["accent"], f"Protocol: {el:.1f} / {run.duration:.1f} s"))
@@ -1065,13 +1160,16 @@ class MainWindow(QMainWindow):
         dev = f"{'Simulation' if p.simulated else 'NI-DAQmx'}: " + (
             f"{ws.device_info.product.split(' (')[0]} ({p.device})" if ws.device_info and not p.simulated else p.device)
         col = t["rec"] if st["error"] else t["ok"] if mon else t["faint"]
-        self.st["hw"].setText(_dot(col, dev))
+        self.st["hw"].setText("DAQ " + _dot(col, dev))
         amp = p.amplifier
-        self.st["amp"].setText(f"{amp.model} · α {amp.alpha:g} · {amp.filter_khz:g} kHz")
+        self.st["amp"].setText(f"Amp · {amp.model} · α {amp.alpha:g} · {amp.filter_khz:g} kHz")
         file = self.viewer.file if self.stack.currentWidget() is self.data_page else None
         self.file_version.setVisible(bool(file))
         if file:
             self.file_version.setText(f"Recorded with {file.props.get('app_version', 'unknown')} · {file.props.get('app_commit', 'unknown')}")
+        if self.devices.isVisible():
+            self.camera_source.setText(str(self.microscope.watcher.folder or ""))
+            self.camera_archive.setText(str(ws.experiment.media_index().parent))
         self.st["camera"].setText("NIS · watching" if self.microscope.watcher.folder else "NIS · no folder")
         self.st["rate"].setText(f"{p.sample_rate/1000:g} kS/s")
         backlog = ws.backend.input_backlog() if (mon and ws.backend) else 0
@@ -1092,7 +1190,7 @@ class MainWindow(QMainWindow):
         self.record_b.setText(self.record_b.fontMetrics().elidedText(name, Qt.ElideMiddle, self.record_b.minimumWidth() - 48))
         self.record_b.setToolTip(name)
         self.pill_rec.setText(_dot(t["rec"], f"Recording {fmt_duration(rec.duration())}") if rec else "Next file")
-        self.page_status.setText("  ·  ".join((self.pill_mon.text(), self.arm_b.text(), self.ao_value.text(), self.pill_rec.text())))
+        self.page_status.setText("  ·  ".join(("Monitoring" if mon else "Inputs off", self.ao_caption.text(), self.ao_value.text(), self.pill_rec.text())))
 
     # ==================================================================
     # Persistence
@@ -1124,7 +1222,7 @@ class MainWindow(QMainWindow):
             time.sleep(0.05)
         s = self.settings
         s.setValue("ui/geometry", self.saveGeometry())
-        for sp, key in ((self.vsplit, "ui/v2/vsplit"), (self.hsplit, "ui/v2/hsplit"), (self.rsplit, "ui/v2/rsplit_two_panels")):
+        for sp, key in ((self.vsplit, "ui/v3/vsplit"), (self.hsplit, "ui/v3/hsplit"), (self.rsplit, "ui/v3/rsplit_two_panels")):
             s.setValue(key, sp.saveState())
         s.setValue(f"data/root_{'sim' if ws.profile.simulated else 'real'}", str(ws.experiment.data_root))
         self._save_experiment()

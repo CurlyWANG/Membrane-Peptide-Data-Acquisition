@@ -7,6 +7,7 @@ blue voltage and purple current traces.
 from __future__ import annotations
 
 import math
+import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 LIGHT = {
     "window": "#EEF1F5", "surface": "#FFFFFF", "surface_alt": "#F6F8FA", "header": "#EAF0F7",
     "border": "#D9DFE6", "border_strong": "#C3CBD5", "text": "#1B2430", "muted": "#5D6977", "faint": "#99A3AF",
-    "accent": "#1E63B5", "accent_soft": "#E2ECF8", "on_accent": "#FFFFFF",
+    "accent": "#1F5FC8", "accent_soft": "#E8F0FC", "on_accent": "#FFFFFF",
     "rec": "#D0342C", "rec_soft": "#FCEAE9", "armed": "#B46A00", "armed_soft": "#FFF1DB",
     "ok": "#2E8B47", "ok_soft": "#E5F4E8", "ok_border": "#A6D4B0", "sim": "#6B4FA8", "sim_soft": "#EFEAF8",
     "plot_bg": "#FFFFFF", "plot_fg": "#4E5A68", "grid": 40, "trace_v": "#1F5FC8", "trace_i": "#8E35CF",
@@ -78,6 +79,10 @@ class Theme:
         self.arrow_up = self._write_arrow(up=True)
         self.check_path = self._write_check()
         app.setStyle("Fusion")
+        if sys.platform == "win32":
+            font = app.font()
+            font.setFamily("Segoe UI")
+            app.setFont(font)
         c = self.c
         pal = QPalette()
         for role, key in ((QPalette.Window, "window"), (QPalette.WindowText, "text"), (QPalette.Base, "surface"),
@@ -107,6 +112,17 @@ QToolButton#nav {{ border: none; border-radius: 2px; padding: 6px 12px; color: {
 QToolButton#nav:hover {{ background: {c['surface_alt']}; }}
 QToolButton#nav:checked {{ background: {c['accent_soft']}; color: {c['accent']}; font-weight: 600; }}
 
+QLabel#brand {{ background: {c['accent']}; border-radius: 6px; }}
+QWidget#navBar {{ border: 0; border-bottom: 1px solid {c['border']}; }}
+QToolButton#nav:checked {{ background: {c['surface']}; border-bottom: 2px solid {c['accent']}; color: {c['accent']}; }}
+QWidget#sessionBar {{ border: none; }}
+QFrame#controlTile {{ background: {c['surface_alt']}; border: 1px solid {c['border']}; border-radius: 4px; }}
+QFrame#controlTile[state="ok"] {{ background: {c['ok_soft']}; }}
+QFrame#controlTile[state="armed"] {{ background: {c['armed_soft']}; }}
+QFrame#controlTile[state="rec"] {{ background: {c['rec_soft']}; }}
+QFrame#controlTile QPushButton, QFrame#controlTile QToolButton#bar {{ text-align: left; background: transparent; border: 0; padding: 1px 4px; }}
+QFrame#controlTile QPushButton#monitor:checked {{ background: transparent; border: none; color: {c['ok']}; }}
+QFrame#controlTile QPushButton#arm:checked {{ color: {c['accent']}; }}
 QFrame#card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; }}
 QWidget#cardBody {{ background: transparent; }}
 QWidget#cardHeader {{ background: {c['surface']}; border: none; border-bottom: 1px solid {c['border']};
@@ -118,6 +134,10 @@ QLabel#faint {{ color: {c['faint']}; }}
 QLabel#section {{ color: {c['muted']}; font-weight: 600; padding-top: 4px; }}
 QLabel#errorText {{ color: {c['rec']}; }}
 QLabel#bigValue {{ font-size: 20px; font-weight: 600; }}
+QLabel#pageTitle {{ font-size: 18px; font-weight: 600; padding: 4px; }}
+QListWidget#settingsNav {{ background: {c['surface_alt']}; }}
+QListWidget#settingsNav::item {{ padding: 7px; }}
+QLabel#valueName, QLabel#valueBig {{ border-bottom: 1px solid {c['border']}; padding: 2px 0; }}
 QLabel#valueName {{ color: {c['text']}; }}
 QLabel#valueBig {{ font-size: 16px; font-weight: 700; color: {c['text']}; }}
 QLabel#aoValue {{ background: {c['accent_soft']}; border: 1px solid {c['border']}; border-radius: 4px;

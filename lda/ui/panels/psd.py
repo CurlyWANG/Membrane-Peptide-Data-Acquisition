@@ -25,7 +25,7 @@ class PsdTab(QWidget):
         self.last_key = None
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
-        self.channel_label = QLabel("Input")
+        self.channel_label = QLabel("PSD", objectName="cardTitle")
         bar.addWidget(self.channel_label)
         self.channel = QComboBox()
         bar.addWidget(self.channel)
@@ -166,6 +166,8 @@ class PsdTab(QWidget):
         self.curve.clear()
         self.plot.refresh_cursor()
         c = self.ws.profile.channel(self.channel.currentData())
+        if c:
+            self.curve.setPen(pg.mkPen(c.color, width=1))
         self.plot.unit = c.unit if c else ""
         self.plot.setLabel("left", f"PSD ({c.unit}²/Hz)" if c else "PSD")
         self.plot.enableAutoRange()

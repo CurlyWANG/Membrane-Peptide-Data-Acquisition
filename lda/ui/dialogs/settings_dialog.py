@@ -17,7 +17,7 @@ class SettingsDialog(QDialog):
     def __init__(self, ws, theme_name: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.resize(720, 585)
+        self.resize(760, 600)
         self.ws = ws
         em = ws.experiment
         f = QFormLayout()
@@ -65,8 +65,13 @@ class SettingsDialog(QDialog):
         f.addRow("Data folder", rr)
         f.addRow("Media folder", media_row)
         f.addRow("", label("New photos and videos are archived here by experiment, Cell and pipette.", "faint", wrap=True))
-        f.addRow("Folder pattern", self.folder_pattern)
-        f.addRow("File pattern", self.file_pattern)
+        patterns = QHBoxLayout()
+        for title, edit in (("Folder pattern", self.folder_pattern), ("File pattern", self.file_pattern)):
+            group = QVBoxLayout()
+            group.addWidget(label(title, "muted"))
+            group.addWidget(edit)
+            patterns.addLayout(group, 1)
+        f.addRow(patterns)
         tokens = QHBoxLayout()
         for token in ("{experiment}", "{pipette:02d}", "{trial}", "{n:03d}"):
             button = QPushButton(token)
@@ -74,7 +79,7 @@ class SettingsDialog(QDialog):
             button.clicked.connect(lambda checked=False, text=token: self._insert_token(text))
             tokens.addWidget(button)
         f.addRow(tokens)
-        self.path_preview = QLabel()
+        self.path_preview = QLabel(objectName="trialStatus")
         self.path_preview.setWordWrap(True)
         f.addRow("Next file", self.path_preview)
         f.addRow("Trial types", self.types)
@@ -87,11 +92,14 @@ class SettingsDialog(QDialog):
         lay = QVBoxLayout(self)
         body = QHBoxLayout()
         nav = QListWidget()
-        nav.setFixedWidth(145)
+        nav.setFixedWidth(168)
+        nav.setObjectName("settingsNav")
+        nav.setSpacing(3)
         nav.addItems(["General", "Data & naming", "Display"])
         pages = QStackedWidget()
         general = QFormLayout()
         general.addRow("Theme", self.theme)
+        general.addRow("", label("Applies the next time LDA Studio opens.", "muted"))
         display = QFormLayout()
         self.refresh_ms = QComboBox()
         for ms in (500, 200, 100, 50):
@@ -100,7 +108,10 @@ class SettingsDialog(QDialog):
         display.addRow("Measured values refresh", self.refresh_ms)
         for form in (general, f, display):
             page = QWidget()
-            page.setLayout(form)
+            group = QVBoxLayout(page)
+            group.addWidget(QLabel(("General", "Data & naming", "Display")[pages.count()], objectName="pageTitle"))
+            group.addLayout(form)
+            group.addStretch(1)
             pages.addWidget(page)
         nav.currentRowChanged.connect(pages.setCurrentIndex)
         nav.setCurrentRow(0)

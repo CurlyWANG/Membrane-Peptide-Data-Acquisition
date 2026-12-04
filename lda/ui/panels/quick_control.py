@@ -5,6 +5,7 @@ never outputs anything; only Apply / ±Step / Return / Run do, and only while th
 """
 from __future__ import annotations
 
+from collections import deque
 import json
 
 import numpy as np
@@ -44,7 +45,7 @@ class QuickPanel(Card):
         self.channel.setAccessibleName("Output channel")
         self.channel.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.channel.setMinimumContentsLength(10)
-        self.add_header_widget(self.channel)
+        self._hl.addWidget(self.channel)
         self.setAcceptDrops(True)
         self.drag_start = None
         for handle in (self.title, self.header):
@@ -103,9 +104,18 @@ class QuickPanel(Card):
         self.plot = mini_plot(self.theme, 130, 66)
         self.plot.setMinimumWidth(0)
         self.plot.setMaximumWidth(16777215)
-        self.plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.body.addStretch(1)
-        self.body.addWidget(self.plot)
+        self.plot.setMinimumHeight(56)
+        self.plot.setMaximumHeight(16777215)
+        self.plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.plot.setBackground(self.theme["surface_alt"])
+        self.plot.showAxis("bottom")
+        axis = self.plot.getAxis("bottom")
+        axis.setStyle(tickLength=0)
+        axis.setHeight(16)
+        axis.setTextPen(self.theme["muted"])
+        axis.setPen(self.theme["border"])
+        axis.setTickFont(self.plot.getAxis("left").style["tickFont"])
+        self.body.addWidget(self.plot, 1)
 
     def finish(self, run_text="Run", record=True):
         actions = QHBoxLayout()
@@ -274,6 +284,9 @@ def _preview(plot, protocol, rate, end_value=None):
         times.append(offset / rate)
         values.append(end_value)
     plot.curve.setData(times, values)
+    if offset:
+        seconds = offset / rate
+        plot.getAxis("bottom").setTicks([[(0, "0"), (seconds, f"{seconds:.3g} s")]])
 
 
 # ---------------------------------------------------------------------------
@@ -283,33 +296,38 @@ class ManualBiasPanel(QuickPanel):
 
     def __init__(self, qc):
         super().__init__(qc)
-        self.target = self.row(0, "Command voltage", spin(0.0, decimals=1, width=80), "@")
+        self.samples = deque(maxlen=1500)
+        self.history_key = None
+        self.target = spin(0.0, decimals=1, width=66)
+        self.target.setAccessibleName("Command voltage")
         self.target.lineEdit().returnPressed.connect(self.apply)
-        self.step = self.row(1, "Step", spin(50.0, lo=0, decimals=1, width=80), "@")
-        btns = QHBoxLayout()
-        self.dec = QPushButton("− Step")
+        self.dec, self.inc = QPushButton("− Step"), QPushButton("+ Step")
         self.apply_b = QPushButton("Apply", objectName="primary")
-        self.inc = QPushButton("+ Step")
         self.dec.clicked.connect(lambda: self.nudge(-1))
         self.inc.clicked.connect(lambda: self.nudge(1))
         self.apply_b.clicked.connect(self.apply)
-        for b in (self.dec, self.inc):
-            btns.addWidget(b)
-        self.grid.addLayout(btns, 2, 0, 1, 3)
-        self.ret = self.row(3, "Return", spin(0.0, decimals=1, width=80), "@")
+        self.row(0, "", self.target, "@")
+        self.grid.addWidget(self.dec, 0, 0)
+        self.grid.addWidget(self.inc, 0, 3)
+        self.step = self.row(1, "Step size", spin(50.0, lo=0, decimals=1, width=66), "@")
+        self.ret = self.row(2, "Return to", spin(0.0, decimals=1, width=66), "@")
+        self.ret_b = QPushButton("Return")
         self.ret.valueChanged.connect(self._ret_label)
-        self.ret_b = QPushButton("Return to Zero")
-        self.ret_b.setIcon(icon("repeat", self.theme["text"]))
         self.ret_b.clicked.connect(lambda: self.set_output(self.ret.value()))
-        self.body.addWidget(self.ret_b)
+        self.grid.addWidget(self.ret_b, 2, 3)
         presets = QHBoxLayout()
+        presets.addWidget(QLabel("Presets", objectName="muted"))
         for value in (0, 10, 20, 50, 100):
-            button = QToolButton(text=str(value), objectName="flat")
+            button = QToolButton(text=str(value))
             button.setToolTip(f"Set the command field to {value}. Click Apply to output.")
             button.clicked.connect(lambda checked=False, level=value: self.target.setValue(level))
             presets.addWidget(button)
         self.body.addLayout(presets)
-        self.body.addStretch(1)
+        self.add_preview()
+        self.plot.setXRange(-60, 0, padding=0)
+        self.plot.getAxis("bottom").setTicks([[(-60, "−60 s"), (0, "now")]])
+        self.plot.setTitle("Command · last 60 s", color=self.theme["muted"], size="8pt")
+        self.plot.setToolTip("Command at each display refresh, in channel units")
         footer = QHBoxLayout()
         self.limits = QLabel(objectName="muted")
         footer.addWidget(self.limits, 1)
@@ -318,7 +336,7 @@ class ManualBiasPanel(QuickPanel):
         self.body.addWidget(self.msg)
 
     def _ret_label(self, v):
-        self.ret_b.setText("Return to Zero" if v == 0 else f"Return to {v:g} {self.unit}")
+        self.ret_b.setToolTip(f"Return to {v:g} {self.unit}")
 
     def changed(self):
         c = self.ws.profile.channel(self.channel_id)
@@ -344,6 +362,19 @@ class ManualBiasPanel(QuickPanel):
         self.set_output(v)
 
     def update_state(self, armed, active):
+        key = (self.channel_id, self.ws.output.history, self.ws.profile.sample_rate)
+        now = self.ws.sample_index / self.ws.profile.sample_rate
+        if key != self.history_key or not self.ws.monitoring or (self.samples and now < self.samples[-1][0]):
+            self.samples.clear()
+            self.plot.curve.clear()
+        self.history_key = key
+        if self.ws.monitoring and (not self.samples or now > self.samples[-1][0]):
+            value = self.ws.output_value(self.channel_id)
+            self.samples.append((now, np.nan if value is None else value))
+            while self.samples and self.samples[0][0] < now - 60:
+                self.samples.popleft()
+            points = np.asarray(self.samples)
+            self.plot.curve.setData(points[:, 0] - now, points[:, 1], connect="finite")
         busy = active and self.ws.protocols.run.protocol.output_channel == self.channel_id
         for w in (self.dec, self.apply_b, self.inc, self.ret_b):
             w.setEnabled(armed and not busy)
@@ -357,8 +388,12 @@ class IVPanel(QuickPanel):
 
     def __init__(self, qc):
         super().__init__(qc)
-        self.round_trip = False
-        self.hold = 0.0
+        self.direction = QComboBox()
+        self.direction.addItems(["Start → End", "Start → End, then return"])
+        self.hold_input = self.row(1, "Hold start", spin(0, lo=0, hi=3600, decimals=3, width=68), "s", col=1)
+        self.grid.addWidget(self.direction, 3, 3, 1, 3)
+        self.direction.currentIndexChanged.connect(self.changed)
+        self.hold_input.valueChanged.connect(self.changed)
         self.start = self.row(0, "Start", spin(-50.0, decimals=1, width=78), "@")
         self.end = self.row(1, "End", spin(50.0, decimals=1, width=78), "@")
         self.by_rate = QRadioButton("Rate")
@@ -383,6 +418,22 @@ class IVPanel(QuickPanel):
         for b in (self.by_rate, self.by_dur):
             b.toggled.connect(self.changed)
         self.finish()
+
+    @property
+    def round_trip(self):
+        return self.direction.currentIndex() == 1
+
+    @round_trip.setter
+    def round_trip(self, value):
+        self.direction.setCurrentIndex(int(bool(value)))
+
+    @property
+    def hold(self):
+        return self.hold_input.value()
+
+    @hold.setter
+    def hold(self, value):
+        self.hold_input.setValue(value)
 
     def duration(self):
         if self.by_rate.isChecked():
@@ -608,7 +659,7 @@ class FunctionPanel(QuickPanel):
 
     def __init__(self, qc):
         super().__init__(qc)
-        self.phase = 0.0
+        self.phase_input = self.row(3, "Phase", spin(0, lo=-360, hi=360, decimals=1, width=68), "°")
         self.shape = QComboBox()
         for k in ("sine", "square", "triangle", "sawtooth", "pulse"):
             self.shape.addItem(SEGMENT_LABELS[k], k)
@@ -627,17 +678,25 @@ class FunctionPanel(QuickPanel):
         self.duty_lbl = QLabel("Duty Cycle")
         self.duty = spin(50.0, lo=0, hi=100, decimals=1, width=78)
         self.duty_unit = QLabel("%", objectName="muted")
-        self.grid.addWidget(self.duty_lbl, 6, 0)
-        self.grid.addWidget(self.duty, 6, 1)
-        self.grid.addWidget(self.duty_unit, 6, 2)
+        self.grid.addWidget(self.duty_lbl, 3, 3)
+        self.grid.addWidget(self.duty, 3, 4)
+        self.grid.addWidget(self.duty_unit, 3, 5)
         self.add_preview()
         self.shape.currentIndexChanged.connect(self.changed)
-        for w in (self.amp, self.offset, self.duty):
+        for w in (self.amp, self.offset, self.duty, self.phase_input):
             w.valueChanged.connect(self.changed)
         self.freq.valueChanged.connect(self._from_duration)
         self.dur.valueChanged.connect(self._from_duration)
         self.cycles.valueChanged.connect(self._from_cycles)
         self.finish()
+
+    @property
+    def phase(self):
+        return self.phase_input.value()
+
+    @phase.setter
+    def phase(self, value):
+        self.phase_input.setValue(value)
 
     def state(self):
         return {**super().state(), "phase": self.phase}
@@ -666,7 +725,7 @@ class FunctionPanel(QuickPanel):
         s = self.shape.currentData()
         sq = s in ("square", "pulse")
         for w in (self.duty, self.duty_lbl, self.duty_unit):
-            w.setVisible(sq)
+            w.setEnabled(sq)
         self.amp_lbl.setText("Pulse Height" if s == "pulse" else "Peak amp.")
         self.amp.setToolTip("" if s == "pulse" else f"Peak-to-peak = {2 * self.amp.value():g} {self.unit}")
         try:
@@ -822,7 +881,7 @@ class QuickControl(QScrollArea):
             self.lay.setColumnStretch(i, 0)
         for i, panel in enumerate(visible):
             self.lay.addWidget(panel, 0, i)
-            self.lay.setColumnStretch(i, 1)
+            self.lay.setColumnStretch(i, panel.minimumWidth())
         if self.jump_layout is not None:
             for button in self.jump_buttons.values():
                 self.jump_layout.removeWidget(button)

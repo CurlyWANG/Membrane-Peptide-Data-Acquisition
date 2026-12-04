@@ -282,6 +282,11 @@ def test_experiment_layout_at_lab_resolution(window, size):
         assert scroll.horizontalScrollBar().maximum() == 0
         assert scroll.verticalScrollBar().maximum() == 0
     assert not w.psd_tab.isVisible()
+    assert 310 <= w.tabs.height() <= 380
+    for panel in (w.quick.by_key["bias"], w.quick.iv, w.quick.step, w.quick.by_key["function"]):
+        assert panel.plot.isVisible()
+        assert panel.plot.height() >= 56
+        assert panel.plot.geometry().top() - panel.grid.geometry().bottom() < 110
     w.psd_b.click()
     settle(app)
     assert w.psd_tab.isVisible() and w.plots.gw.isVisible()

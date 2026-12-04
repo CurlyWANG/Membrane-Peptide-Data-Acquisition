@@ -11,7 +11,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
                                QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 from ...analysis.decimate import minmax
@@ -65,11 +65,23 @@ class PlotArea(QWidget):
         self.pause_b = tool("pause", "Pause the display (acquisition and recording continue)",
                             lambda: self.hist_b.setChecked(not self.frozen) if not self.frozen else self.live_b.setChecked(True))
         bl.addSpacing(4)
-        tool("zoom_in", "Zoom in (Y; also time in History)", lambda: self._zoom(0.5))
-        tool("zoom_out", "Zoom out", lambda: self._zoom(2.0))
-        self.box_b = tool("fit", "Box zoom: drag a rectangle to zoom", self._mouse_mode, checkable=True)
-        self.pan_b = tool("pan", "Pan: drag to move, wheel to zoom", self._mouse_mode, checkable=True)
+        zoom = QToolButton(text="View", objectName="bar")
+        zoom.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(zoom)
+        menu.addAction("Zoom in", lambda: self._zoom(0.5))
+        menu.addAction("Zoom out", lambda: self._zoom(2.0))
+        self.box_b = tool("fit", "Box zoom", self._mouse_mode, checkable=True)
+        self.pan_b = tool("pan", "Pan", self._mouse_mode, checkable=True)
+        for button in (self.box_b, self.pan_b):
+            button.hide()
+            action = menu.addAction(button.toolTip(), button.click)
+            action.setCheckable(True)
+            button.toggled.connect(action.setChecked)
+        zoom.setMenu(menu)
+        bl.addWidget(zoom)
         self.cursor_b = tool("cursor", "Two measurement cursors", self.set_cursors, checkable=True)
+        self.cursor_b.setText("Cursors")
+        self.cursor_b.setToolButtonStyle(Qt.ToolButtonTextOnly)
         mg = QButtonGroup(self)
         mg.addButton(self.box_b)
         mg.addButton(self.pan_b)

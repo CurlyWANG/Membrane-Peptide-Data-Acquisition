@@ -35,6 +35,8 @@ class EventLogPanel(Card):
         self.ws = ws
         self.show_system = True
         add = self.add_tool(icon("plus", theme["text"]), "Add event")
+        add.setText("Event")
+        add.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         add.setPopupMode(QToolButton.InstantPopup)
         m = QMenu(add)
         for t in EVENT_TYPES:
@@ -52,6 +54,8 @@ class EventLogPanel(Card):
         self.table = QTableWidget(0, 3, objectName="plain")
         self.table.setHorizontalHeaderLabels(["Time (s)", "Event", "Description"])
         h = self.table.horizontalHeader()
+        h.hide()
+        self.table.setShowGrid(False)
         h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(2, QHeaderView.Stretch)
