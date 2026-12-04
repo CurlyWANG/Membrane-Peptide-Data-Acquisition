@@ -211,6 +211,7 @@ class MainWindow(QMainWindow):
         self.arm_b.clicked.connect(self.toggle_arm)
         # One segmented control: Inputs › Output (+ Zero) › Protocol › Recording.
         self.seg_group = QFrame(objectName="segGroup")
+        self.seg_group.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         group = QHBoxLayout(self.seg_group)
         group.setContentsMargins(0, 0, 0, 0)
         group.setSpacing(0)
@@ -272,9 +273,9 @@ class MainWindow(QMainWindow):
         line.setFixedSize(1, 34)
         lay.addWidget(line, 0, Qt.AlignVCenter)
         lay.addSpacing(4)
-        lay.addWidget(self.session, 1)
-        self.session.setMaximumWidth(760)
-        lay.setAlignment(Qt.AlignLeft)
+        self.session.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        lay.addWidget(self.session)
+        lay.addStretch(1)
         self.stop_b.setText("Stop all  F12")
         self.stop_b.setIcon(icon("stop", "#ffffff"))
         self.stop_b.setObjectName("stopAll")
@@ -1044,7 +1045,11 @@ class MainWindow(QMainWindow):
         self.session.refresh()
 
     def edit_metadata(self):
-        if MetadataDialog(self.ws, self).exec():
+        dialog = MetadataDialog(self.ws, self)
+        for key, edit in self.metadata_tab.fields.items():
+            if edit.isModified():
+                dialog.fields[key].setText(edit.text())
+        if dialog.exec():
             self._experiment_changed()
 
     def _experiment_changed(self):

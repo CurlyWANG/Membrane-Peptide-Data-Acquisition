@@ -244,6 +244,70 @@ def test_run_protocol_label_fits_before_menu_arrow(window):
         assert menu.left() >= content + 2 * 8 + 4
 
 
+def test_top_bar_keeps_control_widths_and_stop_at_the_right_edge(window):
+    app, w = window
+    left = (w.input_tile, w.output_tile, w.zero_tile, w.protocol_tile, w.record_tile,
+            w.session.exp, w.session.pip, w.session.trial, w.session.trial_no, w.session.trial_label)
+    layouts = []
+    for width in (1024, 1536, 1920):
+        w.resize(width, 900)
+        for action in (w.run_b, w.stopp_b):
+            w.protocol_actions.setCurrentWidget(action)
+            settle(app)
+            preferred = max(w.run_b.sizeHint().width(), w.stopp_b.sizeHint().width())
+            margins = w.protocol_tile.layout().contentsMargins()
+            assert action.width() == preferred
+            assert w.protocol_tile.width() == preferred + margins.left() + margins.right()
+            left_controls = tuple((widget.mapTo(w, QPoint()).x(), widget.width()) for widget in left)
+            stop_margin = w.width() - w.stop_b.mapTo(w, QPoint()).x() - w.stop_b.width()
+            layouts.append((left_controls, stop_margin, w.stop_b.width()))
+            assert w.stop_b.visibleRegion().contains(w.stop_b.rect().center())
+    assert all(layout == layouts[0] for layout in layouts)
+
+
+def test_custom_fields_button_saves_and_reopens(window):
+    import json
+    from PySide6.QtWidgets import QTabWidget
+    from lda.ui.dialogs.metadata_dialog import MetadataDialog
+
+    app, w = window
+    w.tabs.setCurrentWidget(w.metadata_tab)
+    button = next(b for b in w.metadata_tab.actions.findChildren(QPushButton) if b.text() == "Custom fields…")
+    operator = w.metadata_tab.fields["experiment", "operator"]
+    QTest.keyClicks(operator, "Test operator")
+    visits = []
+
+    def visit():
+        dialog = app.activeModalWidget()
+        if not isinstance(dialog, MetadataDialog):
+            return
+        try:
+            table = dialog.custom
+            page = dialog.findChild(QTabWidget).currentWidget()
+            visits.append((page.isAncestorOf(table), [table.item(i, 0).text() for i in range(table.rowCount())]))
+            if len(visits) == 1:
+                add = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Add field")
+                add.click()
+                table.item(0, 0).setText("Bath temperature")
+                table.item(0, 1).setText("22 C")
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == "Save").click()
+            else:
+                table.item(0, 1).setText("discarded edit")
+        finally:
+            if dialog.isVisible():
+                dialog.reject()
+
+    for _ in range(2):
+        QTimer.singleShot(0, visit)
+        QTest.mouseClick(button, Qt.LeftButton)
+        settle(app)
+    assert visits == [(True, []), (True, ["Bath temperature"])]
+    md = w.ws.experiment.recording_metadata()
+    assert md["custom"] == {"Bath temperature": "22 C"}
+    assert md["experiment"]["operator"] == operator.text() == "Test operator"
+    assert json.loads(w.settings.value("experiment/state"))["metadata"]["custom"] == md["custom"]
+
+
 def test_fit_y_refreshes_visible_range_and_resumes_auto(window):
     import numpy as np
 

@@ -683,7 +683,8 @@ class MetadataTab(QWidget):
         b.addWidget(self.save_state)
         for edit in self.fields.values():
             edit.textEdited.connect(lambda _: self.save_state.setText("Unsaved changes"))
-        custom = QPushButton("Custom fields…", clicked=self.custom_requested)
+        custom = QPushButton("Custom fields…")
+        custom.clicked.connect(self.custom_requested)
         save = QPushButton("Save metadata", objectName="primary", clicked=self.save)
         b.addWidget(custom)
         b.addWidget(save)

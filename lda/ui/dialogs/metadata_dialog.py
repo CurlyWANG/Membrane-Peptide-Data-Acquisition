@@ -78,6 +78,7 @@ class MetadataDialog(QDialog):
         self.counter_note = label("", "muted")
         ff.addRow("", self.counter_note)
         tabs.addTab(fw, "Files")
+        tabs.setCurrentWidget(cw)
 
         note = label("Each recording stores a snapshot of these values. Changes made while monitoring are "
                      "logged as events with their sample index.", "faint", wrap=True)
