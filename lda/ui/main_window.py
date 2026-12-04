@@ -1,4 +1,4 @@
-"""LDA Studio acquisition, devices and data workspace."""
+"""LDA acquisition, devices and data workspace."""
 from __future__ import annotations
 
 import math
@@ -1022,7 +1022,7 @@ class MainWindow(QMainWindow):
             self._experiment_changed()
             if dlg.theme_name != self.theme.name:
                 self.settings.setValue("ui/theme", dlg.theme_name)
-                QMessageBox.information(self, "Theme", "The new theme is applied the next time LDA Studio starts.")
+                QMessageBox.information(self, "Theme", f"The new theme is applied the next time {APP_NAME} starts.")
 
     def _apply_profile_to_ui(self):
         p = self.ws.profile
@@ -1212,7 +1212,7 @@ class MainWindow(QMainWindow):
             self.ao_value.setToolTip("Command from the output stream, expressed in the configured channel units")
         self.ao_value.setText(f"{v:.1f} {cmd.unit}" if v is not None else f"— {cmd.unit if cmd else ''}")
 
-        self.workspace_title.setText(f"LDA Studio · {ws.experiment.experiment_id}")
+        self.workspace_title.setText(f"{APP_NAME} · {ws.experiment.experiment_id}")
         port = cmd.physical.upper() if cmd else "AO"
         self.ao_caption.setText(f"Output · {port}" + (" armed" if armed else ""))
         self.arm_b.setText(self.ao_value.text() if armed else ("Arm · " + self.ao_value.text() if mon else "Arm"))

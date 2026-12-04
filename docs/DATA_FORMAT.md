@@ -1,4 +1,4 @@
-# TDMS format "LDA-Studio/1"
+# LDA TDMS format
 
 One file per recording. Time of sample *k* in a file = (`start_sample` + *k*) / `sample_rate` seconds since
 monitoring started; `wf_start_time` / `start_time_estimate` give the wall-clock estimate of sample 0.
@@ -7,6 +7,7 @@ monitoring started; `wf_start_time` / `start_time_estimate` give the wall-clock 
 | Property | Meaning |
 |---|---|
 | schema | `LDA-Studio/1` |
+| app | `LDA` from 4.0.0 onward, `LDA Studio` in earlier Python releases |
 | file_status | `incomplete` while writing (stays so after a crash); `completed` or `completed_with_issues` |
 | integrity | `ok`, `incomplete`, `data_lost`, `write_error` |
 | sample_rate, start_sample, end_sample, sample_count | sample bookkeeping (indices of the acquisition stream) |

@@ -1,4 +1,4 @@
-"""LDA Studio — modular electrophysiology acquisition workstation."""
+"""LDA — modular electrophysiology acquisition workstation."""
 
-__version__ = "1.0.0-alpha.37"   # keep pyproject.toml and CHANGELOG.md in step
-APP_NAME = "LDA Studio"
+__version__ = "4.0.0"   # keep pyproject.toml and CHANGELOG.md in step
+APP_NAME = "LDA"

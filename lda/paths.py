@@ -7,19 +7,23 @@ import os
 import sys
 from pathlib import Path
 
-APP_DIR_NAME = "LDA Studio"
+from . import APP_NAME
 
 
 def config_dir() -> Path:
-    override = os.environ.get("LDA_STUDIO_HOME")
+    override = os.environ.get("LDA_HOME") or os.environ.get("LDA_STUDIO_HOME")
     if override:
         base = Path(override)
-    elif sys.platform.startswith("win"):
-        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / APP_DIR_NAME
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support" / APP_DIR_NAME
     else:
-        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lda-studio"
+        if sys.platform.startswith("win"):
+            parent = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+        elif sys.platform == "darwin":
+            parent = Path.home() / "Library" / "Application Support"
+        else:
+            parent = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+        desktop = sys.platform == "darwin" or sys.platform.startswith("win")
+        legacy = parent / ("LDA Studio" if desktop else "lda-studio")
+        base = legacy if legacy.is_dir() else parent / (APP_NAME if desktop else APP_NAME.lower())
     base.mkdir(parents=True, exist_ok=True)
     return base
 

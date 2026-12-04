@@ -199,7 +199,7 @@ class QuickPanel(Card):
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         save_default = bb.addButton("Set as default", QDialogButtonBox.ActionRole)
-        save_default.setToolTip("Use this panel’s current values the next time LDA Studio opens")
+        save_default.setToolTip("Use this panel’s current values at the next launch")
         save_default.clicked.connect(lambda: dlg.done(2))
         f.addRow(bb)
         result = dlg.exec()

@@ -1,4 +1,4 @@
-"""LDA Studio entry point.
+"""LDA entry point.
 
     python main.py                 # last used hardware profile (Simulation on first start)
     python main.py --simulation    # force the Simulation profile for this session
@@ -16,12 +16,12 @@ sys.path.insert(0, str(ROOT))
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="LDA Studio")
+    from lda import APP_NAME, paths
+    ap = argparse.ArgumentParser(description=APP_NAME)
     ap.add_argument("--simulation", action="store_true", help="use the Simulation profile for this session")
     ap.add_argument("--profile", type=Path, help="hardware profile JSON to load")
     args = ap.parse_args(argv)
 
-    from lda import APP_NAME, paths
     log_path = paths.setup_logging()
     log = logging.getLogger("lda")
 
@@ -34,8 +34,9 @@ def main(argv=None) -> int:
         import ctypes
         shell = ctypes.WinDLL("shell32")
         shell.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
+        # Keep the identity associated with existing pinned taskbar shortcuts.
         if shell.SetCurrentProcessExplicitAppUserModelID("LDA.Studio.Acquisition") != 0:
-            log.warning("Windows could not set the LDA Studio taskbar identity")
+            log.warning("Windows could not set the %s taskbar identity", APP_NAME)
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)

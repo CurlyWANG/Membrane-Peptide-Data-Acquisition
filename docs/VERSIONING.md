@@ -1,22 +1,24 @@
 # 版本管理与更新流程
 
-本文说明 LDA Studio 的版本号怎么定、代码怎么保存、怎样发布新版本、怎样回到旧版本，以及怎样把程序更新到实验室电脑。每个版本具体改了什么，见 [CHANGELOG.md](../CHANGELOG.md)。
+本文说明 LDA 的版本号怎么定、代码怎么保存、怎样发布新版本、怎样回到旧版本，以及怎样把程序更新到实验室电脑。每个版本具体改了什么，见 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## 1. 版本号规则
 
-格式为 `主版本.次版本.修订号-阶段.N`，例如 `1.0.0-alpha.5`。
+LDA 的前三代由 LabVIEW 开发。第四代采用 Python 和 Qt，首个正式版为 **LDA 4.0**，代码、安装包和采集记录统一使用版本号 `4.0.0`。此前的 `1.0.0-alpha.*` 属于这次重写的开发版本，已有标签和数据中的版本号继续用于追溯。
+
+正式版使用 `主版本.次版本.修订号`。需要预发布时才附加阶段，例如 `4.1.0-beta.1`。
 
 | 阶段 | 含义 | 能否用于正式实验 |
 |---|---|---|
 | `alpha` | 功能开发中，只在 Simulation 模式下测试过 | 不能 |
 | `beta` | 已通过 [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) 的全部真实硬件验收 | 可以小范围使用，同时用其他方式核对结果 |
 | `rc` | 候选正式版，只修 bug，不加功能 | 可以 |
-| 无后缀（如 `1.0.0`） | 正式版 | 可以 |
+| 无后缀（如 `4.0.0`） | 正式版 | 可以 |
 
 正式版之后：
-- 只修 bug，修订号加 1，例如 `1.0.1`；
-- 增加功能但兼容旧数据和旧配置，次版本加 1，例如 `1.1.0`；
-- 数据格式或配置文件不再兼容，主版本加 1，例如 `2.0.0`。
+- 修复问题或微调界面，修订号加 1，例如 `4.0.1`；
+- 增加功能但兼容旧数据和旧配置，次版本加 1，例如 `4.1.0`；
+- 数据格式或配置文件不再兼容，主版本加 1，例如 `5.0.0`。
 
 两条硬规定：
 1. **只要改了程序的行为，就必须换新版本号。** 只改文档可以不换。
@@ -26,10 +28,10 @@
 
 | 位置 | 写法 | 作用 |
 |---|---|---|
-| `lda/__init__.py` | `__version__ = "1.0.0-alpha.5"` | 程序内部使用，写入数据文件 |
-| `pyproject.toml` | `version = "1.0.0a5"` | Python 标准写法，与上一行是同一个版本 |
-| `CHANGELOG.md` | `## [1.0.0-alpha.5] — 2026-12-02` | 这一版的修改说明 |
-| git 标签 | `v1.0.0-alpha.5` | 固定这一版的代码 |
+| `lda/__init__.py` | `__version__ = "4.0.0"` | 程序内部使用，写入数据文件 |
+| `pyproject.toml` | `version = "4.0.0"` | Python 标准写法，与上一行是同一个版本 |
+| `CHANGELOG.md` | `## [4.0.0] — 2026-12-04` | 这一版的修改说明 |
+| git 标签 | `v4.0.0` | 固定这一版的代码 |
 
 `tests/test_version.py` 会检查前三处是否一致。有任何一处忘改，测试就会失败。
 
@@ -69,8 +71,9 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 以下内容不在程序文件夹里，更新或回退程序都不会影响它们：
 - **实验数据：** Settings 里设置的数据文件夹，默认 `~/LDA-Data`（模拟数据在 `~/LDA-Data/Simulated`）。
 - **个人设置、当前硬件配置、协议库、日志：**
-  - Mac：`~/Library/Application Support/LDA Studio`
-  - Windows：`%APPDATA%\LDA Studio`
+  - Mac：`~/Library/Application Support/LDA`
+  - Windows：`%APPDATA%\LDA`
+  - 从开发版升级时自动沿用已有的 `LDA Studio` 配置目录。Help → About 可查看实际路径。
 
 > 协议库在设置文件夹中，不随代码一起管理。要保存一个协议的版本，请用 Protocol Library 的 Export 导出备份。
 
@@ -91,13 +94,13 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 
 ## 6. 发布新版本的步骤
 
-以发布 `1.0.0-alpha.6` 为例：
+以发布 `4.0.0` 为例：
 
 1. 修改代码，运行测试：
    - Mac：`.venv/bin/python -m pytest`
    - Windows：`.venv\Scripts\python -m pytest`
-2. 修改版本号：`lda/__init__.py` 改为 `1.0.0-alpha.6`，`pyproject.toml` 改为 `1.0.0a6`。
-3. 在 `CHANGELOG.md` 中，把"[未发布]"下的内容移到新标题 `## [1.0.0-alpha.6] — 日期` 下。每个版本写清楚：
+2. 修改版本号：`lda/__init__.py` 改为 `4.0.0`，`pyproject.toml` 改为 `4.0.0`。
+3. 在 `CHANGELOG.md` 中，把"[未发布]"下的内容移到新标题 `## [4.0.0] — 日期` 下。每个版本写清楚：
    - 新增
    - 修正
    - 改变的行为（升级注意）
@@ -107,8 +110,8 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 
    ```
    git add -A
-   git commit -m "1.0.0-alpha.6：一句话说明这一版做了什么"
-   git tag -a v1.0.0-alpha.6 -m "LDA Studio 1.0.0-alpha.6"
+   git commit -m "4.0.0：一句话说明这一版做了什么"
+   git tag -a v4.0.0 -m "LDA 4.0.0"
    ```
 
 6. 上传到 GitHub（包括标签）：`git push --follow-tags`
@@ -123,13 +126,13 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 2. 在要放程序的位置打开 PowerShell，运行：
 
    ```
-   git clone https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition.git LDA-Studio
+   git clone https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition.git LDA
    ```
 
-   最后的 `LDA-Studio` 是本地文件夹名，可以换成别的名字。
-3. 进入 `LDA-Studio` 文件夹，双击 `run_windows.bat`。第一次运行会创建 `.venv` 并安装依赖，需要联网，耗时几分钟。
+   最后的 `LDA` 是本地文件夹名，可以换成别的名字。
+3. 进入 `LDA` 文件夹，双击 `run_windows.bat`。第一次运行会创建 `.venv` 并安装依赖，需要联网，耗时几分钟。
 4. 以后更新：在程序文件夹里运行 `git pull`，然后启动程序。
-   - 要使用某个指定版本：`git switch --detach v1.0.0-alpha.6`；
+   - 要使用某个指定版本：`git switch --detach v4.0.0`；
    - 回到最新版本：`git switch main`。
 
 **方式 B：下载 ZIP（不需要安装 git）**
@@ -137,7 +140,7 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 2. 下载：
    - 最新版本：点绿色的 **Code** 按钮 → **Download ZIP**；
    - 指定版本：点 **Tags**，选择版本，再下载 ZIP。
-3. 解压到**一个新文件夹**，不要覆盖旧版本。解压出的文件夹名类似 `Membrane-Peptide-Data-Acquisition-main`，可以改名，例如 `LDA-Studio-1.0.0-alpha.6`。然后双击 `run_windows.bat`。
+3. 解压到**一个新文件夹**，不要覆盖旧版本。解压出的文件夹名类似 `Membrane-Peptide-Data-Acquisition-main`，可以改名，例如 `LDA-4.0.0`。然后双击 `run_windows.bat`。
 4. 从 alpha.6 起，程序能从 ZIP 中读出提交号，数据文件照常记录；`app_commit_dirty` 显示 `unknown`。
 
 **方式 C：U 盘拷贝**

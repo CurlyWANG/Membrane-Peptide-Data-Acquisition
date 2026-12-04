@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click (or run in Terminal) to start LDA Studio in Simulation mode on macOS.
+# Double-click (or run in Terminal) to start LDA in Simulation mode on macOS.
 cd "$(dirname "$0")"
 if [ ! -x .venv/bin/python ]; then
   PY=""

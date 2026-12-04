@@ -99,7 +99,7 @@ class SettingsDialog(QDialog):
         pages = QStackedWidget()
         general = QFormLayout()
         general.addRow("Theme", self.theme)
-        general.addRow("", label("Applies the next time LDA Studio opens.", "muted"))
+        general.addRow("", label("Applies at the next launch.", "muted"))
         display = QFormLayout()
         self.refresh_ms = QComboBox()
         for ms in (500, 200, 100, 50):

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from .. import __version__
+from .. import APP_NAME, __version__
 from ..hardware import HardwareError, backend_class
 from ..hardware.xe_stage import StageBuffer
 from ..hardware.config import HardwareProfile, default_profile
@@ -151,7 +151,7 @@ class Workstation:
                 found = ", ".join(d.name for d in devices) or "none"
                 raise WorkstationError(
                     f"Device '{p.device}' was not found (NI devices found: {found}). Check the driver and "
-                    f"cabling, or switch to the Simulation profile. LDA Studio never substitutes simulated "
+                    f"cabling, or switch to the Simulation profile. {APP_NAME} never substitutes simulated "
                     f"data for a missing device.")
         errs = p.validate(dev)
         if errs:
@@ -283,7 +283,7 @@ class Workstation:
         sync_method = getattr(self.backend, "sync_method", "") or f"AO clocked by /{p.device}/ai/SampleClock"
         from ..version import build_info
         b = build_info()
-        return {"app": "LDA Studio", "app_version": __version__,
+        return {"app": APP_NAME, "app_version": __version__,
                 "app_commit": b["commit"],
                 "app_commit_dirty": "unknown" if b["dirty"] is None else ("yes" if b["dirty"] else "no"),
                 "app_describe": b["describe"],

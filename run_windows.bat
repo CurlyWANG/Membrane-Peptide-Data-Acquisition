@@ -1,5 +1,5 @@
 @echo off
-rem Starts LDA Studio with the last used hardware profile.
+rem Starts LDA with the last used hardware profile.
 cd /d "%~dp0"
 if exist .venv if not exist .venv\Scripts\python.exe (
   echo Removing a Python environment copied from another computer...

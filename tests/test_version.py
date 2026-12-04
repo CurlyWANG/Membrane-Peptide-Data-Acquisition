@@ -1,8 +1,11 @@
 """Version bookkeeping: one version everywhere, and every data file names the code that wrote it."""
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
-from lda import __version__
+import pytest
+
+from lda import APP_NAME, __version__, paths
 from lda.version import build_info, pep440, read_git_head
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_version_is_consistent_across_files():
     import tomllib
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["name"] == APP_NAME.lower()
     assert pyproject["project"]["version"] == pep440(__version__)
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert re.search(rf"^## \[?{re.escape(__version__)}\]?", changelog, re.M), \
@@ -50,6 +54,7 @@ def test_every_recording_names_the_code_version(tmp_path):
     from lda.hardware.config import default_profile
     w = Workstation(default_profile(), data_root=tmp_path, library_dir=tmp_path / "lib")
     props = w._root_props()
+    assert props["app"] == APP_NAME
     assert props["app_version"] == __version__
     assert props["app_commit"] == build_info()["commit"]
     assert props["app_commit_dirty"] in ("yes", "no", "unknown")
@@ -72,3 +77,25 @@ def test_archive_info_file_is_marked_for_substitution():
     attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert "lda/_archive_info.txt export-subst" in attrs
     assert (ROOT / "lda" / "_archive_info.txt").read_text(encoding="utf-8").startswith("$Format:%H$")
+
+
+@pytest.mark.parametrize(("platform", "parent", "old", "new"), [
+    ("win32", "AppData/Roaming", "LDA Studio", "LDA"),
+    ("darwin", "Library/Application Support", "LDA Studio", "LDA"),
+    ("linux", ".config", "lda-studio", "lda"),
+])
+def test_configuration_directory_after_rename(tmp_path, monkeypatch, platform, parent, old, new):
+    monkeypatch.setattr(paths, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    for key in ("LDA_HOME", "LDA_STUDIO_HOME", "APPDATA", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(key, raising=False)
+    parent = tmp_path / parent
+    assert paths.config_dir() == parent / new
+    old_dir = parent / old
+    old_dir.mkdir()
+    (old_dir / "settings.ini").write_text("[General]\n")
+    assert (paths.config_dir() / "settings.ini").read_text() == "[General]\n"
+    monkeypatch.setenv("LDA_STUDIO_HOME", str(tmp_path / "old-override"))
+    assert paths.config_dir() == tmp_path / "old-override"
+    monkeypatch.setenv("LDA_HOME", str(tmp_path / "override"))
+    assert paths.config_dir() == tmp_path / "override"

@@ -9,4 +9,5 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 def pytest_configure(config):
     import tempfile
-    os.environ.setdefault("LDA_STUDIO_HOME", tempfile.mkdtemp(prefix="lda-home-"))
+    if not (os.environ.get("LDA_HOME") or os.environ.get("LDA_STUDIO_HOME")):
+        os.environ["LDA_HOME"] = tempfile.mkdtemp(prefix="lda-home-")

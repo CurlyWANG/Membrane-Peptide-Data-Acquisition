@@ -1,19 +1,18 @@
-# LDA Studio
+# LDA 4.0
 
-Electrophysiology acquisition workstation (successor to the LabVIEW program LDA V3).
-Python + PySide6 + PyQtGraph, TDMS storage, NI-DAQmx or Simulation backend.
+LDA is an electrophysiology acquisition workstation. The first three generations were built in LabVIEW.
+Version 4.0.0 is the first stable release of the Python and Qt rewrite, with TDMS storage and NI-DAQmx and simulation backends.
 
 **Version:** see Help → About (version and git commit) or `lda/__init__.py`. What changed in each version:
 [CHANGELOG.md](CHANGELOG.md). Version numbers, releases, rollback and updating the lab PC:
 [docs/VERSIONING.md](docs/VERSIONING.md). Every recorded file stores `app_version` and `app_commit`.
 
-**Status:** core engines and UI are runnable and tested in Simulation mode. The NI backend has not yet been run
-on real hardware. Do not use it on experiments before `docs/HARDWARE_VALIDATION.md` has been completed.
+Complete the [hardware validation](docs/HARDWARE_VALIDATION.md) on the lab DAQ and amplifier before using that setup for experiments.
 
 ## Get the code
 
 Public GitHub repository https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition (no login needed to download):
-`git clone https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition.git LDA-Studio`, or Code → Download ZIP.
+`git clone https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition.git LDA`, or Code → Download ZIP.
 Installing and updating on the lab PC: [docs/VERSIONING.md](docs/VERSIONING.md) §7.
 
 ## Start
@@ -48,8 +47,8 @@ Files: `<data folder>/<experiment>/Pipette-01__Program 38__150 mM KCl__DPhPC__Al
 `pipette.json`, `../experiment.json`, and `.recording-order.sqlite` for numbering across restarts). Simulated files end in `-SIM` and default to `~/LDA-Data/Simulated`.
 Existing files are never overwritten.
 
-Settings, hardware profiles, protocol library and logs: `~/Library/Application Support/LDA Studio` (macOS),
-`%APPDATA%\LDA Studio` (Windows). Help → Open log folder.
+New installations store settings, hardware profiles, protocols and logs in `~/Library/Application Support/LDA`
+(macOS) or `%APPDATA%\LDA` (Windows). Upgrades reuse the existing `LDA Studio` directory. Help → About shows the active path.
 
 ## Channels: which AI/AO is what
 
@@ -96,7 +95,7 @@ are exact by construction and recordings can be cut to exactly those samples. Co
   `sync_method` and `sync_status`.
 
 ## Known limitations (current version)
-- NI backend untested on hardware; PCI-6281 multiplexing skew between AI channels is not corrected.
+- The PCI-6281 samples AI channels sequentially. Recordings retain the multiplexing skew between channels.
 - Legacy LDA V3 TDMS layout is unknown: such files open generically in the Data viewer; no dedicated adapter yet.
 - Camera (Windows): start NIS-Elements F, enable Live, then click **Microscope → NIS Live**.
   Keep NIS open and unminimized. The panel displays a read-only window preview; click again to stop it. Use the native NIS exposure controls and **Auto** to save TIFFs.

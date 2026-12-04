@@ -1,6 +1,6 @@
 """TDMS reading for the Data Viewer and tests.
 
-LDA Studio files (root property schema == "LDA-Studio/1") are read with full
+LDA files (root property schema == "LDA-Studio/1") are read with full
 knowledge of scaling and markers. Any other TDMS file (e.g. legacy LabVIEW LDA V3
 files, whose internal layout has not been confirmed yet) is opened generically:
 every numeric channel is listed with scale 1 and the sample rate taken from

@@ -125,7 +125,7 @@ class DataViewer(QWidget):
         self.title.setText(path.name)
         st = f.status
         state = "ok" if st == "completed" else ("sim" if st == "external" else "rec")
-        self.status.setText({"external": "Not an LDA Studio file"}.get(st, st.replace("_", " ")))
+        self.status.setText({"external": "External TDMS file"}.get(st, st.replace("_", " ")))
         set_state(self.status, state)
         self.status.setMinimumWidth(self.status.fontMetrics().horizontalAdvance(self.status.text()) + 24)
         n = max((c.length for c in f.channels), default=0)
