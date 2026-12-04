@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QSizePolicy,
-                               QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+                               QTabWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ...analysis.noise import rms_noise
 from ...analysis.resistance import apparent_conductance_ns, step_resistance
@@ -29,11 +29,11 @@ class MeasurementsPanel(QWidget):
         self.mv = Card("Measured Values")
         g = QGridLayout()
         g.setHorizontalSpacing(8)
-        g.setVerticalSpacing(9)
+        g.setVerticalSpacing(4)
         self.rows = {}
         for r, (key, name, tip) in enumerate((
-                ("v", "Membrane Voltage (Vm)", "Mean of the voltage input over the averaging window"),
-                ("i", "Membrane Current (I)", "Mean of the current input over the averaging window"),
+                ("v", "Membrane voltage", "Mean of the voltage input over the averaging window"),
+                ("i", "Membrane current", "Mean of the current input over the averaging window"),
                 ("g", "Conductance (G)", "Apparent conductance: mean I / mean V"),
                 ("r", "Resistance (R)", "ΔV / ΔI across the most recent command step (transient excluded)"),
                 ("n", "RMS Noise (I)", "RMS of the current after removing a linear trend"),
@@ -64,12 +64,14 @@ class MeasurementsPanel(QWidget):
             a.triggered.connect(lambda _=False, x=ms: setattr(self, "avg_s", x / 1000))
         gear.setMenu(m)
 
-        lay.addWidget(self.mv)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.mv, "Values")
+        lay.addWidget(self.tabs)
 
         self.raw_card = Card("DAQ ports · raw volts")
         self.raw_grid = QGridLayout()
         self.raw_card.body.addLayout(self.raw_grid)
-        lay.addWidget(self.raw_card)
+
 
         self.st = Card("Statistics (Window: 1.00 s)")
         self.table = QTableWidget(0, 4, objectName="plain")
@@ -88,8 +90,7 @@ class MeasurementsPanel(QWidget):
             a = sm.addAction(f"{s:.2f} s")
             a.triggered.connect(lambda _=False, x=s: self._set_stat(x))
         sgear.setMenu(sm)
-        lay.addWidget(self.st)
-        lay.addStretch(1)
+        self.tabs.addTab(self.st, "Stats")
         self.configure(ws.profile)
 
     def _set_stat(self, s):
@@ -157,17 +158,19 @@ class MeasurementsPanel(QWidget):
         rate = ws.profile.sample_rate
         _, d = ring.last(max(10, int(self.avg_s * rate)))
         for row, value in enumerate(self.raw_values):
-            value.setText(fmt_value(float(d[row, -1]), "V", digits=5))
+            value.setText(f"{d[row, -1]:.4f} V")
+        self.rows["r"].setText("— Ω")
+        self.rows["g"].setText("— S")
         vm_mean = cur_mean = None
         if self.vm is not None and self.vm.id in self.idx:
             vm_mean = float(np.mean(self.vm.to_physical(d[self.idx[self.vm.id]])))
-            self._set("v", fmt_value(vm_mean), self.vm.unit)
+            self._set("v", f"{vm_mean:.2f}", self.vm.unit)
         sat = ws.acquisition.stats.get("saturated", set())
         if self.cur is not None and self.cur.id in self.idx:
             x = self.cur.to_physical(d[self.idx[self.cur.id]])
             cur_mean = float(np.mean(x))
-            self._set("i", "saturated" if self.cur.name in sat else fmt_value(cur_mean), "" if self.cur.name in sat else self.cur.unit)
-            self._set("n", fmt_value(rms_noise(x)), self.cur.unit)
+            self._set("i", "saturated" if self.cur.name in sat else f"{cur_mean:.2f}", "" if self.cur.name in sat else self.cur.unit)
+            self._set("n", f"{rms_noise(x):.2f}", self.cur.unit)
             if self.cmd is not None and self.cmd.id in self.out_idx:
                 _, dd = ring.last(int(1.5 * rate))
                 res = step_resistance(self.cmd.to_physical(dd[self.n_in + self.out_idx[self.cmd.id]]),

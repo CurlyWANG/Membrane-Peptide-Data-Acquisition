@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QPushButton, QMessageBox
 from ...analysis.psd import export_check, noise_protocol, spectrum
 from ..widgets.psd_plot import PsdPlot
@@ -25,7 +25,8 @@ class PsdTab(QWidget):
         self.last_key = None
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("Input channel"))
+        self.channel_label = QLabel("Input")
+        bar.addWidget(self.channel_label)
         self.channel = QComboBox()
         bar.addWidget(self.channel)
         bar.addStretch()
@@ -38,6 +39,8 @@ class PsdTab(QWidget):
         bar.addWidget(self.start)
         bar.addWidget(self.stop)
         bar.addWidget(QPushButton("Compare…", clicked=self.compare))
+        self.channel.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.channel.setMinimumContentsLength(3)
         layout.addLayout(bar)
         self.stage = settings.value("psd/stage", "Membrane baseline")
         self.segment = settings.value("psd/segment", 4096, type=int)
@@ -52,8 +55,13 @@ class PsdTab(QWidget):
         for side in ("left", "bottom"):
             self.plot.getAxis(side).setTextPen(theme["plot_fg"])
             self.plot.getAxis(side).enableAutoSIPrefix(False)
+        self.plot.getAxis("bottom").setTicks([[(i, text) for i, text in enumerate(("1", "10", "100", "1k", "10k", "100k"))]])
+        self.filter_line = pg.InfiniteLine(angle=90, pen=pg.mkPen(theme["armed"], style=Qt.DashLine))
+        self.plot.addItem(self.filter_line, ignoreBounds=True)
+        self.filter_line.hide()
         layout.addWidget(self.plot, 1)
         self.status = QLabel(objectName="muted")
+        self.status.setWordWrap(True)
         self.check_status = QLabel(objectName="muted")
         self.check_status.setWordWrap(True)
         self.check_status.hide()
@@ -142,7 +150,8 @@ class PsdTab(QWidget):
         self.channel.blockSignals(True)
         self.channel.clear()
         for c in inputs:
-            self.channel.addItem(f"{c.name} ({c.unit})", c.id)
+            self.channel.addItem(f"{c.physical.upper()} · {c.unit}", c.id)
+            self.channel.setItemData(self.channel.count() - 1, c.name, Qt.ToolTipRole)
         for channel_id in (previous, profile.amplifier.current_channel,
                            next((c.id for c in inputs if c.role == "Current"), None)):
             index = self.channel.findData(channel_id)
@@ -210,5 +219,17 @@ class PsdTab(QWidget):
         freq, power, count = spectrum(samples, rate, segment)
         valid = (freq > 0) & (power > 0)
         self.curve.setData(freq[valid], power[valid])
-        self.status.setText(f"Welch · {samples.size / rate:.2f} s · Δf {rate / segment:.2f} Hz · {count} segments"
-                            if valid.any() else "No AC power in the current window")
+        cutoff = self.ws.profile.amplifier.filter_khz * 1000
+        self.filter_line.setVisible(0 < cutoff < rate / 2)
+        if cutoff > 0:
+            self.filter_line.setPos(np.log10(cutoff))
+            self.filter_line.setToolTip(f"{cutoff/1000:g} kHz filter")
+        band = valid & (freq >= 1) & (freq <= min(cutoff, 0.4 * rate))
+        if band.any():
+            bounds = np.log10(power[band])
+            self.plot.setYRange(bounds.min() - .1, bounds.max() + .1, padding=.02)
+            rms = np.sqrt(np.sum(power[band]) * rate / segment)
+            self.status.setText(f"RMS 1 Hz–{min(cutoff, .4 * rate)/1000:g} kHz   {rms:.2f} {c.unit}")
+        else:
+            self.status.setText("No AC power in the display band")
+        self.status.setToolTip(f"Welch · {samples.size / rate:.2f} s · Δf {rate / segment:.2f} Hz · {count} segments")

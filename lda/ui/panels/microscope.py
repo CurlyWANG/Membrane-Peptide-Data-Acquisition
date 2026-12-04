@@ -78,7 +78,7 @@ class MicroscopePanel(Card):
         recent = settings.value("camera/lastMediaFolder", "", type=str)
         self.last_media_folder = Path(recent) if recent else None
         self.folder_button.setEnabled(bool(self.last_media_folder and self.last_media_folder.is_dir()))
-        menu_button = self.add_tool(icon("menu", theme["text"]), "Microscope menu")
+        self.device_menu = menu_button = self.add_tool(icon("menu", theme["text"]), "Microscope menu")
         for tool in (self.folder_button, menu_button):
             tool.setIconSize(QSize(16, 16))
             tool.setFixedSize(28, 26)
@@ -100,7 +100,7 @@ class MicroscopePanel(Card):
         menu_button.setMenu(menu)
         self.view = QLabel()
         self.view.setAlignment(Qt.AlignCenter)
-        self.view.setMinimumHeight(150)
+        self.view.setMinimumHeight(42)
         self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.view.setStyleSheet(f"background: {theme['surface_alt']}; border-radius: 4px; color: {theme['muted']};")
         self.view.setWordWrap(True)
@@ -116,7 +116,8 @@ class MicroscopePanel(Card):
         self.recent_photos.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.recent_photos.setTextElideMode(Qt.ElideMiddle)
         self.recent_photos.itemClicked.connect(self.select_photo)
-        self.recent_photos.itemActivated.connect(self.select_photo)
+        self.recent_photos.itemDoubleClicked.connect(lambda item: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(item.data(Qt.UserRole))))
         sidebar.addWidget(self.recent_photos, 1)
         gallery.addLayout(sidebar, 1)
         self.body.addLayout(gallery, 1)
@@ -331,7 +332,7 @@ class MicroscopePanel(Card):
                 self.view.setText("New images saved in the watched folder appear here.")
         else:
             self.status.setText("")
-            self.view.setText("Choose Watch NIS save folder… in the Microscope menu.")
+            self.view.setText("Choose the NIS save folder on Devices.")
 
     def choose_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Folder where the camera software saves images",

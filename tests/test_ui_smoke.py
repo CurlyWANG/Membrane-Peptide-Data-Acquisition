@@ -241,6 +241,7 @@ def test_sicm_front_panel_timing(tmp_path, monkeypatch):
                 for i in range(2)]
         trace._accept(dict(session="c"*32, rows=rows), timing=(1, .004))
         w._update_ui()
+        w.navigate("hw")
         assert w.measure.sicm_timing.isVisible()
         assert "SICM +1000.0 ms" in w.measure.sicm_timing.text()
         assert "Capture 5.0 Hz · target 5 Hz · panel 5 Hz" in w.measure.sicm_timing.text()
@@ -309,7 +310,7 @@ def test_psd_tab_calibrated_input_spectra(tmp_path):
     w = MainWindow(ws, QSettings(str(tmp_path / "psd.ini"), QSettings.IniFormat))
     tab = w.psd_tab
     try:
-        assert w.tabs.indexOf(tab) == w.tabs.indexOf(w.metadata_tab) + 1
+        assert w.plot_split.indexOf(tab) == 1 and not w.psd_b.isChecked()
         assert tab.channel.currentData() == ws.profile.amplifier.current_channel
         assert not tab.timer.isActive()
         channels = ws.profile.inputs()
@@ -321,7 +322,7 @@ def test_psd_tab_calibrated_input_spectra(tmp_path):
         ws.acquisition.ring = RingBuffer(len(channels), len(t))
         ws.acquisition.ring.append(0, raw)
         ws.monitoring = True
-        w.tabs.setCurrentWidget(tab)
+        w.psd_b.setChecked(True)
         w.show()
         app.processEvents()
         assert tab.timer.isActive()
@@ -332,8 +333,60 @@ def test_psd_tab_calibrated_input_spectra(tmp_path):
             assert x[y.argmax()] == pytest.approx(peak)
             assert sum(y) * rate / 4096 == pytest.approx(8)
             assert c.unit in tab.plot.getAxis("left").labelText
-        w.tabs.setCurrentWidget(w.metadata_tab)
+        w.psd_b.setChecked(False)
         assert not tab.timer.isActive()
     finally:
         ws.monitoring = False
         w.close()
+
+
+def test_data_overview_after_amplifier_change(tmp_path):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.ui.main_window import MainWindow
+    from lda.storage.tdms_reader import RecordingFile
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), data_root=tmp_path, library_dir=tmp_path / "lib")
+    w = MainWindow(ws, QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat))
+    w.show()
+    try:
+        w.toggle_monitoring(True)
+        w.toggle_recording(True)
+        QTest.qWait(250)
+        w.navigate("hw")
+        w._set_amp("alpha", 2.0)
+        QTest.qWait(250)
+        w.toggle_recording(False)
+        for _ in range(150):
+            ws.poll()
+            QTest.qWait(20)
+            if ws.recording.idle:
+                break
+        path = ws.recording.last_session.path
+        with RecordingFile(path) as file:
+            assert any(marker["kind"] == "amplifier_change" for marker in file.markers)
+            current = next(c for c in file.channels if c.props.get("channel_id") == ws.profile.amplifier.current_channel)
+            change = next(m["file_sample"] for m in file.markers if m["kind"] == "amplifier_change")
+            for index in (change - 1, change):
+                assert 0 <= index < current.length
+                raw = file.read(current, index, index + 1, physical=False)[0]
+                factor = current.scale if index < change else ws.profile.channel(ws.profile.amplifier.current_channel).scale
+                assert file.read(current, index, index + 1)[0] == pytest.approx(raw * factor + current.offset)
+        w.open_in_viewer(path)
+        for _ in range(100):
+            QTest.qWait(20)
+            if w.viewer.overview_key == path:
+                break
+        assert w.viewer.overview_key == path
+        assert ws.monitoring
+        assert w.data_files.currentItem().data(256) == str(path)
+        assert w.viewer.overview_curve.xData.size > 1
+    finally:
+        ws.stop_all()
+        ws.stop_monitoring()
+        w.close()
+        app.processEvents()

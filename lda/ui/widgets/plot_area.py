@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
                                QSplitter, QToolButton, QVBoxLayout, QWidget)
@@ -34,7 +34,7 @@ class PlotArea(QWidget):
         self._checks = {}
 
         bar = QWidget()
-        bl = QHBoxLayout(bar)
+        bl = self.toolbar = QHBoxLayout(bar)
         bl.setContentsMargins(8, 6, 8, 4)
         bl.setSpacing(6)
         self.live_b = QPushButton("Live", objectName="seg", checkable=True, checked=True)
@@ -111,7 +111,7 @@ class PlotArea(QWidget):
     # ------------------------------------------------------------------
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.empty.setGeometry(self.gw.geometry())
+        self.empty.setGeometry(self.gw.rect().translated(self.gw.mapTo(self, QPoint())))
 
     def apply_theme(self, theme) -> None:
         self.theme = theme
@@ -153,6 +153,7 @@ class PlotArea(QWidget):
                 a.setTickFont(font)
                 a.setStyle(maxTickLevel=1)
             plot.getAxis("left").setWidth(62)
+            plot.getAxis("left").enableAutoSIPrefix(False)
             units = {c.unit for _, c in members}
             sym = "/".join(ABBR.get(c.role, c.name) for _, c in members)
             plot.setLabel("left", f"{sym} ({units.pop()})" if len(units) == 1 else sym, color=t["muted"])
@@ -189,7 +190,8 @@ class PlotArea(QWidget):
             caption = f"{ABBR.get(c.role, c.name)} ({c.name})"
             if c.id == self.ws.profile.amplifier.command_channel:
                 caption = f"Command voltage ({c.unit})"
-            cb = QCheckBox(caption)
+            cb = QCheckBox(ABBR.get(c.role, c.name))
+            cb.setToolTip(caption)
             cb.setChecked(True)
             cb.toggled.connect(curve.setVisible)
             self.check_l.addWidget(cb)
@@ -248,7 +250,7 @@ class PlotArea(QWidget):
         ws = self.ws
         ring = ws.acquisition.ring
         has_data = ring is not None and ring.end > 0
-        self.empty.setVisible(not has_data)
+        self.empty.setVisible(not has_data and not self.gw.isHidden())
         if not has_data or self.frozen or not self.curves:
             return
         rate = ws.profile.sample_rate

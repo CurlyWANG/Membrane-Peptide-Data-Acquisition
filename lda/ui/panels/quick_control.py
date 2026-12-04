@@ -7,14 +7,17 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+import numpy as np
+
+from PySide6.QtGui import QDrag
+from PySide6.QtCore import QEvent, QMimeData, QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QRadioButton,
                                QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QWidget)
 
 from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, cycling, function_wave, iv_sweep
-from ...protocols.waveform_generator import preview
+from ...protocols.waveform_generator import render_segment, segment_samples
 from ..theme import icon, shape_icon
 from ..widgets.common import Card, StateButton, ispin, mini_plot, spin
 
@@ -38,12 +41,16 @@ class QuickPanel(Card):
         self.grid.setHorizontalSpacing(4)
         self.grid.setVerticalSpacing(4)
         self.grid.setColumnStretch(1, 1)
-        ch = QHBoxLayout()
-        ch.setSpacing(6)
-        ch.addWidget(QLabel("Output"))
         self.channel.setAccessibleName("Output channel")
-        ch.addWidget(self.channel, 1)
-        self.body.addLayout(ch)
+        self.channel.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.channel.setMinimumContentsLength(10)
+        self.add_header_widget(self.channel)
+        self.setAcceptDrops(True)
+        self.drag_start = None
+        for handle in (self.title, self.header):
+            handle.installEventFilter(self)
+            handle.setCursor(Qt.OpenHandCursor)
+            handle.setToolTip("Drag to reorder panels")
         self.body.addLayout(self.grid)
         self.msg = QLabel("", objectName="errorText")
         self.msg.setWordWrap(True)
@@ -52,6 +59,33 @@ class QuickPanel(Card):
         self.add_tool(icon("gear", self.theme["muted"]), "Panel options", self.options)
         self.run_b = None
         self.record = None
+
+    def eventFilter(self, obj, event):
+        if obj in (self.title, self.header):
+            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                self.drag_start = event.globalPosition().toPoint()
+            elif event.type() == QEvent.MouseMove and self.drag_start is not None and event.buttons() & Qt.LeftButton:
+                if (event.globalPosition().toPoint() - self.drag_start).manhattanLength() >= QApplication.startDragDistance():
+                    self.drag_start = None
+                    drag = QDrag(self)
+                    mime = QMimeData()
+                    mime.setData("application/x-lda-panel", self.key.encode())
+                    drag.setMimeData(mime)
+                    drag.exec(Qt.MoveAction)
+                    return True
+            elif event.type() == QEvent.MouseButtonRelease:
+                self.drag_start = None
+        return super().eventFilter(obj, event)
+
+    def dragEnterEvent(self, event):
+        if event.source() in self.qc.panels:
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        source = event.source()
+        if source in self.qc.panels:
+            self.qc.move_panel(source, self)
+            event.acceptProposedAction()
 
     # ---- layout helpers -----------------------------------------------------
     def row(self, r, label, widget, unit=None, col=0, span=1):
@@ -65,17 +99,30 @@ class QuickPanel(Card):
                 self.units.append(u)
         return widget
 
+    def add_preview(self):
+        self.plot = mini_plot(self.theme, 130, 66)
+        self.plot.setMinimumWidth(0)
+        self.plot.setMaximumWidth(16777215)
+        self.plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.body.addStretch(1)
+        self.body.addWidget(self.plot)
+
     def finish(self, run_text="Run", record=True):
         actions = QHBoxLayout()
-        self.body.addStretch(1)
+        if not hasattr(self, "plot"):
+            self.body.addStretch(1)
         if record:
-            self.record = QCheckBox("Record with Protocol")
+            self.record = QCheckBox("Save")
             self.record.setChecked(True)
             self.record.setToolTip("Save the inputs for exactly the protocol's duration. Does not change the "
                                    "output. If a manual recording runs, the protocol is marked inside it instead.")
             actions.addWidget(self.record)
+            self.next_file = QLabel(objectName="faint")
+            self.next_file.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            actions.addWidget(self.next_file, 1)
         if run_text:
-            self.run_b = QPushButton(run_text, objectName="run")
+            self.run_b = StateButton("Run + Save", labels=("Run (no file)",), objectName="run")
+            self.record.toggled.connect(lambda on: self.run_b.setText("Run + Save" if on else "Run (no file)"))
             self.run_b.setIcon(icon("play", self.theme["ok"]))
             self.run_b.clicked.connect(self.run)
             actions.addStretch(1)
@@ -88,8 +135,9 @@ class QuickPanel(Card):
         self.channel.blockSignals(True)
         self.channel.clear()
         for c in profile.outputs():
-            name = "Command voltage" if c.id == profile.amplifier.command_channel else c.name
-            self.channel.addItem(f"{name} ({c.physical.upper()}, {c.unit})", c.id)
+            name = "Cmd" if c.id == profile.amplifier.command_channel else c.name
+            self.channel.addItem(f"{c.physical.upper()} · {name}", c.id)
+            self.channel.setItemData(self.channel.count() - 1, f"{c.name} ({c.unit})", Qt.ToolTipRole)
         self.channel.setCurrentIndex(max(0, self.channel.findData(profile.amplifier.command_channel)))
         self.channel.blockSignals(False)
         self._channel_changed()
@@ -209,12 +257,23 @@ class QuickPanel(Card):
             self.record.setChecked(d["record"])
 
 
-def _preview(plot, p, rate, end_value=None):
-    try:
-        t, y = preview(p, rate, points=400, end_value=end_value)
-        plot.curve.setData(t, y)
-    except Exception:
-        plot.curve.setData([], [])
+def _preview(plot, protocol, rate, end_value=None):
+    """Plot segment endpoints or sampled oscillator values at their actual sample times."""
+    times, values = [], []
+    offset = 0
+    for segment in protocol.segments:
+        length = segment_samples(segment, rate)
+        if length == 0:
+            continue
+        count = 2 if segment.type in ("hold", "ramp") else 400
+        indices = np.linspace(0, length - 1, min(length, count), dtype=np.int64)
+        times.extend((indices + offset) / rate)
+        values.extend(render_segment(segment, indices, length, rate))
+        offset += length
+    if end_value is not None:
+        times.append(offset / rate)
+        values.append(end_value)
+    plot.curve.setData(times, values)
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +293,7 @@ class ManualBiasPanel(QuickPanel):
         self.dec.clicked.connect(lambda: self.nudge(-1))
         self.inc.clicked.connect(lambda: self.nudge(1))
         self.apply_b.clicked.connect(self.apply)
-        for b in (self.dec, self.apply_b, self.inc):
+        for b in (self.dec, self.inc):
             btns.addWidget(b)
         self.grid.addLayout(btns, 2, 0, 1, 3)
         self.ret = self.row(3, "Return", spin(0.0, decimals=1, width=80), "@")
@@ -243,7 +302,20 @@ class ManualBiasPanel(QuickPanel):
         self.ret_b.setIcon(icon("repeat", self.theme["text"]))
         self.ret_b.clicked.connect(lambda: self.set_output(self.ret.value()))
         self.body.addWidget(self.ret_b)
-        self.finish(run_text=None, record=False)
+        presets = QHBoxLayout()
+        for value in (0, 10, 20, 50, 100):
+            button = QToolButton(text=str(value), objectName="flat")
+            button.setToolTip(f"Set the command field to {value}. Click Apply to output.")
+            button.clicked.connect(lambda checked=False, level=value: self.target.setValue(level))
+            presets.addWidget(button)
+        self.body.addLayout(presets)
+        self.body.addStretch(1)
+        footer = QHBoxLayout()
+        self.limits = QLabel(objectName="muted")
+        footer.addWidget(self.limits, 1)
+        footer.addWidget(self.apply_b)
+        self.body.addLayout(footer)
+        self.body.addWidget(self.msg)
 
     def _ret_label(self, v):
         self.ret_b.setText("Return to Zero" if v == 0 else f"Return to {v:g} {self.unit}")
@@ -251,6 +323,7 @@ class ManualBiasPanel(QuickPanel):
     def changed(self):
         c = self.ws.profile.channel(self.channel_id)
         if c:
+            self.limits.setText(f"Limits {c.out_min:g} … {c.out_max:g} {c.unit}")
             self.setToolTip(f"Limits {c.out_min:g} … {c.out_max:g} {c.unit}. Changes reach the output within "
                             f"{self.ws.profile.ao_lead_ms:g} ms.")
         self._ret_label(self.ret.value())
@@ -303,9 +376,8 @@ class IVPanel(QuickPanel):
         self.grid.addWidget(self.by_dur, 3, 0)
         self.grid.addWidget(self.dur, 3, 1)
         self.grid.addWidget(QLabel("s", objectName="muted"), 3, 2)
-        self.ret = self.row(4, "Return", spin(0.0, decimals=1, width=78), "@")
-        self.plot = mini_plot(self.theme, 80, 80)
-        self.grid.addWidget(self.plot, 0, 3, 4, 1)
+        self.ret = self.row(0, "Return", spin(0.0, decimals=1, width=68), "@", col=1)
+        self.add_preview()
         for w in (self.start, self.end, self.rate, self.dur, self.ret):
             w.valueChanged.connect(self.changed)
         for b in (self.by_rate, self.by_dur):
@@ -353,7 +425,7 @@ class StepPanel(QuickPanel):
     numeric_fields = ("start", "end", "inc", "dur", "ret")
     choices = ("mode",)
     toggles = ("pulse", "ramp", "ladder")
-    key, title_text, trial_default = "step", "EP Step / Parameter Sweep", "EP"
+    key, title_text, trial_default = "step", "EP Step / Sweep", "EP"
 
     def __init__(self, qc):
         super().__init__(qc)
@@ -385,17 +457,18 @@ class StepPanel(QuickPanel):
         self.mode.addItems(["Manual", "Automatic"])
         self.mode.setToolTip("Manual: you choose when each trial runs. Automatic: runs the remaining trials "
                              "with the interval set in the panel options.")
-        self.grid.addWidget(QLabel("Mode"), 4, 0)
-        self.grid.addWidget(self.mode, 4, 1, 1, 4)
+        self.grid.addWidget(QLabel("Mode"), 2, 3)
+        self.grid.addWidget(self.mode, 2, 4, 1, 2)
         for w in (self.start, self.end, self.inc, self.dur, self.ret):
             w.valueChanged.connect(self.changed)
         for w in (self.pulse, self.ramp, self.ladder):
             w.toggled.connect(self.changed)
         self.mode.currentIndexChanged.connect(self.changed)
+        self.add_preview()
         self.finish(run_text=None)
         self.status = QLabel("", objectName="trialStatus")
         self.status.setAlignment(Qt.AlignCenter)
-        self.body.insertWidget(self.body.count() - 1, self.status)
+        self.body.insertWidget(self.body.indexOf(self.plot), self.status)
         btns = QHBoxLayout()
         btns.setSpacing(4)
         self.prev_b = QPushButton("Prev")
@@ -412,6 +485,12 @@ class StepPanel(QuickPanel):
         self.next_b.clicked.connect(lambda: self._move(1))
         self.run_b.clicked.connect(self.run)
         self.rep_b.clicked.connect(self.repeat)
+        for button in (self.prev_b, self.next_b, self.rep_b):
+            button.setToolTip(button.toolTip() or button.text())
+            button.setAccessibleName(button.text())
+            button.setText("")
+        btns.insertWidget(0, self.record)
+        btns.insertWidget(1, self.next_file, 1)
         for b in (self.prev_b, self.run_b, self.next_b, self.rep_b):
             btns.addWidget(b)
         self.body.insertLayout(self.body.count() - 1, btns)
@@ -432,7 +511,13 @@ class StepPanel(QuickPanel):
 
     def update_trial(self):
         sw = self.ws.sweep
+        state = (sw.index, sw.settings.start, sw.settings.end, sw.settings.increment, sw.settings.duration,
+                 sw.settings.return_value, sw.settings.shape, self.ladder.isChecked(), self.ws.profile.sample_rate)
         try:
+            if getattr(self, "_preview_key", None) != state:
+                protocol = sw.staircase(self.channel_id) if self.ladder.isChecked() else sw.protocol(self.channel_id)
+                _preview(self.plot, protocol, self.ws.profile.sample_rate, sw.settings.return_value)
+                self._preview_key = state
             if self.ladder.isChecked():
                 count = len(sw.staircase_levels)
                 self.status.setText(f"{count} levels · {sw.settings.duration:g} s each · "
@@ -527,7 +612,7 @@ class FunctionPanel(QuickPanel):
         self.shape = QComboBox()
         for k in ("sine", "square", "triangle", "sawtooth", "pulse"):
             self.shape.addItem(SEGMENT_LABELS[k], k)
-        self.row(0, "Waveform", self.shape)
+        self.row(0, "Wave", self.shape)
         self.amp_lbl = QLabel("Peak amp.")
         self.grid.addWidget(self.amp_lbl, 1, 0)
         self.amp = spin(100.0, lo=0, decimals=1, width=78)
@@ -535,18 +620,17 @@ class FunctionPanel(QuickPanel):
         u = QLabel("", objectName="muted")
         self.units.append(u)
         self.grid.addWidget(u, 1, 2)
-        self.offset = self.row(2, "Offset", spin(0.0, decimals=1, width=78), "@")
-        self.freq = self.row(3, "Frequency", spin(17.0, lo=0.0001, hi=1e6, decimals=2, width=78), "Hz")
-        self.dur = self.row(4, "Duration", spin(10.0, lo=0.0001, hi=86400, decimals=2, width=78), "s")
-        self.cycles = self.row(5, "Cycles", spin(170.0, lo=0.01, hi=1e9, decimals=2, width=78), "")
+        self.offset = self.row(1, "Offset", spin(0.0, decimals=1, width=68), "@", col=1)
+        self.freq = self.row(0, "Freq.", spin(17.0, lo=0.0001, hi=1e6, decimals=2, width=68), "Hz", col=1)
+        self.dur = self.row(2, "Duration", spin(10.0, lo=0.0001, hi=86400, decimals=2, width=78), "s")
+        self.cycles = self.row(2, "Cycles", spin(170.0, lo=0.01, hi=1e9, decimals=2, width=68), "", col=1)
         self.duty_lbl = QLabel("Duty Cycle")
         self.duty = spin(50.0, lo=0, hi=100, decimals=1, width=78)
         self.duty_unit = QLabel("%", objectName="muted")
         self.grid.addWidget(self.duty_lbl, 6, 0)
         self.grid.addWidget(self.duty, 6, 1)
         self.grid.addWidget(self.duty_unit, 6, 2)
-        self.plot = mini_plot(self.theme, 80, 80)
-        self.grid.addWidget(self.plot, 1, 3, 4, 1)
+        self.add_preview()
         self.shape.currentIndexChanged.connect(self.changed)
         for w in (self.amp, self.offset, self.duty):
             w.valueChanged.connect(self.changed)
@@ -614,7 +698,7 @@ class CyclePanel(QuickPanel):
         self.table.setHorizontalHeaderLabels(["Level", "Duration (s)"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.verticalHeader().setDefaultSectionSize(22)
-        self.table.setFixedHeight(120)
+        self.table.setFixedHeight(90)
         for v, d in ((0, 10), (150, 60), (-150, 60), (150, 60), (0, 10)):
             self._add(v, d)
         self.grid.addWidget(self.table, 0, 0, 1, 3)
@@ -626,7 +710,21 @@ class CyclePanel(QuickPanel):
         b.addWidget(rem)
         self.grid.addLayout(b, 1, 0, 1, 3)
         self.cycles = self.row(2, "Cycles", ispin(1, 1, 100000), "")
+        self.add_preview()
+        self.table.itemChanged.connect(self.changed)
+        self.table.model().rowsRemoved.connect(self.changed)
+        self.cycles.valueChanged.connect(self.changed)
         self.finish()
+
+    def changed(self, *_):
+        try:
+            protocol = self.build(cycles=1)
+            _preview(self.plot, protocol, self.ws.profile.sample_rate)
+            self.plot.setToolTip(f"One cycle · {self.cycles.value()} repetitions")
+            self.flash("")
+        except ValueError as exc:
+            self.plot.curve.clear()
+            self.flash(str(exc))
 
     def state(self):
         levels = [[self.table.item(r, c).text() for c in range(2)] for r in range(self.table.rowCount())]
@@ -648,7 +746,7 @@ class CyclePanel(QuickPanel):
             it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.table.setItem(r, c, it)
 
-    def build(self):
+    def build(self, cycles=None):
         levels = []
         for r in range(self.table.rowCount()):
             try:
@@ -657,7 +755,7 @@ class CyclePanel(QuickPanel):
                 raise ValueError(f"Row {r + 1}: enter numbers for level and duration.")
         if not levels:
             raise ValueError("Add at least one level.")
-        return cycling(self.channel_id, levels, self.cycles.value(), end_behavior=self.end_behavior)
+        return cycling(self.channel_id, levels, self.cycles.value() if cycles is None else cycles, end_behavior=self.end_behavior)
 
     def extra_options(self, f):
         e = QComboBox()
@@ -679,8 +777,10 @@ class QuickControl(QScrollArea):
     def __init__(self, ws, theme, settings, parent=None):
         super().__init__(parent)
         self.ws, self.theme, self.settings = ws, theme, settings
+        self.file_names = {}
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.horizontalScrollBar().setStyleSheet("QScrollBar:horizontal { height: 6px; }")
         inner = QWidget()
         inner.setObjectName("quickPanels")
         self.lay = QGridLayout(inner)
@@ -691,13 +791,19 @@ class QuickControl(QScrollArea):
         self.panels = [cls(self) for cls in PANELS]
         vis = settings.value("quick/visible")
         visible = set(vis.split(",")) if isinstance(vis, str) else DEFAULT_VISIBLE
+        widths = dict(bias=260, iv=340, step=400, function=340, cycle=340)
         for p in self.panels:
+            p.setMinimumWidth(widths[p.key])
             p.setParent(inner)
             p.setVisible(p.key in visible)
         self.setWidget(inner)
         self.by_key = {p.key: p for p in self.panels}
         self.step = self.by_key["step"]
         self.iv = self.by_key["iv"]
+        order = settings.value("quick/order", "", type=str).split(",")
+        self.panels.sort(key=lambda panel: order.index(panel.key) if panel.key in order else len(order))
+        self.jump_layout = None
+        self.jump_buttons = {}
         self._arrange()
 
     def resizeEvent(self, event):
@@ -707,38 +813,62 @@ class QuickControl(QScrollArea):
 
     def _arrange(self):
         visible = [panel for panel in self.panels if not panel.isHidden()]
-        widths = [panel.minimumSizeHint().width() for panel in visible]
-        available = self.viewport().width() - 2 * self.lay.contentsMargins().left()
-        # Fit the largest column count that leaves every card its natural minimum.
-        columns = len(visible)
-        while columns > 1:
-            needed = sum(max(widths[i::columns]) for i in range(columns))
-            if needed + (columns - 1) * self.lay.spacing() <= available:
-                break
-            columns -= 1
-        if columns > 2 and len(visible) % columns == 1:
-            columns -= 1
-        key = (tuple(visible), columns)
-        if key == self._layout_key:
+        if tuple(visible) == self._layout_key:
             return
-        self._layout_key = key
+        self._layout_key = tuple(visible)
         for panel in self.panels:
             self.lay.removeWidget(panel)
         for i in range(self.lay.columnCount()):
             self.lay.setColumnStretch(i, 0)
         for i, panel in enumerate(visible):
-            row, col = divmod(i, columns)
-            self.lay.addWidget(panel, row, col)
-            self.lay.setColumnStretch(col, 1)
+            self.lay.addWidget(panel, 0, i)
+            self.lay.setColumnStretch(i, 1)
+        if self.jump_layout is not None:
+            for button in self.jump_buttons.values():
+                self.jump_layout.removeWidget(button)
+                button.hide()
+            for i, panel in enumerate(visible):
+                button = self.jump_buttons[panel.key]
+                self.jump_layout.insertWidget(i, button)
+                button.show()
+
+    def add_jump_buttons(self, layout):
+        self.jump_layout = layout
+        names = {"bias": "Manual", "iv": "I–V", "step": "EP", "function": "Function", "cycle": "Cycling"}
+        for panel in self.panels:
+            button = QToolButton(text=names[panel.key], objectName="flat")
+            button.clicked.connect(lambda checked=False, target=panel: self.ensureWidgetVisible(target, 0, 0))
+            self.jump_buttons[panel.key] = button
+        self._layout_key = None
+        self._arrange()
+
+    def move_panel(self, source, target):
+        index = self.panels.index(target)
+        self.panels.remove(source)
+        self.panels.insert(index, source)
+        self.settings.setValue("quick/order", ",".join(p.key for p in self.panels))
+        self._arrange()
+
+    def reset_order(self):
+        self.panels.sort(key=lambda panel: PANELS.index(type(panel)))
+        self.settings.remove("quick/order")
+        self._arrange()
 
     def panels_menu(self, parent) -> QMenu:
         m = QMenu(parent)
+        m.aboutToShow.connect(lambda: self.fill_menu(m))
+        self.fill_menu(m)
+        return m
+
+    def fill_menu(self, m):
+        m.clear()
         for p in self.panels:
             a = m.addAction(p.title_text)
             a.setCheckable(True)
             a.setChecked(not p.isHidden())
             a.toggled.connect(lambda on, pp=p: self._toggle(pp, on))
-        return m
+        m.addSeparator()
+        m.addAction("Restore default order", self.reset_order)
 
     def _toggle(self, p, on):
         p.setVisible(on)
@@ -766,3 +896,16 @@ class QuickControl(QScrollArea):
         for p in self.panels:
             if not p.isHidden():
                 p.update_state(armed, active)
+                if p.record is not None:
+                    rec = ws.recording.active
+                    trial = p.trial_override or ws.trial_type
+                    if rec is not None:
+                        name = rec.name
+                    elif p.record.isChecked():
+                        if trial not in self.file_names:
+                            self.file_names[trial] = ws.next_file_name(trial)
+                        name = self.file_names[trial]
+                    else:
+                        name = "no file"
+                    p.next_file.setText(p.next_file.fontMetrics().elidedText(name, Qt.ElideMiddle, p.next_file.width()))
+                    p.next_file.setToolTip(name)

@@ -1,12 +1,9 @@
 """Session bar: experiment, pipette, trial type and number, trial label, operator and date."""
 from __future__ import annotations
 
-import datetime as _dt
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QInputDialog, QLineEdit, QSpinBox, QWidget
 
-from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLineEdit, QSpinBox, QToolButton, QWidget
-
-from ..theme import icon
 from ..widgets.common import caption, vsep
 
 
@@ -15,14 +12,13 @@ class PadSpin(QSpinBox):
         super().__init__()
         self.digits = digits
         self.setRange(lo, hi)
-        self.setFixedWidth(70)
+        self.setFixedWidth(60)
 
     def textFromValue(self, v):
         return f"{v:0{self.digits}d}"
 
 
 class SessionBar(QWidget):
-    metadata_requested = Signal()
     experiment_changed = Signal()
 
     def __init__(self, ws, theme, recent_ids=None, parent=None):
@@ -36,9 +32,9 @@ class SessionBar(QWidget):
 
         self.exp = QComboBox()
         self.exp.setEditable(True)
-        self.exp.setMinimumContentsLength(18)
+        self.exp.setMinimumContentsLength(10)
         self.exp.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.exp.setMinimumWidth(180)
+        self.exp.setMinimumWidth(130)
         self.exp.setToolTip("Experiment ID (folder name). Type a new ID or pick a recent one.")
         self.exp.lineEdit().editingFinished.connect(self._exp_edited)
         self.exp.activated.connect(lambda _i: self._exp_edited())
@@ -53,23 +49,13 @@ class SessionBar(QWidget):
         self.trial_no.setToolTip("Number of the next file of this trial type. Existing files are never "
                                  "overwritten: a number already on disk is skipped.")
         self.trial_no.valueChanged.connect(self._trial_no_changed)
-        self.operator = QLineEdit()
-        self.operator.setFixedWidth(110)
-        self.operator.editingFinished.connect(lambda: self._set_md("experiment", "operator", self.operator.text()))
-        self.date = QLineEdit()
-        self.date.setReadOnly(True)
         self.trial_label = QLineEdit()
         self.trial_label.setPlaceholderText("e.g. bare, 1st site")
         self.trial_label.setToolTip("Optional text after the trial type in the recording filename")
         self.trial_label.textChanged.connect(self._label_changed)
-        edit = QToolButton(objectName="flat")
-        edit.setIcon(icon("pencil", theme["muted"]))
-        edit.setToolTip("Edit all experiment metadata")
-        edit.clicked.connect(self.metadata_requested)
-
         def field(title, widget, stretch=0):
-            pair = QHBoxLayout()
-            pair.setSpacing(4)
+            pair = QVBoxLayout()
+            pair.setSpacing(0)
             label = caption(title)
             label.setBuddy(widget)
             pair.addWidget(label)
@@ -84,22 +70,10 @@ class SessionBar(QWidget):
         field("Trial no.", self.trial_no)
         self.trial_label.setMinimumWidth(self.trial_label.fontMetrics().horizontalAdvance("e.g. bare, 1st site") + 28)
         field("Trial label", self.trial_label, 3)
-        lay.addWidget(vsep())
-        field("Operator", self.operator)
-        self.date.setFixedWidth(self.date.fontMetrics().horizontalAdvance("0000-00-00 00:00:00") + 20)
-        field("Date", self.date)
-        lay.addWidget(edit)
-        self._clock = QTimer(self, interval=1000, timeout=self._tick)
-        self._clock.start()
-        self._tick()
         self.refresh()
-
-    def _tick(self):
-        self.date.setText(_dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
     def refresh(self):
         e = self.ws.experiment
-        md = e.metadata
         for w in (self.exp, self.pip, self.trial, self.trial_no):
             w.blockSignals(True)
         ids = [e.experiment_id] + [i for i in self.recent_ids if i != e.experiment_id]
@@ -117,8 +91,6 @@ class SessionBar(QWidget):
             pass
         for w in (self.exp, self.pip, self.trial, self.trial_no):
             w.blockSignals(False)
-        if not self.operator.hasFocus():
-            self.operator.setText(str(md["experiment"].get("operator", "")))
         self.trial_label.setText(e.trial_label)
 
     def _label_changed(self, text):

@@ -101,14 +101,15 @@ QToolTip {{ background: {c['surface']}; color: {c['text']}; border: 1px solid {c
 QWidget#topBar {{ background: {c['surface']}; border-bottom: 1px solid {c['border']}; }}
 QWidget#quickPanels QPushButton {{ padding: 3px 7px; }}
 QWidget#sessionBar {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; }}
+QPushButton#stopAll {{ background: {c['rec']}; color: white; font-weight: 600; padding: 5px 10px; }}
 QWidget#navBar {{ background: {c['surface']}; border-right: 1px solid {c['border']}; }}
-QToolButton#nav {{ border: none; border-radius: 6px; padding: 8px 2px; color: {c['muted']}; font-size: 12px; }}
+QToolButton#nav {{ border: none; border-radius: 2px; padding: 6px 12px; color: {c['muted']}; font-size: 12px; }}
 QToolButton#nav:hover {{ background: {c['surface_alt']}; }}
 QToolButton#nav:checked {{ background: {c['accent_soft']}; color: {c['accent']}; font-weight: 600; }}
 
 QFrame#card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; }}
 QWidget#cardBody {{ background: transparent; }}
-QWidget#cardHeader {{ background: {c['header']}; border: none; border-bottom: 1px solid {c['border']};
+QWidget#cardHeader {{ background: {c['surface']}; border: none; border-bottom: 1px solid {c['border']};
     border-top-left-radius: 6px; border-top-right-radius: 6px; }}
 QLabel#cardTitle {{ font-weight: 600; font-size: 13px; color: {c['text']}; background: transparent; }}
 QLabel#caption {{ color: {c['muted']}; font-size: 11px; }}
@@ -137,7 +138,7 @@ QPushButton, QToolButton#bar {{ padding: 5px 12px; border: 1px solid {c['border_
 QPushButton:hover, QToolButton#bar:hover {{ background: {c['surface_alt']}; }}
 QPushButton:pressed {{ background: {c['accent_soft']}; }}
 QPushButton:disabled, QToolButton#bar:disabled {{ color: {c['faint']}; border-color: {c['border']}; background: {c['surface_alt']}; }}
-QPushButton#big, QPushButton#monitor, QPushButton#record {{ padding: 6px 12px; font-size: 13px; font-weight: 600; }}
+QPushButton#big, QPushButton#monitor, QPushButton#record {{ padding: 6px 12px; font-weight: 600; }}
 QPushButton#monitor {{ background: {c['ok_soft']}; border-color: {c['ok_border']}; }}
 QPushButton#monitor:checked {{ background: {c['ok']}; color: #FFFFFF; border-color: {c['ok']}; }}
 QPushButton#record:checked {{ background: {c['rec_soft']}; color: {c['rec']}; border-color: {c['rec']}; }}
@@ -248,7 +249,15 @@ def icon(kind: str, color: str, size: int = 16) -> QIcon:
         else:
             p.drawPath(path)
 
-    if kind == "play":
+    if kind == "trace":
+        p.drawRoundedRect(QRectF(s*.07, s*.14, s*.86, s*.72), 2, 2)
+        poly([(.13,.53),(.32,.53),(.42,.32),(.55,.69),(.65,.49),(.87,.49)], fill=False)
+    elif kind == "datafile":
+        poly([(.23,.09),(.62,.09),(.82,.29),(.82,.91),(.23,.91),(.23,.09)], fill=False)
+        poly([(.60,.09),(.60,.31),(.82,.31)], fill=False)
+        for y in (.51,.68):
+            poly([(.37,y),(.68,y)], fill=False)
+    elif kind == "play":
         poly([(0.28, 0.18), (0.82, 0.5), (0.28, 0.82)])
     elif kind == "pause":
         p.fillRect(QRectF(s * 0.27, s * 0.2, s * 0.16, s * 0.6), col)

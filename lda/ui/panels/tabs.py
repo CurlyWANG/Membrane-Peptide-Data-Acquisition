@@ -42,6 +42,8 @@ class BuilderTab(QWidget):
 
         left = Card("Segments")
         self.name = QComboBox()
+        self.name.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.name.setMinimumContentsLength(6)
         self.name.activated.connect(self._load_selected)
         save, save_as, new = QPushButton("Save"), QPushButton("Save as…"), QPushButton("New")
         save.clicked.connect(self.save)
@@ -348,7 +350,7 @@ class LibraryTab(QWidget):
         self.list.itemDoubleClicked.connect(lambda *_: self._open())
         self.list.currentRowChanged.connect(self._show)
         card.body.addWidget(self.list, 1)
-        card.body.addWidget(label(f"Folder: {self.lib.folder}", "faint", wrap=True))
+        card.setToolTip(str(self.lib.folder))
         lay.addWidget(card, 3)
         side = Card("Details")
         self.detail = label("", "muted", wrap=True)
@@ -482,7 +484,7 @@ class RecordingTab(QWidget):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(10)
         opt = Card("Recording mode")
-        f = _form()
+        self.mode_form = f = _form()
         self.mode = QComboBox()
         for k, v in (("continuous", "Continuous (until stopped)"), ("timed", "Timed"), ("segmented", "Timed series (no gaps)"), ("repeated", "Repeated")):
             self.mode.addItem(v, k)
@@ -498,9 +500,9 @@ class RecordingTab(QWidget):
             f.addRow(text, w)
             (w.currentIndexChanged if isinstance(w, QComboBox) else w.valueChanged).connect(self._apply)
         opt.body.addLayout(f)
-        opt.body.addWidget(label("Timed series saves consecutive files while voltage controls and protocols remain available. "
+        opt.setToolTip("Timed series saves consecutive files while voltage controls and protocols remain available. "
                                  "Pre-record uses samples already in memory. Pauses between repeated files are "
-                                 "software-timed; each file's own range is sample-exact.", "faint", wrap=True))
+                                 "software-timed; each file's own range is sample-exact.")
         opt.body.addStretch(1)
         lay.addWidget(opt, 2)
         st = Card("Current recording")
@@ -530,6 +532,9 @@ class RecordingTab(QWidget):
         o.mode = self.mode.currentData()
         o.duration_s, o.repeat_count, o.interval_s = self.duration.value(), self.count.value(), self.interval.value()
         o.pre_record_s, o.post_record_s = self.pre.value(), self.post.value()
+        for field, visible in ((self.duration, o.mode != "continuous"), (self.count, o.mode in ("segmented", "repeated")),
+                               (self.interval, o.mode == "repeated")):
+            self.mode_form.setRowVisible(field, visible)
         self.duration.setEnabled(o.mode != "continuous")
         self.count.setEnabled(o.mode in ("segmented", "repeated"))
         self.pre.setEnabled(o.mode != "segmented")
@@ -592,6 +597,8 @@ class MetadataTab(QWidget):
             for key, lbl, _inh in METADATA_SCHEMA[g]:
                 e = QLineEdit()
                 self.fields[(g, key)] = e
+                if (g, key) in (("experiment", "id"), ("pipette", "number")):
+                    e.setReadOnly(True)
                 f.addRow(lbl, e)
             card.body.addLayout(f)
             card.body.addStretch(1)
@@ -651,6 +658,7 @@ class MetadataTab(QWidget):
                     v = int(v)
                 except ValueError:
                     v = em.pipette
-            md[g][k] = v
+            if not e.isReadOnly():
+                md[g][k] = v
         em.update(md, self.ws.sample_index if self.ws.monitoring else None)
         self.saved.emit()

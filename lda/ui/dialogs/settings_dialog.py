@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from copy import copy
 
+from ...storage.file_manager import validate_patterns
+
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QLineEdit, QListWidget, QPushButton, QVBoxLayout)
+                               QLabel, QStackedWidget, QWidget, QLineEdit, QListWidget, QPushButton, QVBoxLayout)
 
 from ..widgets.common import label
 
@@ -13,7 +17,7 @@ class SettingsDialog(QDialog):
     def __init__(self, ws, theme_name: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.resize(560, 460)
+        self.resize(720, 585)
         self.ws = ws
         em = ws.experiment
         f = QFormLayout()
@@ -57,15 +61,22 @@ class SettingsDialog(QDialog):
         tb.addWidget(self.new_type, 1)
         tb.addWidget(add)
         tb.addWidget(rem)
-        f.addRow("Theme", self.theme)
-        f.addRow(label("Data", "section"))
+
         f.addRow("Data folder", rr)
         f.addRow("Media folder", media_row)
         f.addRow("", label("New photos and videos are archived here by experiment, Cell and pipette.", "faint", wrap=True))
         f.addRow("Folder pattern", self.folder_pattern)
         f.addRow("File pattern", self.file_pattern)
-        f.addRow("", label("Placeholders: {experiment} {pipette:02d} {trial} {n:03d}. Existing files are never "
-                           "overwritten. Simulated recordings get a -SIM suffix.", "faint", wrap=True))
+        tokens = QHBoxLayout()
+        for token in ("{experiment}", "{pipette:02d}", "{trial}", "{n:03d}"):
+            button = QPushButton(token)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(lambda checked=False, text=token: self._insert_token(text))
+            tokens.addWidget(button)
+        f.addRow(tokens)
+        self.path_preview = QLabel()
+        self.path_preview.setWordWrap(True)
+        f.addRow("Next file", self.path_preview)
         f.addRow("Trial types", self.types)
         f.addRow("", tb)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
@@ -74,9 +85,52 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self._accept)
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
-        lay.addLayout(f)
-        lay.addStretch(1)
+        body = QHBoxLayout()
+        nav = QListWidget()
+        nav.setFixedWidth(145)
+        nav.addItems(["General", "Data & naming", "Display"])
+        pages = QStackedWidget()
+        general = QFormLayout()
+        general.addRow("Theme", self.theme)
+        display = QFormLayout()
+        self.refresh_ms = QComboBox()
+        for ms in (500, 200, 100, 50):
+            self.refresh_ms.addItem(f"{ms} ms", ms)
+        self.refresh_ms.setCurrentIndex(self.refresh_ms.findData(getattr(parent, "panel_ms", 200)))
+        display.addRow("Measured values refresh", self.refresh_ms)
+        for form in (general, f, display):
+            page = QWidget()
+            page.setLayout(form)
+            pages.addWidget(page)
+        nav.currentRowChanged.connect(pages.setCurrentIndex)
+        nav.setCurrentRow(0)
+        body.addWidget(nav)
+        body.addWidget(pages, 1)
+        lay.addLayout(body, 1)
+
+        def preview():
+            folder = self.folder_pattern.text().strip() or em.folder_pattern
+            filename = self.file_pattern.text().strip() or em.file_pattern
+            errors = validate_patterns(folder, filename)
+            ok.setEnabled(not errors)
+            if errors:
+                self.path_preview.setText(" ".join(errors))
+                return
+            draft = copy(em)
+            draft.counters = em.counters.copy()
+            draft._folders = em._folders.copy()
+            draft.data_root = Path(self.root.text().strip() or em.data_root)
+            draft.set_patterns(folder, filename)
+            self.path_preview.setText(str(draft.next_file(ws.trial_type)))
+        for field in (self.root, self.folder_pattern, self.file_pattern):
+            field.textChanged.connect(preview)
+        preview()
         lay.addWidget(bb)
+
+    def _insert_token(self, token):
+        target = self.folder_pattern if self.folder_pattern.hasFocus() else self.file_pattern
+        target.insert(token)
+        target.setFocus()
 
     def _browse(self):
         d = QFileDialog.getExistingDirectory(self, "Data folder", self.root.text())

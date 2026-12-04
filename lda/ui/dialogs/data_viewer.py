@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
                                QSplitter, QTabWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
@@ -24,6 +24,13 @@ class DataViewer(QWidget):
         self.file: RecordingFile | None = None
         self.plots = []
         self.region = None
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="TDMS-view")
+        self.future = None
+        self.request = None
+        self.pending = None
+        self.generation = 0
+        self.poll = QTimer(self, interval=40, timeout=self._finish_read)
+        self.overview_key = None
 
         open_b = QPushButton("Open file…")
         open_b.setObjectName("primary")
@@ -62,9 +69,23 @@ class DataViewer(QWidget):
         self.gw = pg.GraphicsLayoutWidget()
         self.gw.setBackground(theme["plot_bg"])
         split = QSplitter()
+        charts = QWidget()
+        column = QVBoxLayout(charts)
+        column.setContentsMargins(0, 0, 0, 0)
+        self.overview = pg.PlotWidget(background=theme["plot_bg"])
+        self.overview.setFixedHeight(76)
+        self.overview.hideAxis("left")
+        self.overview.setMouseEnabled(False, False)
+        self.overview.hideButtons()
+        self.overview_curve = self.overview.plot(pen=theme["trace_i"])
+        self.visible_range = pg.LinearRegionItem((0, 1))
+        self.overview.addItem(self.visible_range, ignoreBounds=True)
+        self.visible_range.sigRegionChangeFinished.connect(self._zoom_overview)
+        column.addWidget(self.overview)
+        column.addWidget(self.gw, 1)
+        split.addWidget(charts)
         split.addWidget(side)
-        split.addWidget(self.gw)
-        split.setSizes([300, 900])
+        split.setSizes([900, 300])
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
         lay.addLayout(top)
@@ -77,14 +98,18 @@ class DataViewer(QWidget):
             self.open(Path(fn))
 
     def open(self, path: Path):
-        if self.file:
-            self.file.close()
         try:
-            self.file = RecordingFile(path)
+            opened = RecordingFile(path)
         except Exception as exc:
             QMessageBox.warning(self, "Open file", f"Could not open {path.name}: {exc}")
             return
-        f = self.file
+        if self.file:
+            self.file.close()
+        self.file = f = opened
+        self.overview_key = None
+        self.overview_curve.clear()
+        self.title.setToolTip(str(path))
+        self.info.setToolTip(f"Recorded with {f.props.get('app_version', 'unknown')} · {f.props.get('app_commit', 'unknown')}")
         self.title.setText(path.name)
         st = f.status
         state = "ok" if st == "completed" else ("sim" if st == "external" else "rec")
@@ -145,6 +170,8 @@ class DataViewer(QWidget):
         return refs
 
     def _build_plots(self):
+        self.generation += 1
+        self.pending = None
         self.gw.clear()
         self.plots, self.region = [], None
         self.sel_b.setChecked(False)
@@ -203,16 +230,58 @@ class DataViewer(QWidget):
     def _redraw(self):
         if not self.plots or self.file is None:
             return
-        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            (x0, x1), _ = self.plots[0][0].viewRange()
-            bins = max(500, self.gw.width())
-            for p, r, curve in self.plots:
-                s, e = max(0, int(x0 * r.rate)), min(r.length, int(x1 * r.rate) + 2)
-                idx, y = self.file.envelope(r, s, e, bins)
-                curve.setData(idx / r.rate, y)
-        finally:
-            QGuiApplication.restoreOverrideCursor()
+        (x0, x1), _ = self.plots[0][0].viewRange()
+        self.visible_range.blockSignals(True)
+        self.visible_range.setRegion((x0, x1))
+        self.visible_range.blockSignals(False)
+        refs = [r for _, r, _ in self.plots]
+        overview = next((r for r in self.file.channels if r.unit == "pA"), refs[0])
+        self.pending = (self.generation, self.file.path, refs, x0, x1, max(500, self.gw.width()),
+                        overview if self.overview_key != self.file.path else None)
+        self._start_read()
+
+    def _zoom_overview(self):
+        if self.plots:
+            self.plots[0][0].setXRange(*self.visible_range.getRegion(), padding=0)
+
+    @staticmethod
+    def _read(path, refs, x0, x1, bins, overview):
+        # The worker owns its file handle while the operator browses other files.
+        with RecordingFile(path) as file:
+            curves = []
+            for ref in refs:
+                idx, values = file.envelope(ref, max(0, int(x0 * ref.rate)), min(ref.length, int(x1 * ref.rate) + 2), bins)
+                curves.append((idx / ref.rate, values))
+            full = None
+            if overview is not None:
+                idx, values = file.envelope(overview, 0, overview.length, bins)
+                full = idx / overview.rate, values
+            return curves, full
+
+    def _start_read(self):
+        if self.future is None and self.pending is not None:
+            self.request, self.pending = self.pending, None
+            self.future = self.worker.submit(self._read, *self.request[1:])
+            self.poll.start()
+
+    def _finish_read(self):
+        if self.future is None or not self.future.done():
+            return
+        future, self.future = self.future, None
+        self.poll.stop()
+        if self.request[0] == self.generation:
+            try:
+                curves, full = future.result()
+                for (_, _, curve), points in zip(self.plots, curves):
+                    curve.setData(*points)
+                if full is not None:
+                    self.overview_key = self.file.path
+                    self.overview_curve.setData(*full)
+                    if len(full[0]):
+                        self.overview.setXRange(0, max(full[0][-1], 1 / self.plots[0][1].rate), padding=0)
+            except (ValueError, OSError, KeyError) as exc:
+                self.info.setText(f"Could not read waveform: {exc}")
+        self._start_read()
 
     def _toggle_region(self, on):
         if not self.plots:
@@ -250,6 +319,10 @@ class DataViewer(QWidget):
             QMessageBox.information(self, "Export", f"Wrote {n:,} rows to {Path(fn).name}.")
 
     def closeEvent(self, e):
+        self._timer.stop()
+        self.poll.stop()
+        self.pending = None
+        self.worker.shutdown(wait=False, cancel_futures=True)
         if self.file:
             self.file.close()
             self.file = None

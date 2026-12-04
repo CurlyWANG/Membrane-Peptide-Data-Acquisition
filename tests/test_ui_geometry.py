@@ -33,7 +33,7 @@ def window(request, tmp_path):
 
 
 def controls(w):
-    return [w.monitor_b, w.record_b, w.stop_b, w.zero_b, w.run_b, w.stopp_b,
+    return [w.monitor_b, w.record_b, w.stop_b, w.zero_b, w.run_b, w.protocol_actions,
             w.arm_b, w.rate_combo, w.win_combo, w.quick.step.prev_b,
             w.quick.step.run_b, w.quick.step.next_b, w.quick.step.rep_b]
 
@@ -87,12 +87,11 @@ def test_small_window_keeps_content_reachable(window):
     w.resize(1024, 700)
     settle(app)
     assert w.width() == 1024 and w.height() == 700
-    scroll = w.centralWidget()
-    assert isinstance(scroll, QScrollArea)
-    for widget in [w.win_combo, w.session.trial_label, w.tabs]:
+    for scroll, widget in ((w.control_scroll, w.session.trial_label), (w.experiment_scroll, w.tabs)):
         scroll.ensureWidgetVisible(widget)
         settle(app)
         assert scroll.viewport().rect().intersects(widget.rect().translated(widget.mapTo(scroll.viewport(), widget.rect().topLeft())))
+    assert w.stop_b.visibleRegion().contains(w.stop_b.rect().center())
     w.quick.ensureWidgetVisible(w.quick.step.rep_b)
     settle(app)
     for button in controls(w):
@@ -153,6 +152,8 @@ def test_larger_font_recomputes_reserved_width(window):
                            (w.arm_b, ['Arm', 'Armed']),
                            (w.record_b, ['Record', 'Recording']),
                            (w.quick.step.run_b, ['Run All', 'Run Current'])]:
+        button.setText(labels[0])
+        settle(app)
         original = button.sizeHint().width()
         font = QFont(button.font())
         font.setPointSize(20)
@@ -270,3 +271,34 @@ def test_fit_y_refreshes_visible_range_and_resumes_auto(window):
     assert plot.viewRange()[1] != [low, high]
     low, high = plot.viewRange()[1]
     assert low < 200 < high
+
+
+@pytest.mark.parametrize("size", [(1536, 824), (1920, 1040)])
+def test_experiment_layout_at_lab_resolution(window, size):
+    app, w = window
+    w.resize(*size)
+    settle(app)
+    for scroll in (w.experiment_scroll, w.control_scroll, w.quick):
+        assert scroll.horizontalScrollBar().maximum() == 0
+        assert scroll.verticalScrollBar().maximum() == 0
+    assert not w.psd_tab.isVisible()
+    w.psd_b.click()
+    settle(app)
+    assert w.psd_tab.isVisible() and w.plots.gw.isVisible()
+    assert w.tabs.currentWidget() is w.quick
+    cycle = w.quick.by_key["cycle"]
+    w.quick._toggle(cycle, True)
+    w.quick.move_panel(cycle, w.quick.iv)
+    settle(app)
+    visible = [p for p in w.quick.panels if p.isVisible()]
+    assert len({p.y() for p in visible}) == 1
+    assert w.quick.panels[1] is cycle
+    assert w.settings.value("quick/order").split(",")[1] == "cycle"
+    if size[0] == 1536:
+        assert w.quick.horizontalScrollBar().maximum() > 0
+    w.quick.jump_buttons["function"].click()
+    assert w.quick.verticalScrollBar().maximum() == 0
+    w.navigate("hw")
+    assert w.page_stop.isVisible()
+    w.navigate("data")
+    assert w.page_stop.isVisible()
