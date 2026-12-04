@@ -116,7 +116,6 @@ QToolButton#nav {{ border: none; border-radius: 2px; padding: 6px 12px; color: {
 QToolButton#nav:hover {{ background: {c['surface_alt']}; }}
 QToolButton#nav:checked {{ background: {c['accent_soft']}; color: {c['accent']}; font-weight: 600; }}
 
-QLabel#brand {{ background: {c['accent']}; border-radius: 6px; }}
 QWidget#navBar {{ border: 0; border-bottom: 1px solid {c['border']}; }}
 QToolButton#nav:checked {{ background: {c['surface']}; border-bottom: 2px solid {c['accent']}; color: {c['accent']}; }}
 QWidget#sessionBar {{ border: none; }}

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
@@ -294,9 +295,8 @@ class MainWindow(QMainWindow):
         menu.setPopupMode(QToolButton.InstantPopup)
         menu.setMenu(self.main_menu)
         lay.addWidget(menu)
-        brand = QLabel(objectName="brand")
-        brand.setPixmap(icon("wave", "#ffffff", 18).pixmap(18, 18))
-        brand.setAlignment(Qt.AlignCenter)
+        brand = QSvgWidget(str(Path(__file__).with_name("assets") / "lda-studio.svg"))
+        brand.setAccessibleName(APP_NAME)
         brand.setFixedSize(26, 26)
         lay.addWidget(brand)
         nav.setMinimumHeight(40)
