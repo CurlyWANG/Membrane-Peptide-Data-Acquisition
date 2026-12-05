@@ -1,3 +1,38 @@
+// Localize only report-owned labels. Draft keys, data attributes and file names stay literal.
+const reportLanguage = (() => {
+  const picker = document.getElementById('report-language');
+  const preference = 'lda.report.language';
+  const attributes = ['', 'title', 'aria-label', 'placeholder', 'alt'];
+  function apply(el, attribute) {
+    const suffix = attribute ? '-' + attribute : '';
+    const en = 'data-en' + suffix, zh = 'data-zh' + suffix;
+    if (!el.hasAttribute(zh)) el.setAttribute(zh, attribute ? el.getAttribute(attribute) : el.textContent);
+    const value = el.getAttribute(picker.value === 'en' ? en : zh);
+    if (attribute) el.setAttribute(attribute, value);
+    else el.textContent = value;
+  }
+  function change() {
+    document.documentElement.lang = picker.value;
+    for (const attr of attributes) {
+      const selector = attr ? '[data-en-' + attr + ']' : '[data-en]';
+      document.querySelectorAll(selector).forEach(el => apply(el, attr));
+    }
+  }
+  try { if (localStorage.getItem(preference) === 'en') picker.value = 'en'; } catch {}
+  change();
+  picker.addEventListener('change', () => {
+    change();
+    try { localStorage.setItem(preference, picker.value); } catch {}
+  });
+  return (el, message, attribute = '') => {
+    const suffix = attribute ? '-' + attribute : '';
+    el.setAttribute('data-zh' + suffix, message.zh);
+    el.setAttribute('data-en' + suffix, message.en);
+    apply(el, attribute);
+  };
+})();
+const phrase = (zh, en) => ({zh, en});
+
 (() => {
   const key = 'lda.report.v1.' + document.documentElement.dataset.draftKey + '.' + location.pathname;
   const status = document.getElementById('draft-status');
@@ -5,7 +40,7 @@
   let draft = {};
   let storageAvailable = true;
   function warn(text) {
-    status.textContent = text;
+    reportLanguage(status, text);
     status.classList.add('issue');
     storageAvailable = false;
   }
@@ -15,15 +50,15 @@
       const parsed = JSON.parse(saved);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error();
       draft = parsed;
-      status.textContent = '已载入此浏览器的草稿';
+      reportLanguage(status, phrase('已载入此浏览器的草稿', 'Draft loaded from this browser'));
     } else {
       const probe = key + '.probe';
       localStorage.setItem(probe, '1');
       localStorage.removeItem(probe);
-      status.textContent = '草稿自动保存在此浏览器';
+      reportLanguage(status, phrase('草稿自动保存在此浏览器', 'Drafts autosave in this browser'));
     }
   } catch {
-    warn('草稿存储不可用 · 本页修改仅临时保留');
+    warn(phrase('草稿存储不可用 · 本页修改仅临时保留', 'Browser storage unavailable · Edits last only for this session'));
   }
   function reflect(field) {
     if (field.tagName === 'SELECT') field.dataset.mark = field.value;
@@ -50,9 +85,9 @@
         const latest=JSON.parse(localStorage.getItem(key) || '{}');
         draft={...latest,[name]:field.value};
         localStorage.setItem(key, JSON.stringify(draft));
-        status.textContent = '草稿已保存在此浏览器';
+        reportLanguage(status, phrase('草稿已保存在此浏览器', 'Draft saved in this browser'));
       } catch {
-        warn('保存失败 · 本页新修改仅临时保留');
+        warn(phrase('保存失败 · 本页新修改仅临时保留', 'Save failed · New edits last only for this session'));
       }
     });
   }
@@ -82,7 +117,8 @@
   const byId = id => document.getElementById(id);
   const node = (tag, text, cls) => {
     const el = document.createElement(tag);
-    if (text) el.textContent = text;
+    if (text && typeof text === 'object') reportLanguage(el, text);
+    else if (text) el.textContent = text;
     if (cls) el.className = cls;
     return el;
   };
@@ -131,8 +167,11 @@
     const uri = new URL('lda-report-v1://reveal');
     uri.searchParams.set('report',location.href.split('#')[0]); uri.searchParams.set('event',event.id);
     uri.searchParams.set('role',role); uri.searchParams.set('index',index);
-    a.href = uri.href; a.title = '在文件夹中选中 '+nameOf(path);
-    a.setAttribute('aria-label',a.title); return a;
+    a.href = uri.href;
+    const hint = phrase('在文件夹中选中 '+nameOf(path), 'Show '+nameOf(path)+' in its folder');
+    reportLanguage(a, hint, 'title');
+    reportLanguage(a, hint, 'aria-label');
+    return a;
   }
   const anchor = (text,id,cls) => { const a = node('a',text,cls); a.href = '#'+id; return a; };
   const logButton = (text,id) => {
@@ -167,13 +206,18 @@
   function rowFor(origin) {
     return sourceRows.get(origin);
   }
-  function shortSource(event) {
-    const row=rowFor(event.raw);
-    return (row?row.dataset.pip+' · ':'')+(nameOf(event.raw||event.source)||'来源未登记');
-  }
-  function actionText(e) {
-    if (e.action === '保存处理数据' && e.outputs.every(p=>/\.h5$/i.test(p))) return '保存 H5';
-    return e.action;
+  const actions = new Map(Object.entries({
+    '保存 H5':'Save H5', '历史 H5':'Historical H5', '保存处理数据':'Save processed data', '载入数据':'Load data',
+    '直方图导出':'Export histogram', 'PSD 导出':'Export PSD', '事件检测':'Detect events',
+    '电平分析':'Analyze levels', '手动峰值导出':'Export manually selected peaks', 'I–V 拟合':'Fit I–V curve',
+    '状态标注':'Label states', '裁切':'Trim', '截取':'Trim', '低通滤波':'Low-pass filter',
+    '高通滤波':'High-pass filter', '组合滤波':'Combined filter', '工频谐波拟合':'Fit mains harmonics',
+    '基线校正':'Baseline correction', '陷波滤波':'Notch filter', '交流电去噪':'Remove AC noise'
+  }));
+  function actionText(e, detail = '') {
+    const zh = e.action === '保存处理数据' && e.outputs.every(p=>/\.h5$/i.test(p)) ? '保存 H5' : e.action || '';
+    const suffix = detail ? ' · '+detail : '';
+    return phrase(zh+suffix, (actions.get(zh) || zh)+suffix);
   }
   function buildIndex() {
     const items=[...indexed.values()].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)
@@ -192,8 +236,8 @@
   }
   const outputNotes = new Map();
   const number = new Intl.NumberFormat('en-US',{maximumFractionDigits:2});
-  function fileFacts(info, path) {
-    if (info.directory) return '文件夹';
+  function fileFacts(info, path, english) {
+    if (info.directory) return english ? 'Folder' : '文件夹';
     const values=[];
     if (Number.isFinite(info.span_s)) {
       const t=info.span_s;
@@ -205,23 +249,23 @@
       while(size>=1000 && i<units.length-1) {size/=1000; i++;}
       values.push(String(Number(size.toPrecision(3)))+' '+units[i]);
     }
-    if (Number.isFinite(info.samples)) values.push(number.format(info.samples)+' 点');
+    if (Number.isFinite(info.samples)) values.push(number.format(info.samples)+(english ? ' samples' : ' 点'));
     if (info.rate_hz>0) values.push(info.rate_hz>=1000 ? number.format(info.rate_hz/1000)+' kHz' : number.format(info.rate_hz)+' Hz');
     if (info.channels?.length) {
       const names=info.channels.map(nameOf);
-      values.push((new Set(names).size===names.length ? names : info.channels).join('、'));
+      values.push((new Set(names).size===names.length ? names : info.channels).join(', '));
     }
-    return values.join(' · ') || (path.match(/\.([a-z\d]+)$/i)?.[1].toUpperCase() || '文件');
+    return values.join(' · ') || (path.match(/\.([a-z\d]+)$/i)?.[1].toUpperCase() || (english ? 'File' : '文件'));
   }
   function outputNote(event, index, path) {
     const key='result.'+event.id+'.'+index+'.note';
     if (outputNotes.has(key)) return outputNotes.get(key);
     const box=node('details','','file-notes process-notes');
-    const sum=node('summary','分析备注'); sum.append(node('span','','excerpt'));
+    const sum=node('summary'); sum.append(node('span',phrase('分析备注','Analysis note')),node('span','','excerpt'));
     const field=node('textarea'); field.rows=2; field.dataset.draft=key;
     field.id='result-note-'+event.id+'-'+index;
-    field.setAttribute('aria-label',nameOf(path)+' 分析备注');
-    field.placeholder='写下对这份结果的判断或下一步想法';
+    reportLanguage(field,phrase(nameOf(path)+' 分析备注',nameOf(path)+' analysis note'),'aria-label');
+    reportLanguage(field,phrase('写下对这份结果的判断或下一步想法','Write an interpretation or next step for this result'),'placeholder');
     box.append(sum,field);
     window.ldaBindReportDraft(field);
     outputNotes.set(key,box);
@@ -233,22 +277,26 @@
     if (info.wave_png) {
       const img=node('img','','result-wave');
       img.width=150;img.height=44;
-      const labels=(info.wave_channels || []).join('、');
-      img.alt=labels+' 波形包络'; img.title=labels+' · 各通道独立纵轴';
+      const labels=(info.wave_channels || []).join(', ');
+      reportLanguage(img,phrase(labels+' 波形包络',labels+' waveform envelope'),'alt');
+      reportLanguage(img,phrase(labels+' · 各通道独立纵轴',labels+' · Each channel has its own vertical scale'),'title');
       img.src='data:image/png;base64,'+info.wave_png;block.append(img);
     }
     const label=node('div','','output-body');
-    label.append(revealLink(path,event,'output',index),node('div',fileFacts(info,path),'output-facts'),outputNote(event,index,path));
+    label.append(revealLink(path,event,'output',index),node('div',phrase(fileFacts(info,path,false),fileFacts(info,path,true)),'output-facts'),outputNote(event,index,path));
     block.append(label);return block;
   }
   function traceDetails(e) {
     const detail=node('details','','trace-meta save-detail');
-    detail.append(node('summary','处理详情'));
+    detail.append(node('summary',phrase('处理详情','Processing details')));
     const box=node('div','','trace-detail-body');
-    if(e.preceding) box.append(jumpToEventLink('上一步 · '+actionText(e.preceding),e.preceding.id));
+    if(e.preceding) {
+      const prior = actionText(e.preceding);
+      box.append(jumpToEventLink(phrase('上一步 · '+prior.zh,'Previous step · '+prior.en),e.preceding.id));
+    }
     if(e.source && (e.source_rel || e.source) !== e.raw) {
-      const input=node('div');input.append('本次输入 ',revealLink(e.source,e,'input'));
-      if(e.inputParent) input.append(' · ',anchor('输入的保存记录','save-'+e.inputParent.id,'trace-link'));
+      const input=node('div');input.append(node('span',phrase('本次输入 ','Input for this step ')),revealLink(e.source,e,'input'));
+      if(e.inputParent) input.append(' · ',anchor(phrase('输入的保存记录','Input save record'),'save-'+e.inputParent.id,'trace-link'));
       box.append(input);
     }
     if(e.parameters && Object.keys(e.parameters).length) {
@@ -257,7 +305,7 @@
       box.append(dl);
     }
     if(e.note) box.append(node('div',e.note));
-    box.append(node('small','事件 ID '+e.id));
+    box.append(node('small',phrase('事件 ID '+e.id,'Event ID '+e.id)));
     detail.append(box);return detail;
   }
   function renderResults(events) {
@@ -279,9 +327,9 @@
       const name=node('strong','','source-name');
       if (first.raw) name.append(revealLink(first.raw,first.rawRef,'origin'));
       else if (first.source) name.append(revealLink(first.source,first,'input'));
-      else name.textContent='来源文件未登记';
-      head.append(name,node('span',group.length+' 次保存','source-count'));
-      if (row) head.append(anchor('采集记录',row.id,'trace-link'));
+      else reportLanguage(name,phrase('来源文件未登记','Source file not registered'));
+      head.append(name,node('span',phrase(group.length+' 次保存',group.length+(group.length===1?' save':' saves')),'source-count'));
+      if (row) head.append(anchor(phrase('采集记录','Acquisition record'),row.id,'trace-link'));
       article.append(head);
       for (const e of group) {
         const item=node('div','','trace-save'); item.id='save-'+e.id;
@@ -290,20 +338,21 @@
         body.append(traceDetails(e));
         item.classList.toggle('has-note',[...body.querySelectorAll('.process-notes textarea')].some(el=>el.value.trim()));
         const stamp=timeNode(e), action=node('span',actionText(e),'trace-action');
-        item.append(stamp,action,body,logButton('事件',e.id)); article.append(item);
+        item.append(stamp,action,body,logButton(phrase('事件','Event'),e.id)); article.append(item);
       }
       list.append(article);
       if (row) {
         row.classList.add('has-analysis');
         let flags=row.querySelector('.flags');
         if (!flags) { flags=node('div','','flags'); row.querySelector('.main').append(flags); }
-        const link=anchor('处理记录 · '+group.length,'save-'+first.id,'flag good');
+        const link=anchor(phrase('处理记录 · '+group.length,'Processing records · '+group.length),'save-'+first.id,'flag good');
         link.dataset.npaBadge=''; flags.append(link);
       }
     }
     byId('npa-count').textContent=saves.length;
-    document.querySelector('nav a[href="#proc"]').textContent='处理与分析 · '+saves.length;
-    byId('result-summary').textContent=groups.size+' 个来源 · '+saves.length+' 次保存';
+    reportLanguage(document.querySelector('nav a[href="#proc"]'),phrase('处理与分析 · '+saves.length,'Processing & analysis · '+saves.length));
+    reportLanguage(byId('result-summary'),phrase(groups.size+' 个来源 · '+saves.length+' 次保存',
+      groups.size+(groups.size===1?' source · ':' sources · ')+saves.length+(saves.length===1?' save':' saves')));
   }
   function renderLog(events) {
     const selected=logList.querySelector('[aria-current]')?.id;
@@ -319,16 +368,16 @@
       const line=isSave ? anchor('','save-'+e.id,'process-line') : node('button','','process-line');
       const row=e.raw && rowFor(e.raw);
       const ref=row ? row.dataset.pip+'/'+nameOf(e.raw).split(/[- ]/)[0] : nameOf(e.raw || e.source);
-      const title=[actionText(e),ref].filter(Boolean).join(' · ');
+      const title=actionText(e,ref);
       const dot=node('span','','ld');dot.setAttribute('aria-hidden','true');
       const clockNode=node('time',clock,'lt');clockNode.dateTime=e.time;
       line.append(clockNode,dot,node('span',title,'lx'));
-      line.title=[actionText(e),nameOf(isSave?e.outputs[0]:e.source)].filter(Boolean).join(' · ');
+      reportLanguage(line,actionText(e,nameOf(isSave?e.outputs[0]:e.source)),'title');
       li.dataset.kind=e.kind; li.append(line);
       if(!isSave) {
         line.type='button';
         const detail=traceDetails(e).lastElementChild;
-        if(row) detail.prepend(anchor('采集记录',row.id,'trace-link'));
+        if(row) detail.prepend(anchor(phrase('采集记录','Acquisition record'),row.id,'trace-link'));
         detail.id='step-detail-'+e.id;
         detail.hidden=!expanded.has(li.id);
         line.setAttribute('aria-expanded',String(!detail.hidden));
@@ -370,7 +419,7 @@
   }
   const launch=byId('npa-launch');
   if(launch && location.protocol==='file:' && /Mac/.test(navigator.platform)){
-    launch.hidden=false;
+    launch.hidden=false; byId('npa-help').hidden=false;
     const uri=new URL('lda-report-v1://open');
     uri.searchParams.set('report',location.href.split('#')[0]); launch.href=uri.href;
   }

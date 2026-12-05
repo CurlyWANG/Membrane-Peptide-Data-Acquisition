@@ -63,7 +63,7 @@ def test_edit_during_rollover_and_review_specific_file(tmp_path, monkeypatch):
         assert tab.files.item(row, 1).text() == "复核 <现场>"
         assert session.file_note.text() == "停录后补记"
         result = generate_report(first.path.parent.parent)
-        cards = result.read_text(encoding="utf-8").split('<h2>记录与时间线</h2>')[1].split('</section>')[0]
+        cards = result.read_text(encoding="utf-8").split('<section id="tl">')[1].split('</section>')[0]
         assert "实验期间备注" in cards and "复核 &lt;现场&gt;" in cards and "第一卷" not in cards
         monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("", True))
         tab.files.cellDoubleClicked.emit(row, 1)
@@ -80,7 +80,7 @@ def test_edit_during_rollover_and_review_specific_file(tmp_path, monkeypatch):
             assert reopened.experiment.file_note(last) == "停录后补记"
         finally:
             reopened.shutdown()
-        cards = generate_report(first.path.parent.parent).read_text(encoding="utf-8").split('<h2>记录与时间线</h2>')[1].split('</section>')[0]
+        cards = generate_report(first.path.parent.parent).read_text(encoding="utf-8").split('<section id="tl">')[1].split('</section>')[0]
         assert "复核" not in cards and "停录后补记" in cards
         records = [json.loads(line) for line in (journal_dir(first.path.parent) / "events.jsonl").read_text(encoding="utf-8").splitlines()]
         edits = [r for r in records if r["type"] == ACQUISITION_NOTE]

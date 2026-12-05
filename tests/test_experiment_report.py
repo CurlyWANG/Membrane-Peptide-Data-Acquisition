@@ -54,6 +54,10 @@ def test_report_joins_local_sources_and_leaves_inputs_unchanged(tmp_path):
                  "Aborted", "未关联录制", "%2B150.csv", "data:image/jpeg;base64,", "lost.mp4", "文件缺失", "第 3 行"):
         assert item in text
     assert text.count("人工观察") == 3  # observation list, linked file note and timeline; one event ID
+    assert 'id="report-language"' in text
+    assert '<option value="保留" data-en="Keep">保留</option>' in text
+    assert 'data-en="Photos &amp; videos"' in text and 'Could not read line 3' in text
+    assert 'data-en="Analysis note"' in text
     assert "other-exp.jpg" not in text
     assert generate_report(root) == result
     assert all(p.read_bytes() == data for p, data in originals.items())

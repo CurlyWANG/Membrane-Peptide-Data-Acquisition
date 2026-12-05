@@ -142,3 +142,5 @@ aside.rail{flex:0 0 330px;position:sticky;top:64px;height:calc(100vh - 84px);dis
 .journal-links[open]{max-height:30vh;overflow:auto}.protocols{overflow:auto}.photos img{max-height:140px;object-fit:contain}
 @media(max-width:750px){.row.file{flex-wrap:wrap;gap:6px}.row.file .main{min-width:145px}.record-metrics{width:100%;max-width:none}.grid4{grid-template-columns:1fr 1fr}}
 details.pip>summary::before{content:"▸";color:var(--mu)}details.pip[open]>summary::before{content:"▾"}
+#report-language{padding:4px 7px;border:1px solid var(--bd2);border-radius:5px;background:var(--sf);color:var(--tx);font:inherit;font-size:13px}
+#npa-help{margin:6px 0;color:var(--mu);font-size:12px}#npa-help summary{cursor:pointer;width:fit-content}

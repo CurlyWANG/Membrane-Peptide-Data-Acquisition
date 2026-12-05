@@ -11,7 +11,6 @@ from base64 import b64encode
 from hashlib import sha256
 from contextlib import closing
 from datetime import datetime
-from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
@@ -21,18 +20,15 @@ from ..analysis.resistance import step_resistance
 from ..storage.tdms_reader import RecordingFile
 from ..storage.file_notes import apply_file_note
 from ..storage.report_files import REPORTS, archive_legacy, journal_dir, journal_paths
+from .language import Phrase, h, ui
 from .layout import render_page
-
-
-def h(value):
-    return escape(str(value)) if value is not None else ""
 
 
 def link(path, output, label=None):
     path = Path(path)
     label = h(path.name if label is None else label)
     if not path.is_file():
-        return f'<span class="missing">{label}（文件缺失）</span>'
+        return f'<span class="missing">{label}{ui("（文件缺失）", " (missing file)")}</span>'
     try:
         rel = Path(os.path.relpath(path, output.parent)).as_posix()
         url = quote(rel, safe="/")
@@ -64,7 +60,8 @@ def log_entries(path, issues):
                         raise ValueError()
                     yield row
                 except (ValueError, UnicodeError):
-                    issues.append(f"{path.parent.name}/{path.name} 第 {number} 行无法读取")
+                    issues.append(Phrase(f"{path.parent.name}/{path.name} 第 {number} 行无法读取",
+                                         f"{path.parent.name}/{path.name} · Could not read line {number}"))
     except (OSError, UnicodeError) as exc:
         issues.append(f"{path.name} · {exc}")
 
@@ -102,7 +99,7 @@ def waveform(rec, channels):
             else:
                 pts = " ".join(upper + lower)
                 paths.append(f'<polygon points="{pts}" stroke="{color}" fill="{color}" fill-opacity=".28" stroke-width=".8" stroke-linejoin="round"/>')
-        descriptions.append(f"{ch.name} {lo:.3g} 至 {hi:.3g} {ch.unit}")
+        descriptions.append(f"{ch.name} {lo:.3g} – {hi:.3g} {ch.unit}")
     if not paths:
         return "", []
     label = h(" · ".join(descriptions))
@@ -122,7 +119,7 @@ def measured_result(rec, trial, by_role):
                     idx = sample - rec.start_sample
                     value = rec.read(voltage, idx, idx+1)[0]
                     if np.isfinite(value):
-                        return f"现场标记击穿 · {value:.3g} mV"
+                        return Phrase(f"现场标记击穿 · {value:.3g} mV", f"Marked breakdown · {value:.3g} mV")
     if trial == "IV":
         current = by_role.get("current")
         command = next((c for c in rec.channels if c.group == "Command" and c.unit == "mV"), None)
@@ -136,7 +133,8 @@ def measured_result(rec, trial, by_role):
                 result = step_resistance(v, rec.read(current, start, end), current.rate,
                                          saturated=bool(np.any(np.abs(raw) >= 0.999*limit)))
                 if result.valid and np.isfinite(result.resistance_gohm):
-                    return f"末阶跃电阻估计 · {result.resistance_gohm:.3g} GΩ"
+                    return Phrase(f"末阶跃电阻估计 · {result.resistance_gohm:.3g} GΩ",
+                                  f"Final step resistance estimate · {result.resistance_gohm:.3g} GΩ")
     return ""
 
 
@@ -147,7 +145,7 @@ def recording(path, output, root, indices, issues, note):
     try:
         with RecordingFile(path) as rec:
             if not rec.channels and not rec.is_lda:
-                raise ValueError("未找到可读的 TDMS 数值通道")
+                raise ValueError("No readable numeric TDMS channels")
             md = rec.json_prop("metadata_json", {}) or {}
             media = md.get("media") or {}
             if media.get("index"):
@@ -177,8 +175,9 @@ def recording(path, output, root, indices, issues, note):
                 issues.append(f"{path.name} · {rec.status} {integrity} {rec.props.get('issues', '')}".strip())
                 item["meta"].append(rec.status)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, IndexError, EOFError, struct.error) as exc:
-        issues.append(f"{path.name} · 无法读取录制 · {exc}")
-        item["meta"].append("无法读取录制")
+        issues.append(Phrase(f"{path.name} · 无法读取录制 · {exc}",
+                             f"{path.name} · Could not read recording · {exc}"))
+        item["meta"].append(Phrase("无法读取录制", "Could not read recording"))
     return item
 
 
@@ -197,12 +196,14 @@ def psd_rows(folder, output, issues):
         source = str(manifest.get("source") or "")
         for group in manifest.get("groups") or []:
             if not isinstance(group, dict) or not group.get("file"):
-                issues.append(f"{path.parent.name}/groups.json · 无效的 PSD 分组")
+                issues.append(Phrase(f"{path.parent.name}/groups.json · 无效的 PSD 分组",
+                                     f"{path.parent.name}/groups.json · Invalid PSD group"))
                 continue
             csv = path.parent / group["file"]
             if not csv.is_file():
-                issues.append(f"{path.parent.name}/{csv.name} · 缺少 PSD 文件")
-            rows.append((link(folder / source, output) if source else "未记录", h(manifest.get("channel")),
+                issues.append(Phrase(f"{path.parent.name}/{csv.name} · 缺少 PSD 文件",
+                                     f"{path.parent.name}/{csv.name} · Missing PSD file"))
+            rows.append((link(folder / source, output) if source else ui("未记录", "Not recorded"), h(manifest.get("channel")),
                          h(group.get("voltage_mV")), h(group.get("duration_s")), link(csv, output),
                          link(path, output)))
     return rows
@@ -234,7 +235,8 @@ def media_rows(indices, experiment, output, issues):
     seen = set()
     for index in sorted(indices):
         if not index.is_file():
-            issues.append(f"媒体索引不可用 · {index}")
+            issues.append(Phrase(f"媒体索引不可用 · {index}",
+                                 f"Media index unavailable · {index}"))
             continue
         try:
             with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
@@ -248,7 +250,8 @@ def media_rows(indices, experiment, output, issues):
                     seen.add(key)
                     preview = ""
                     if not path.is_file():
-                        issues.append(f"{path.name} · 媒体文件缺失")
+                        issues.append(Phrase(f"{path.name} · 媒体文件缺失",
+                                             f"{path.name} · Missing media file"))
                     elif kind == "photo":
                         preview = photo_preview(path)
                     rows.append(dict(pipette=pipette, cell=str(cell or ""), kind=kind, name=path.name,
@@ -339,7 +342,7 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
                     seen_runs.add(uid)
                 source = run.get("recording")
                 protocols.append((h(label), h(run.get("name")), h(run.get("state")),
-                                  link(folder / source, output) if source else "未关联录制", h(run.get("message"))))
+                                  link(folder / source, output) if source else ui("未关联录制", "No linked recording"), h(run.get("message"))))
         spectra.extend(psd_rows(folder, output, issues))
     if not pips and not (root / "experiment.json").is_file():
         raise ValueError(f"目录中未找到 LDA 实验记录 · {root}")
@@ -351,12 +354,15 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
             try:
                 entries = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(entries, list):
-                    raise ValueError("需要 JSON 数组")
+                    raise ValueError("Expected a JSON array")
                 processing.extend(e for e in entries if isinstance(e, dict))
             except (OSError, ValueError) as exc:
                 issues.append(f"{path.name} · {exc}")
-    proto_table = table(("Pipette", "Protocol", "状态", "关联录制", "说明"), protocols)
-    psd_table = table(("来源录制", "通道", "电压（mV）", "时长（s）", "频谱 CSV", "分组清单"), spectra)
+    proto_table = table(("Pipette", "Protocol", Phrase("状态", "Status"), Phrase("关联录制", "Linked recording"),
+                         Phrase("说明", "Details")), protocols)
+    psd_table = table((Phrase("来源录制", "Source recording"), Phrase("通道", "Channel"),
+                       Phrase("电压（mV）", "Voltage (mV)"), Phrase("时长（s）", "Duration (s)"),
+                       Phrase("频谱 CSV", "Spectrum CSV"), Phrase("分组清单", "Group manifest")), spectra)
     projection = root / REPORTS / "Processing" / "results.js"
     page = render_page(name, md, pips, events, processing, media, issues, logs, proto_table, psd_table,
                        Path(os.path.relpath(projection, output.parent)).as_posix() if projection.drive == output.drive
