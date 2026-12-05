@@ -1,7 +1,8 @@
-"""Session bar: experiment, pipette, trial type and number, trial label, operator and date."""
+"""Session bar for acquisition context, file naming, and acquisition file notes."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QGridLayout, QInputDialog, QLineEdit, QSizePolicy, QSpinBox, QWidget
 
 from ..widgets.common import caption, vsep
@@ -19,8 +20,17 @@ class PadSpin(QSpinBox):
         return f"{v:0{self.digits}d}"
 
 
+class FileNoteEdit(QLineEdit):
+    composing = False
+
+    def inputMethodEvent(self, event):
+        self.composing = bool(event.preeditString())
+        super().inputMethodEvent(event)
+
+
 class SessionBar(QWidget):
     experiment_changed = Signal()
+    note_error = Signal(str)
 
     def __init__(self, ws, theme, recent_ids=None, parent=None):
         super().__init__(parent)
@@ -29,7 +39,7 @@ class SessionBar(QWidget):
         self.recent_ids = list(recent_ids or [])
         lay = QGridLayout(self)
         lay.setContentsMargins(8, 2, 8, 2)
-        lay.setHorizontalSpacing(7)
+        lay.setHorizontalSpacing(4)
         lay.setVerticalSpacing(2)
         lay.setAlignment(Qt.AlignVCenter)
 
@@ -37,7 +47,7 @@ class SessionBar(QWidget):
         self.exp.setEditable(True)
         self.exp.setMinimumContentsLength(10)
         self.exp.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.exp.setMinimumWidth(190)
+        self.exp.setFixedWidth(190)
         self.exp.setToolTip("Experiment ID (folder name). Type a new ID or pick a recent one.")
         self.exp.lineEdit().editingFinished.connect(self._exp_edited)
         self.exp.activated.connect(lambda _i: self._exp_edited())
@@ -47,7 +57,8 @@ class SessionBar(QWidget):
         self.pip.valueChanged.connect(self._pip_changed)
         self.trial = QComboBox()
         self.trial.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.trial.setMinimumContentsLength(5)
+        self.trial.setMinimumContentsLength(2)
+        self.trial.setFixedWidth(88)
         self.trial.setToolTip("Recording type · AP = Approach, LT = Lift, DT = Detection")
         self.trial.activated.connect(self._trial_selected)
         self.trial_no = PadSpin(3, 0)
@@ -58,19 +69,27 @@ class SessionBar(QWidget):
         self.trial_label.setPlaceholderText("e.g. bare, 1st site")
         self.trial_label.setToolTip("Optional text at the end of the trial name, before the file number")
         self.trial_label.textChanged.connect(self._label_changed)
-        self.exp.setMaximumWidth(240)
-        self.trial_label.setMinimumWidth(190)
+        self.file_note = FileNoteEdit()
+        self.file_note.setAccessibleName("Acquisition file note")
+        self.file_note.editingFinished.connect(self.save_note)
+        self.note_target = None
+        self.trial_label.setFixedWidth(190)
+        self.file_note.setMinimumWidth(135)
+        self.file_note.setMaximumWidth(280)
         for column, title, widget in ((0, "Experiment", self.exp), (1, "Pipette", self.pip),
                                       (3, "Trial type", self.trial), (4, "Trial", self.trial_no),
-                                      (5, "Label", self.trial_label)):
+                                      (5, "Label", self.trial_label), (6, "Note", self.file_note)):
             label = caption(title)
+            if widget is self.file_note:
+                self.note_caption = label
+                label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             label.setBuddy(widget)
             lay.addWidget(label, 0, column)
             widget.setSizePolicy(widget.sizePolicy().horizontalPolicy(), QSizePolicy.Preferred)
             lay.addWidget(widget, 1, column)
         lay.addWidget(vsep(), 0, 2, 2, 1)
-        lay.setColumnStretch(0, 1)
-        lay.setColumnStretch(5, 1)
+        lay.setColumnStretch(6, 1)
+        self.setMaximumWidth(self.sizeHint().width() + self.file_note.maximumWidth() - self.file_note.minimumWidth())
         self.refresh()
 
     def refresh(self):
@@ -94,6 +113,53 @@ class SessionBar(QWidget):
         for w in (self.exp, self.pip, self.trial, self.trial_no):
             w.blockSignals(False)
         self.trial_label.setText(e.trial_label)
+        self.sync_note()
+
+    def sync_note(self):
+        # A draft stays bound to the file shown when typing started, even across F9 or rollover.
+        if self.file_note.isModified() or self.file_note.composing:
+            return
+        try:
+            target = self.ws.file_note_target()
+            text = self.ws.experiment.file_note(target) if target else ""
+        except OSError as exc:
+            self.note_target = None
+            self.file_note.clear()
+            self.note_caption.setText("Note")
+            self.note_error.emit(str(exc))
+            self.file_note.setEnabled(False)
+            self.file_note.setToolTip(str(exc))
+            return
+        self.note_target = target
+        self.file_note.setEnabled(target is not None)
+        if self.file_note.text() != text:
+            self.file_note.setText(text)
+        hint = "No recording yet"
+        caption_text = "Note"
+        if target:
+            state = "Recording" if self.ws.recording.active else "Last file"
+            hint = f"{state} · {target.path.name}"
+            prefix = target.path.stem.split("-", 1)[0]
+            short_name = prefix if prefix.isdecimal() else target.path.stem
+            caption_text = f"Note · {'REC' if self.ws.recording.active else 'Last'} {short_name}"
+        self.note_caption.setText(self.note_caption.fontMetrics().elidedText(caption_text, Qt.ElideRight,
+                                                                           self.file_note.minimumWidth()))
+        self.note_caption.setToolTip(hint)
+        self.file_note.setPlaceholderText(hint)
+        self.file_note.setToolTip(f"{hint}\nAcquisition note · Enter or leave the field to save.")
+
+    def save_note(self) -> bool:
+        if self.file_note.composing:
+            QGuiApplication.inputMethod().commit()
+        if self.file_note.isModified() and self.note_target:
+            try:
+                self.ws.save_file_note(self.note_target, self.file_note.text())
+            except OSError as exc:
+                self.note_error.emit(f"Note not saved · {self.note_target.path.name}: {exc}")
+                return False
+            self.file_note.setModified(False)
+        self.sync_note()
+        return True
 
     def _label_changed(self, text):
         self.ws.experiment.trial_label = text

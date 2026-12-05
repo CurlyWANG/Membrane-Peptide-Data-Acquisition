@@ -1,0 +1,97 @@
+"""File-level notes made during acquisition. The pipette event log is authoritative."""
+from dataclasses import dataclass
+import json
+import struct
+from pathlib import Path
+
+from nptdms import TdmsFile
+
+ACQUISITION_NOTE = "Acquisition file note"
+_NOTE_BYTES = ACQUISITION_NOTE.encode()
+
+
+def is_legacy_file_note(event: dict) -> bool:
+    return (event.get("type") == "Note" and bool(event.get("recording"))
+            and event.get("source", "user") == "user" and event.get("note_kind", "acquisition") == "acquisition")
+
+
+def apply_file_note(notes: dict[str, str], event: dict) -> None:
+    name, text = event.get("recording"), event.get("description")
+    if not isinstance(name, str) or not name or not isinstance(text, str):
+        return
+    if event.get("type") == ACQUISITION_NOTE:
+        notes[name] = text
+    elif is_legacy_file_note(event) and text:
+        # Older Add event → Note entries are individual observations rather than revisions.
+        notes[name] = " · ".join(filter(None, (notes.get(name), text)))
+
+
+@dataclass(frozen=True)
+class NoteTarget:
+    path: Path
+    experiment: str
+    pipette: int
+
+
+def read_file_notes(target: NoteTarget) -> dict[str, str]:
+    notes = {}
+    seen = set()
+    try:
+        stream = (target.path.parent / "events.jsonl").open("rb")
+    except FileNotFoundError:
+        return notes
+    with stream:
+        for line in stream:
+            if _NOTE_BYTES not in line and b'"Note"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(event, dict) or event.get("type") not in (ACQUISITION_NOTE, "Note"):
+                continue
+            if event.get("experiment") != target.experiment or event.get("pipette") != target.pipette:
+                continue
+            event_id = event.get("id")
+            if event_id:
+                if event_id in seen:
+                    continue
+                seen.add(event_id)
+            apply_file_note(notes, event)
+    return notes
+
+
+def latest_saved_recording(folder: Path, experiment: str, pipette: int) -> NoteTarget | None:
+    """Recover the most recent file for this experiment after restarting LDA."""
+    candidates = {folder: pipette}
+    for manifest in folder.parent.glob("*/pipette.json"):
+        if manifest.parent != folder:
+            try:
+                info = json.loads(manifest.read_text(encoding="utf-8"))
+                candidates[manifest.parent] = int(info["pipette"]["number"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    recordings = []
+    for directory, number in candidates.items():
+        for path in directory.glob("*.tdms"):
+            try:
+                key = (path.stat().st_mtime_ns, path.name)
+            except FileNotFoundError:
+                continue
+            recordings.append((key, path, number))
+    for _, path, number in sorted(recordings, reverse=True):
+        # Custom folder patterns can put two experiments under the same parent.
+        try:
+            props = TdmsFile.read_metadata(path).properties
+            metadata = json.loads(props.get("metadata_json") or "{}")
+            owner = metadata.get("experiment", {}).get("id")
+            if owner and owner != experiment:
+                continue
+            if not owner and path.parent != folder:
+                continue
+            number = int(metadata.get("pipette", {}).get("number") or number)
+        except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, struct.error):
+            if path.parent != folder:
+                continue
+        return NoteTarget(path, experiment, number)
+    return None

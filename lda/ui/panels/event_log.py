@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ...storage.file_manager import EVENT_TYPES
+from ...storage.file_notes import ACQUISITION_NOTE
 from ..theme import icon
 from ..widgets.common import Card
 
@@ -101,8 +102,11 @@ class EventLogPanel(Card):
         it0.setToolTip(ev.get("wall_time", ""))
         kind = ev.get("type", "")
         it1 = QTableWidgetItem(icon("dot", DOT[_category(kind, ev.get("source", ""))]), kind)
-        it2 = QTableWidgetItem(ev.get("description", ""))
-        it2.setToolTip(ev.get("description", ""))
+        description = ev.get("description", "")
+        if kind == ACQUISITION_NOTE:
+            description = f"{ev['recording']} · {description or '(cleared)'}"
+        it2 = QTableWidgetItem(description)
+        it2.setToolTip(description)
         for c, it in enumerate((it0, it1, it2)):
             self.table.setItem(r, c, it)
         self.table.scrollToBottom()

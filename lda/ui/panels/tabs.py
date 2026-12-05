@@ -15,6 +15,7 @@ from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, SEGMENT_SPECS, Protocol, Segment
 from ...protocols.waveform_generator import preview, total_samples
 from ...storage.metadata import GROUP_LABELS, METADATA_SCHEMA
+from ...storage.file_notes import NoteTarget
 from ..theme import icon
 from ..widgets.common import Card, StateButton, fmt_duration, ispin, label, spin
 
@@ -537,8 +538,8 @@ class RecordingTab(QWidget):
         st.body.addStretch(1)
         lay.addWidget(st, 2)
         files = Card("Files of this pipette")
-        self.files = QTableWidget(0, 6)
-        self.files.setHorizontalHeaderLabels(["File", "Type", "Label", "Duration", "Size", "Time"])
+        self.files = QTableWidget(0, 7)
+        self.files.setHorizontalHeaderLabels(["File", "Type", "Label", "Note", "Duration", "Size", "Time"])
         self.files.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.files.setShowGrid(False)
         self.files.setAlternatingRowColors(False)
@@ -548,7 +549,8 @@ class RecordingTab(QWidget):
         self.files.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.files.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.files.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.files.cellDoubleClicked.connect(lambda row, col: self._open_row(row))
+        self.files.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.files.cellDoubleClicked.connect(self._activate_cell)
         files.body.addWidget(self.files, 1)
         fb = QHBoxLayout()
         o_b, f_b = QPushButton("Open in Data"), QPushButton("Show folder")
@@ -558,6 +560,11 @@ class RecordingTab(QWidget):
             fb.addWidget(b)
         fb.addStretch(1)
         files._hl.addLayout(fb)
+        self.edit_note = QPushButton("Edit note…")
+        self.edit_note.setEnabled(False)
+        self.edit_note.clicked.connect(lambda: self._edit_file_note(self.files.currentRow()))
+        self.files.itemSelectionChanged.connect(lambda: self.edit_note.setEnabled(bool(self.files.selectedItems())))
+        files.body.addWidget(self.edit_note, 0, Qt.AlignLeft)
         lay.addWidget(files, 3)
         self._apply()
         self.refresh_files()
@@ -583,6 +590,44 @@ class RecordingTab(QWidget):
         if row >= 0:
             self.open_file.emit(Path(self.files.item(row, 0).data(Qt.UserRole)))
 
+    def _activate_cell(self, row, column):
+        if column == 3:
+            self._edit_file_note(row)
+        else:
+            self._open_row(row)
+
+    def _edit_file_note(self, row):
+        item = self.files.item(row, 3)
+        if item is None:
+            return
+        target = item.data(Qt.UserRole)
+        try:
+            draft = self.ws.experiment.file_note(target)
+        except OSError as exc:
+            QMessageBox.warning(self, "Cannot read acquisition note", str(exc))
+            return
+        while True:
+            draft, accepted = QInputDialog.getText(self, "Acquisition file note", target.path.name, text=draft)
+            if not accepted:
+                return
+            try:
+                self.ws.save_file_note(target, draft)
+                return
+            except OSError as exc:
+                QMessageBox.warning(self, "Note not saved", str(exc))
+
+    def update_file_note(self, event):
+        for row in range(self.files.rowCount()):
+            item = self.files.item(row, 3)
+            if item is None:
+                continue
+            target = item.data(Qt.UserRole)
+            if (target.experiment, target.pipette, target.path.name) == (
+                    event["experiment"], event["pipette"], event["recording"]):
+                note = self.ws.experiment.file_note(target)
+                item.setText(note)
+                item.setToolTip(note)
+
     def display_files(self, rows):
         current = self.files.item(self.files.currentRow(), 0)
         selected = current.data(Qt.UserRole) if current else None
@@ -592,12 +637,20 @@ class RecordingTab(QWidget):
             duration = fmt_duration(row.duration) if row.duration is not None else "—"
             if active and active.path == row.path:
                 duration = "Recording…"
-            values = (row.path.name, row.trial, row.label, duration, f"{row.size/1e6:.1f} MB", row.clock)
+            exp = self.ws.experiment
+            target = NoteTarget(row.path, exp.experiment_id, exp.pipette)
+            try:
+                note = exp.file_note(target)
+            except OSError:
+                note = "Unavailable"
+            values = (row.path.name, row.trial, row.label, note, duration, f"{row.size/1e6:.1f} MB", row.clock)
             for j, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 item.setToolTip(str(value))
                 if j == 0:
                     item.setData(Qt.UserRole, str(row.path))
+                elif j == 3:
+                    item.setData(Qt.UserRole, target)
                 self.files.setItem(i, j, item)
             if str(row.path) == selected:
                 self.files.selectRow(i)

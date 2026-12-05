@@ -8,6 +8,7 @@ import logging
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
@@ -23,6 +24,8 @@ from ..core.workstation import WorkstationError
 from ..hardware.sicm_link import CAPTURE_PERIODS, SicmLink
 from ..hardware.xe_stage import StageTrace
 from ..hardware.simulated_daq import SimModel
+from ..reports.experiment import generate_report
+from ..storage.file_notes import ACQUISITION_NOTE, is_legacy_file_note
 from .bridge import BusBridge
 from .dialogs.data_viewer import DataViewer
 from .dialogs.hardware_dialog import HardwareDialog
@@ -99,6 +102,10 @@ class MainWindow(QMainWindow):
         self.data_experiment.setAccessibleName("Browse experiment")
         self.data_experiment.activated.connect(lambda _: self._refresh_data_files())
         file_card.body.addWidget(self.data_experiment)
+        self.report_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Experiment-report")
+        self.report_future = None
+        self.report_button = QPushButton("Generate experiment report", clicked=self._generate_report)
+        file_card.body.addWidget(self.report_button)
         self.data_filter = QLineEdit(placeholderText="Filter filenames, trial types or labels…")
         self.data_filter.textChanged.connect(self._filter_data_files)
         file_card.body.addWidget(self.data_filter)
@@ -225,7 +232,7 @@ class MainWindow(QMainWindow):
             tile = ControlTile(control)
             tile.setAttribute(Qt.WA_StyledBackground, True)
             column = QVBoxLayout(tile)
-            column.setContentsMargins(7, 4, 8, 4)
+            column.setContentsMargins(4, 4, 4, 4)
             column.setSpacing(0)
             if label is not None:
                 label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -259,8 +266,8 @@ class MainWindow(QMainWindow):
         tiles[0].setProperty("edge", "first")
         tiles[-1].setProperty("edge", "last")
         lay.addWidget(self.seg_group)
-        self.record_b.setMinimumWidth(220)
-        self.record_b.setMaximumWidth(240)
+        self.record_b.setMinimumWidth(145)
+        self.record_b.setMaximumWidth(145)
         self.record_b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.rate_combo = QComboBox()
         self.win_combo = QComboBox()
@@ -273,9 +280,9 @@ class MainWindow(QMainWindow):
         line.setFixedSize(1, 34)
         lay.addWidget(line, 0, Qt.AlignVCenter)
         lay.addSpacing(4)
-        self.session.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-        lay.addWidget(self.session)
-        lay.addStretch(1)
+        self.session.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        lay.addWidget(self.session, 1)
+        lay.addStretch()
         self.stop_b.setText("Stop all  F12")
         self.stop_b.setIcon(icon("stop", "#ffffff"))
         self.stop_b.setObjectName("stopAll")
@@ -331,6 +338,7 @@ class MainWindow(QMainWindow):
         lay.setSpacing(6)
         recent = json.loads(self.settings.value("experiment/recent") or "[]")
         self.session = SessionBar(ws, t, recent)
+        self.session.note_error.connect(lambda message: self.statusBar().showMessage(message))
         self.session.experiment_changed.connect(self._experiment_changed)
         strip = QWidget(objectName="stripCard")
         strip.setAttribute(Qt.WA_StyledBackground, True)
@@ -774,6 +782,33 @@ class MainWindow(QMainWindow):
         root = self.data_experiment.currentData() if browse else None
         self.file_catalog.load(exp.folder(), exp.experiment_id, Path(root) if root else None, browse)
 
+    def _generate_report(self):
+        if self.report_future is not None:
+            return
+        exp = self.ws.experiment
+        selected = self.data_experiment.currentData()
+        root = Path(selected) if selected else exp.folder().parent
+        name = self.data_experiment.currentText() if selected else exp.experiment_id
+        self.report_button.setEnabled(False)
+        self.report_button.setText("Generating report…")
+        self.report_future = self.report_worker.submit(generate_report, root, media_index=exp.media_index(name),
+                                                     experiment_name=name)
+
+    def _finish_report(self):
+        if self.report_future is None or not self.report_future.done():
+            return
+        job, self.report_future = self.report_future, None
+        self.report_button.setEnabled(True)
+        self.report_button.setText("Generate experiment report")
+        try:
+            path = job.result()
+        except Exception as exc:
+            QMessageBox.warning(self, "Experiment report", str(exc))
+            return
+        self.statusBar().showMessage(f"Report saved · {path}", 15000)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            QMessageBox.information(self, "Experiment report", f"Open the saved report:\n{path}")
+
     def _show_recording_files(self, result):
         current, root, experiments, groups = result
         if current != self.ws.experiment.folder():
@@ -1099,6 +1134,9 @@ class MainWindow(QMainWindow):
     def _on_event(self, topic, payload):
         if topic == "event.added":
             self.events.append(payload)
+            if payload.get("type") == ACQUISITION_NOTE or is_legacy_file_note(payload):
+                self.session.sync_note()
+                self.recording_tab.update_file_note(payload)
             if payload.get("source") == "user" or payload.get("type") in MARKED_EVENTS:
                 self.plots.add_marker(payload.get("sample_index"), payload.get("type", ""))
         elif topic == "acquisition.error":
@@ -1123,7 +1161,10 @@ class MainWindow(QMainWindow):
                                          f"the output lead time in Hardware configuration.", 8000)
         elif topic == "sweep.changed":
             self.quick.step.update_trial()
-        elif topic in ("recording.started", "recording.file_changed", "ui.recording_finished"):
+        elif topic in ("recording.created", "recording.started", "recording.stopping", "recording.file_changed", "ui.recording_finished"):
+            self.session.sync_note()
+            if topic in ("recording.created", "recording.stopping"):
+                return
             if topic == "ui.recording_finished":
                 self.psd_tab.recording_finished(payload)
             self.quick.file_names.clear()
@@ -1131,6 +1172,7 @@ class MainWindow(QMainWindow):
             self.recording_tab.refresh_files()
 
     def _update_ui(self):
+        self._finish_report()
         recorder = self.ws.recording
         trace = recorder.stage_trace
         can_change = not recorder.active and recorder.idle
@@ -1289,6 +1331,9 @@ class MainWindow(QMainWindow):
         self.settings.setValue("experiment/recent", json.dumps(self.session.recent_ids[:12]))
 
     def closeEvent(self, e):
+        if not self.session.save_note():
+            e.ignore()
+            return
         ws = self.ws
         details = self._active_acquisition_details()
         if details:
@@ -1319,5 +1364,6 @@ class MainWindow(QMainWindow):
             ws.recording.stage_trace.close()
         self.microscope.detach_live()
         self.file_catalog.shutdown()
+        self.report_worker.shutdown(wait=False, cancel_futures=True)
         self.viewer.close()
         super().closeEvent(e)

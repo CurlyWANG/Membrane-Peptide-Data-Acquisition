@@ -26,6 +26,7 @@ from ..protocols.library import ProtocolLibrary
 from ..protocols.models import Protocol
 from ..protocols.parameter_sweep import ParameterSweep
 from ..storage.file_manager import ExperimentManager
+from ..storage.file_notes import NoteTarget, latest_saved_recording
 from ..storage.media_index import register, register_session, relative
 from .acquisition import AcquisitionEngine
 from .event_bus import EventBus
@@ -81,6 +82,7 @@ class Workstation:
         self.disk_total: Optional[int] = None
         self._disk_checked = 0.0
         self._deferred: collections.deque = collections.deque()
+        self._last_note_targets = {}
         self._sweep_auto: Optional[dict] = None
         self._repeat: Optional[dict] = None
         self._run_history: collections.deque = collections.deque(maxlen=200)
@@ -479,6 +481,29 @@ class Workstation:
     # ==================================================================
     # Events & housekeeping
     # ==================================================================
+    def file_note_target(self) -> NoteTarget | None:
+        exp = self.experiment
+        folder = exp.folder()
+        key = (folder.parent, exp.experiment_id)
+        session = self.recording.last_session
+        if session is not None:
+            path = session.path  # physical file already opened by the writer, including a rotated segment
+            md = json.loads(session.writer.root_props["metadata_json"])
+            context = md.get("media") or {}
+            target = NoteTarget(path, context.get("experiment") or md.get("experiment", {}).get("id") or "Experiment",
+                                int(context.get("pipette") or md.get("pipette", {}).get("number") or 1))
+            self._last_note_targets[(path.parent.parent, target.experiment)] = target
+            if self.recording.active is session:
+                return target
+        if key not in self._last_note_targets:
+            self._last_note_targets[key] = latest_saved_recording(folder, exp.experiment_id, exp.pipette)
+        return self._last_note_targets[key]
+
+    def save_file_note(self, target: NoteTarget, text: str) -> None:
+        event = self.experiment.set_file_note(target, text)
+        if event is not None:
+            self.bus.publish("event.added", event)
+
     def add_event(self, kind: str, description: str = "", sample: Optional[int] = None,
                   internal: bool = False, extra_info: Optional[dict] = None) -> dict:
         if sample is None and self.monitoring:

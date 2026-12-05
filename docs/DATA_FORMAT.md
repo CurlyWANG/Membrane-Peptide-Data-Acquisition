@@ -32,6 +32,16 @@ monitoring started; `wf_start_time` / `start_time_estimate` give the wall-clock 
 Reading in Python: `from nptdms import TdmsFile; f = TdmsFile.read(path); f["Raw"]["Membrane Current"][:]`
 or `lda.storage.tdms_reader.RecordingFile`.
 
+### Acquisition file notes
+
+A change from the acquisition toolbar or Recording tab appends an event to the target pipette's
+`events.jsonl`. The event has `type = "Acquisition file note"`, `note_kind = "acquisition"`,
+the experiment and pipette, the physical TDMS basename in `recording`, and the full note in
+`description`. Replay entries in file order. Each edit replaces the previous text for that file,
+including an empty string for a cleared note. The event wall time records when the edit was saved.
+Older user `Note` events with an explicit recording contribute individual observations until the
+next file-note edit. General observations without a recording stay on the experiment timeline.
+
 ### XE Z Stage
 
 On the XE Windows PC start the existing LCD reader, or use **Acquisition → SICM connection → Start XE reader on this PC**. Select the verified 27116.2 PNG and point at the Motors display when prompted. Keep the display visible. In the acquisition app choose **Connect to trace.csv** and select the file in the reader's newly printed evidence directory. A second PC can open the same live CSV through a shared folder. Synchronize the two Windows clocks before recording. A copied CSV is historical data and will not update. Select the new trace whenever the reader restarts.

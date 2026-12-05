@@ -342,8 +342,11 @@ def test_experiment_layout_at_lab_resolution(window, size):
     app, w = window
     w.resize(*size)
     settle(app)
-    fields = [w.session.exp, w.session.pip, w.session.trial, w.session.trial_no, w.session.trial_label]
+    fields = [w.session.exp, w.session.pip, w.session.trial, w.session.trial_no, w.session.trial_label,
+              w.session.file_note]
     assert len({(field.y(), field.height()) for field in fields}) == 1
+    assert w.session.file_note.x() > w.session.trial_label.geometry().right()
+    assert w.session.file_note.width() >= 135
     assert min(w.session.exp.width(), w.session.trial_label.width()) >= 190
     assert len({(b.y(), b.height()) for b in (w.plots.live_b, w.plots.hist_b, w.psd_full)}) == 1
     for scroll in (w.experiment_scroll, w.control_scroll, w.quick):

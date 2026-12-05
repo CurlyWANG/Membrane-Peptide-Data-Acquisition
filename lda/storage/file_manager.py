@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import json
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -22,6 +23,7 @@ import uuid
 from pathlib import Path
 
 from .metadata import empty_metadata, inherit_for_new_pipette, merge_metadata
+from .file_notes import ACQUISITION_NOTE, NoteTarget, is_legacy_file_note, read_file_notes
 
 DEFAULT_TRIAL_TYPES = ["IV", "AP", "EP", "LT", "DT"]
 TRIAL_NAMES = {"AP": "Approach", "LT": "Lift", "DT": "Detection"}
@@ -66,6 +68,7 @@ class ExperimentManager:
         self.folder_pattern = "{experiment}/Pipette-{pipette:02d}"
         self.file_pattern = "{trial}-{n:03d}"
         self.events: list[dict] = []
+        self._file_notes = {}
         self._lock = threading.Lock()
 
     # ---- state persistence (across program restarts) -------------------
@@ -112,10 +115,10 @@ class ExperimentManager:
         else:
             self.media_roots.pop(key, None)
 
-    def media_index(self) -> Path:
+    def media_index(self, experiment_id: str | None = None) -> Path:
         root = self.data_root.absolute()
         media = Path(self.custom_media_root) if self.custom_media_root else root.parent / (root.name + "-Media")
-        return media / _safe_name(self.experiment_id) / "media_index.sqlite"
+        return media / _safe_name(experiment_id or self.experiment_id) / "media_index.sqlite"
 
     def _base_folder(self) -> Path:
         rel = self.folder_pattern.format(experiment=_safe_name(self.experiment_id), pipette=self.pipette)
@@ -302,8 +305,31 @@ class ExperimentManager:
         (folder / "pipette.json").write_text(json.dumps(pip, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # ---- events ----------------------------------------------------------
+    def _notes_for(self, target: NoteTarget) -> dict[str, str]:
+        key = (target.path.parent, target.experiment, target.pipette)
+        if key not in self._file_notes:
+            self._file_notes[key] = read_file_notes(target)
+        return self._file_notes[key]
+
+    def file_note(self, target: NoteTarget) -> str:
+        return self._notes_for(target).get(target.path.name, "")
+
+    def set_file_note(self, target: NoteTarget, text: str) -> dict | None:
+        notes = self._notes_for(target)
+        if notes.get(target.path.name, "") == text:
+            return None
+        if not target.path.is_file():
+            raise FileNotFoundError(f"Recording is unavailable: {target.path}")
+        event = self.add_event(ACQUISITION_NOTE, text, recording=target.path.name,
+                               extra={"experiment": target.experiment, "pipette": target.pipette,
+                                      "source": "user", "note_kind": "acquisition"},
+                               folder=target.path.parent, require_saved=True)
+        notes[target.path.name] = text
+        return event
+
     def add_event(self, kind: str, description: str = "", sample_index: int | None = None,
-                  recording: str | None = None, extra: dict | None = None, *, folder: Path | None = None) -> dict:
+                  recording: str | None = None, extra: dict | None = None, *, folder: Path | None = None,
+                  require_saved: bool = False) -> dict:
         ev = {
             "id": uuid.uuid4().hex[:10],
             "type": kind,
@@ -317,19 +343,31 @@ class ExperimentManager:
         if extra:
             ev.update(extra)
         with self._lock:
+            self._append_jsonl("events.jsonl", ev, folder, require_saved=require_saved)
             self.events.append(ev)
-            self._append_jsonl("events.jsonl", ev, folder)
+            if is_legacy_file_note(ev):
+                self._file_notes.pop((folder or self.folder(), ev["experiment"], ev["pipette"]), None)
         return ev
 
     def log_protocol_run(self, record: dict) -> None:
         with self._lock:
             self._append_jsonl("protocol_runs.jsonl", record)
 
-    def _append_jsonl(self, name: str, obj: dict, folder: Path | None = None) -> None:
+    def _append_jsonl(self, name: str, obj: dict, folder: Path | None = None, *, require_saved=False) -> None:
         try:
             folder = folder or self.folder()
             folder.mkdir(parents=True, exist_ok=True)
-            with open(folder / name, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
+            line = (json.dumps(obj, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+            with (folder / name).open("a+b" if require_saved else "ab") as fh:
+                if require_saved and fh.tell():
+                    # Keep a partial log entry left by an interrupted write separate from the new note.
+                    fh.seek(-1, os.SEEK_END)
+                    if fh.read(1) != b"\n":
+                        line = b"\n" + line
+                fh.write(line)
+                if require_saved:
+                    fh.flush()
+                    os.fsync(fh.fileno())
         except OSError:
-            pass  # event remains in memory; disk problems are reported by the recorder
+            if require_saved:
+                raise

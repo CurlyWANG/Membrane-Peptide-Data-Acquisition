@@ -43,6 +43,11 @@ Python 3.11–3.13 (not the macOS system Python 3.9). Tested versions: `requirem
 5. **Stop all** (F12): stops the protocol, ends the recording, sets outputs to safe values, disarms.
    Monitoring continues.
 
+**Note** beside **Label** saves an acquisition note for the recording shown above the field.
+Press Enter or leave the field to save. Between recordings it targets the last file in the experiment.
+In **Recording**, double-click a file's Note cell to revise or clear it. Each edit is appended to the
+pipette event log. Regenerating the experiment report displays the latest acquisition note beside its waveform.
+
 Files: `<data folder>/<experiment>/Pipette-01__Program 38__150 mM KCl__DPhPC__Alamethicin 0.5 µM/0000-IV bare-000.tdms` (+ `events.jsonl`, `protocol_runs.jsonl`,
 `pipette.json`, `../experiment.json`, and `.recording-order.sqlite` for numbering across restarts). Simulated files end in `-SIM` and default to `~/LDA-Data/Simulated`.
 Existing files are never overwritten.
