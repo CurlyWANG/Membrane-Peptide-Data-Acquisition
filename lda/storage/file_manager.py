@@ -2,9 +2,9 @@
 
 Default layout (configurable patterns):
     <data root>/<experiment id>/Pipette-01/0000-IV-000.tdms
-                                          events.jsonl
-                                          protocol_runs.jsonl
                                           pipette.json
+                              Reports/Logs/<pipette directory>/{events,protocol_runs}.jsonl
+                              Reports/experiment.html
                               experiment.json
 Simulated recordings get a "-SIM" suffix and default to a separate data root.
 Existing files are never overwritten: the next free number is always used.
@@ -22,6 +22,7 @@ import threading
 import uuid
 from pathlib import Path
 
+from .report_files import experiment_root, journal_dir, journal_lock, safe_name as _safe_name
 from .metadata import empty_metadata, inherit_for_new_pipette, merge_metadata
 from .file_notes import ACQUISITION_NOTE, NoteTarget, is_legacy_file_note, read_file_notes
 
@@ -46,11 +47,6 @@ def validate_patterns(folder_pattern: str, file_pattern: str) -> list[str]:
     except (KeyError, IndexError, ValueError) as exc:
         errs.append(f"Folder pattern is not valid: {exc}")
     return errs
-
-
-def _safe_name(s: str) -> str:
-    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(s)).strip().strip(".")
-    return s or "Untitled"
 
 
 class ExperimentManager:
@@ -119,6 +115,9 @@ class ExperimentManager:
         root = self.data_root.absolute()
         media = Path(self.custom_media_root) if self.custom_media_root else root.parent / (root.name + "-Media")
         return media / _safe_name(experiment_id or self.experiment_id) / "media_index.sqlite"
+
+    def report_root(self, folder=None, experiment=None):
+        return experiment_root(folder or self.folder(), experiment or self.experiment_id, self.data_root)
 
     def _base_folder(self) -> Path:
         rel = self.folder_pattern.format(experiment=_safe_name(self.experiment_id), pipette=self.pipette)
@@ -285,7 +284,12 @@ class ExperimentManager:
             # Early metadata edits may already have generated a pipette event log.
             if before != after and before.is_dir() and not after.exists():
                 if all(p.name == "events.jsonl" for p in before.iterdir()):
-                    before.rename(after)
+                    with journal_lock:
+                        old_log = journal_dir(before, self.report_root(before))
+                        new_log = journal_dir(after, self.report_root(after))
+                        if old_log.exists() and not new_log.exists():
+                            old_log.rename(new_log)
+                        before.rename(after)
         if changed:
             self.add_event("Metadata changed", ", ".join(changed[:12]), sample_index)
         return changed
@@ -300,15 +304,19 @@ class ExperimentManager:
         folder = self.folder()
         folder.mkdir(parents=True, exist_ok=True)
         exp = {k: v for k, v in self.recording_metadata().items() if k != "pipette"}
-        (folder.parent / "experiment.json").write_text(json.dumps(exp, indent=2, ensure_ascii=False), encoding="utf-8")
-        pip = {"pipette": self.metadata.get("pipette", {}), "counters": self.counters}
+        root = self.report_root(folder)
+        root.mkdir(parents=True, exist_ok=True)
+        if root != folder.parent:
+            exp["pipette_layout"] = "siblings"
+        (root / "experiment.json").write_text(json.dumps(exp, indent=2, ensure_ascii=False), encoding="utf-8")
+        pip = {"experiment_id": self.experiment_id, "pipette": self.metadata.get("pipette", {}), "counters": self.counters}
         (folder / "pipette.json").write_text(json.dumps(pip, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # ---- events ----------------------------------------------------------
     def _notes_for(self, target: NoteTarget) -> dict[str, str]:
         key = (target.path.parent, target.experiment, target.pipette)
         if key not in self._file_notes:
-            self._file_notes[key] = read_file_notes(target)
+            self._file_notes[key] = read_file_notes(target, self.report_root(target.path.parent, target.experiment))
         return self._file_notes[key]
 
     def file_note(self, target: NoteTarget) -> str:
@@ -358,16 +366,20 @@ class ExperimentManager:
             folder = folder or self.folder()
             folder.mkdir(parents=True, exist_ok=True)
             line = (json.dumps(obj, ensure_ascii=False, default=str) + "\n").encode("utf-8")
-            with (folder / name).open("a+b" if require_saved else "ab") as fh:
-                if require_saved and fh.tell():
-                    # Keep a partial log entry left by an interrupted write separate from the new note.
-                    fh.seek(-1, os.SEEK_END)
-                    if fh.read(1) != b"\n":
-                        line = b"\n" + line
-                fh.write(line)
-                if require_saved:
-                    fh.flush()
-                    os.fsync(fh.fileno())
+            root = self.report_root(folder, obj.get("experiment"))
+            directory = journal_dir(folder, root)
+            with journal_lock:
+                directory.mkdir(parents=True, exist_ok=True)
+                with (directory / name).open("a+b" if require_saved else "ab") as fh:
+                    if require_saved and fh.tell():
+                        # Separate a partial entry left by an interrupted write from the new note.
+                        fh.seek(-1, os.SEEK_END)
+                        if fh.read(1) != b"\n":
+                            line = b"\n" + line
+                    fh.write(line)
+                    if require_saved:
+                        fh.flush()
+                        os.fsync(fh.fileno())
         except OSError:
             if require_saved:
                 raise

@@ -1,0 +1,391 @@
+(() => {
+  const key = 'lda.report.v1.' + document.documentElement.dataset.draftKey + '.' + location.pathname;
+  const status = document.getElementById('draft-status');
+  const fields = [...document.querySelectorAll('[data-draft]')];
+  let draft = {};
+  let storageAvailable = true;
+  function warn(text) {
+    status.textContent = text;
+    status.classList.add('issue');
+    storageAvailable = false;
+  }
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved !== null) {
+      const parsed = JSON.parse(saved);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error();
+      draft = parsed;
+      status.textContent = '已载入此浏览器的草稿';
+    } else {
+      const probe = key + '.probe';
+      localStorage.setItem(probe, '1');
+      localStorage.removeItem(probe);
+      status.textContent = '草稿自动保存在此浏览器';
+    }
+  } catch {
+    warn('草稿存储不可用 · 本页修改仅临时保留');
+  }
+  function reflect(field) {
+    if (field.tagName === 'SELECT') field.dataset.mark = field.value;
+    const box = field.closest('.file-notes');
+    if (box) {
+      const value = field.value.trim().replace(/\s+/g, ' ');
+      const recordedNote = box.querySelector('[data-recorded-note]');
+      const raw=box.closest('.row.file'), save=box.closest('.trace-save');
+      if (raw) raw.classList.toggle('has-note',Boolean(value || recordedNote));
+      if (save) save.classList.toggle('has-note',[...save.querySelectorAll('.process-notes textarea')].some(el=>el.value.trim()));
+      box.querySelector('.excerpt').textContent = value.slice(0, 38) + (value.length > 38 ? '…' : '');
+    }
+  }
+  function bindDraft(field) {
+    const name = field.dataset.draft;
+    if (typeof draft[name] === 'string' && (field.tagName !== 'SELECT' ||
+        [...field.options].some(opt => opt.value === draft[name]))) field.value = draft[name];
+    reflect(field);
+    field.addEventListener(field.tagName === 'SELECT' ? 'change' : 'input', () => {
+      draft[name] = field.value;
+      reflect(field);
+      if (!storageAvailable) return;
+      try {
+        const latest=JSON.parse(localStorage.getItem(key) || '{}');
+        draft={...latest,[name]:field.value};
+        localStorage.setItem(key, JSON.stringify(draft));
+        status.textContent = '草稿已保存在此浏览器';
+      } catch {
+        warn('保存失败 · 本页新修改仅临时保留');
+      }
+    });
+  }
+  fields.forEach(bindDraft);
+  window.ldaBindReportDraft=bindDraft;
+  function reveal(target) {
+    if (!target) return;
+    if (target.matches('details.pip')) target.open = true;
+    const pip = target.closest('details.pip');
+    if (pip) pip.open = true;
+    if (target.matches('.row.hidden')) document.querySelector('#tl [data-f="全部"]').click();
+  }
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const target = document.getElementById(link.getAttribute('href').slice(1));
+    reveal(target);
+    if (target?.id === 'experiment-conclusion') target.focus({preventScroll:true});
+  });
+  const here = document.getElementById(location.hash.slice(1));
+  if (here) {
+    reveal(here);
+    here.scrollIntoView();
+  }
+})();
+(() => {
+  const byId = id => document.getElementById(id);
+  const node = (tag, text, cls) => {
+    const el = document.createElement(tag);
+    if (text) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  };
+  const nameOf = path => path?.replaceAll('\\','/').split('/').pop() || '';
+  const list = byId('npa-results'), status = byId('npa-status'), logBox = byId('event-console');
+  const logList = byId('processing-log'), sourceRows = new Map();
+  const media = matchMedia('(max-width:1280px)');
+  function positionLog() {
+    (media.matches ? byId('inline-events') : byId('rail-events')).append(logBox);
+  }
+  positionLog();
+  media.addEventListener('change',positionLog);
+  function setLog(mode) {
+    for (const key of ['experiment','processing']) {
+      byId(key+'-panel').hidden = key !== mode;
+      byId(key+'-tab').setAttribute('aria-pressed', String(key === mode));
+    }
+  }
+  for (const type of ['experiment','processing']) {
+    byId(type+'-tab').onclick = () => setLog(type);
+  }
+  function jumpToLog(id) {
+    setLog('processing');
+    const target = id && byId('event-'+id);
+    for (const item of logList.querySelectorAll('[aria-current]')) item.removeAttribute('aria-current');
+    if (target) {
+      const button=target.querySelector('button[aria-expanded=false]');
+      if(button) button.click();
+      target.setAttribute('aria-current','true'); target.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
+    else logBox.scrollIntoView({block:'nearest'});
+  }
+  byId('show-processing-log').onclick = () => jumpToLog();
+  for (const row of document.querySelectorAll('details.pip .row.file')) {
+    sourceRows.set(row.dataset.origin,row);
+  }
+  const seed = JSON.parse(byId('trace-seed').textContent);
+  // The timestamp includes the offset of the machine which registered the event.
+  const dateTime = e => [e.time.slice(0,10),e.time.slice(11,19)];
+  const timeNode = (e, dayOnly=false) => {
+    const [day,clock] = dateTime(e), el = node('time',dayOnly ? clock : '', 'trace-time');
+    if (!dayOnly) el.append(node('span',day),node('strong',clock));
+    el.dateTime = e.time; el.title = day+' '+clock+' '+String(e.time).slice(19); return el;
+  };
+  function revealLink(path, event, role, index=0) {
+    const a = node('a', nameOf(path), 'finder-file');
+    const uri = new URL('lda-report-v1://reveal');
+    uri.searchParams.set('report',location.href.split('#')[0]); uri.searchParams.set('event',event.id);
+    uri.searchParams.set('role',role); uri.searchParams.set('index',index);
+    a.href = uri.href; a.title = '在文件夹中选中 '+nameOf(path);
+    a.setAttribute('aria-label',a.title); return a;
+  }
+  const anchor = (text,id,cls) => { const a = node('a',text,cls); a.href = '#'+id; return a; };
+  const logButton = (text,id) => {
+    const btn = node('button',text,'trace-link'); btn.type='button'; btn.onclick=()=>jumpToLog(id); return btn;
+  };
+  function jumpToEventLink(text,id) {
+    const a=anchor(text,'event-'+id,'trace-link');
+    a.addEventListener('click',event => {event.preventDefault();jumpToLog(id);}); return a;
+  }
+  const indexed = new Map();
+  let previous = '', pending = false;
+  function absorb(entries) {
+    for (const e of entries || []) {
+      if (!e?.id || typeof e.time!=='string' || !Number.isFinite(Date.parse(e.time)) || !Array.isArray(e.outputs)) continue;
+      const prior=indexed.get(e.id), merged={...prior,...e};
+      if (prior?.output_info && Array.isArray(e.output_info)) {
+        merged.output_info=e.outputs.map((path,i)=>{
+          const stored=prior.outputs[i]===path ? prior.output_info[i] : undefined;
+          const incoming=e.output_info[i];
+          const info={...stored,...incoming};
+          if (stored?.wave_style==='outline' && incoming?.wave_style!=='outline') {
+            info.wave_png=stored.wave_png;
+            info.wave_style=stored.wave_style;
+            info.wave_channels=stored.wave_channels;
+          }
+          return info;
+        });
+      }
+      indexed.set(e.id,merged);
+    }
+  }
+  function rowFor(origin) {
+    return sourceRows.get(origin);
+  }
+  function shortSource(event) {
+    const row=rowFor(event.raw);
+    return (row?row.dataset.pip+' · ':'')+(nameOf(event.raw||event.source)||'来源未登记');
+  }
+  function actionText(e) {
+    if (e.action === '保存处理数据' && e.outputs.every(p=>/\.h5$/i.test(p))) return '保存 H5';
+    return e.action;
+  }
+  function buildIndex() {
+    const items=[...indexed.values()].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)
+      || a.time.localeCompare(b.time));
+    const byOutput=new Map(), byEvent=new Map();
+    for (const entry of items) {
+      const preceding = byEvent.get(entry.previous_event);
+      const parent = entry.input_save_id ? byEvent.get(entry.input_save_id) : (preceding ? preceding.inputParent : byOutput.get(entry.source));
+      const e={...entry, kind:entry.kind || 'save', inputParent:parent, preceding};
+      e.raw = preceding?.raw || parent?.raw || entry.origin || '';
+      e.rawRef = preceding?.rawRef || parent?.rawRef || e;
+      byEvent.set(e.id,e);
+      for (const path of e.outputs) byOutput.set(path,e);
+    }
+    return [...byEvent.values()];
+  }
+  const outputNotes = new Map();
+  const number = new Intl.NumberFormat('en-US',{maximumFractionDigits:2});
+  function fileFacts(info, path) {
+    if (info.directory) return '文件夹';
+    const values=[];
+    if (Number.isFinite(info.span_s)) {
+      const t=info.span_s;
+      values.push(t>0 && t<1 ? number.format(t*1000)+' ms' : number.format(t)+' s');
+    }
+    if (Number.isFinite(info.bytes)) {
+      const units=['B','kB','MB','GB','TB'];
+      let size=info.bytes, i=0;
+      while(size>=1000 && i<units.length-1) {size/=1000; i++;}
+      values.push(String(Number(size.toPrecision(3)))+' '+units[i]);
+    }
+    if (Number.isFinite(info.samples)) values.push(number.format(info.samples)+' 点');
+    if (info.rate_hz>0) values.push(info.rate_hz>=1000 ? number.format(info.rate_hz/1000)+' kHz' : number.format(info.rate_hz)+' Hz');
+    if (info.channels?.length) {
+      const names=info.channels.map(nameOf);
+      values.push((new Set(names).size===names.length ? names : info.channels).join('、'));
+    }
+    return values.join(' · ') || (path.match(/\.([a-z\d]+)$/i)?.[1].toUpperCase() || '文件');
+  }
+  function outputNote(event, index, path) {
+    const key='result.'+event.id+'.'+index+'.note';
+    if (outputNotes.has(key)) return outputNotes.get(key);
+    const box=node('details','','file-notes process-notes');
+    const sum=node('summary','分析备注'); sum.append(node('span','','excerpt'));
+    const field=node('textarea'); field.rows=2; field.dataset.draft=key;
+    field.id='result-note-'+event.id+'-'+index;
+    field.setAttribute('aria-label',nameOf(path)+' 分析备注');
+    field.placeholder='写下对这份结果的判断或下一步想法';
+    box.append(sum,field);
+    window.ldaBindReportDraft(field);
+    outputNotes.set(key,box);
+    return box;
+  }
+  function outputFile(event, index, path) {
+    const info=event.output_info?.[index] || {};
+    const block=node('div','','output-file');
+    if (info.wave_png) {
+      const img=node('img','','result-wave');
+      img.width=150;img.height=44;
+      const labels=(info.wave_channels || []).join('、');
+      img.alt=labels+' 波形包络'; img.title=labels+' · 各通道独立纵轴';
+      img.src='data:image/png;base64,'+info.wave_png;block.append(img);
+    }
+    const label=node('div','','output-body');
+    label.append(revealLink(path,event,'output',index),node('div',fileFacts(info,path),'output-facts'),outputNote(event,index,path));
+    block.append(label);return block;
+  }
+  function traceDetails(e) {
+    const detail=node('details','','trace-meta save-detail');
+    detail.append(node('summary','处理详情'));
+    const box=node('div','','trace-detail-body');
+    if(e.preceding) box.append(jumpToEventLink('上一步 · '+actionText(e.preceding),e.preceding.id));
+    if(e.source && (e.source_rel || e.source) !== e.raw) {
+      const input=node('div');input.append('本次输入 ',revealLink(e.source,e,'input'));
+      if(e.inputParent) input.append(' · ',anchor('输入的保存记录','save-'+e.inputParent.id,'trace-link'));
+      box.append(input);
+    }
+    if(e.parameters && Object.keys(e.parameters).length) {
+      const dl=node('dl','','trace-params');
+      for(const [key,value] of Object.entries(e.parameters)) dl.append(node('dt',key),node('dd',JSON.stringify(value)));
+      box.append(dl);
+    }
+    if(e.note) box.append(node('div',e.note));
+    box.append(node('small','事件 ID '+e.id));
+    detail.append(box);return detail;
+  }
+  function renderResults(events) {
+    const groups=new Map(), saves=events.filter(e=>e.kind==='save');
+    for (const e of saves) {
+      const key=e.raw || e.source || e.id;
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(e);
+    }
+    list.replaceChildren();
+    document.querySelectorAll('[data-npa-badge]').forEach(link=>{
+      link.closest('.row.file').classList.remove('has-analysis'); link.remove();
+    });
+    // Saves are chronological; Map keeps each source at its first save.
+    for (const group of groups.values()) {
+      const first=group[0], article=node('article','','source-group'), head=node('div','','source-head');
+      const row=first.raw && rowFor(first.raw);
+      if (row) head.append(node('span',row.dataset.pip,'source-pip'));
+      const name=node('strong','','source-name');
+      if (first.raw) name.append(revealLink(first.raw,first.rawRef,'origin'));
+      else if (first.source) name.append(revealLink(first.source,first,'input'));
+      else name.textContent='来源文件未登记';
+      head.append(name,node('span',group.length+' 次保存','source-count'));
+      if (row) head.append(anchor('采集记录',row.id,'trace-link'));
+      article.append(head);
+      for (const e of group) {
+        const item=node('div','','trace-save'); item.id='save-'+e.id;
+        const body=node('div','','trace-files');
+        for (const [i,path] of e.outputs.entries()) body.append(outputFile(e,i,path));
+        body.append(traceDetails(e));
+        item.classList.toggle('has-note',[...body.querySelectorAll('.process-notes textarea')].some(el=>el.value.trim()));
+        const stamp=timeNode(e), action=node('span',actionText(e),'trace-action');
+        item.append(stamp,action,body,logButton('事件',e.id)); article.append(item);
+      }
+      list.append(article);
+      if (row) {
+        row.classList.add('has-analysis');
+        let flags=row.querySelector('.flags');
+        if (!flags) { flags=node('div','','flags'); row.querySelector('.main').append(flags); }
+        const link=anchor('处理记录 · '+group.length,'save-'+first.id,'flag good');
+        link.dataset.npaBadge=''; flags.append(link);
+      }
+    }
+    byId('npa-count').textContent=saves.length;
+    document.querySelector('nav a[href="#proc"]').textContent='处理与分析 · '+saves.length;
+    byId('result-summary').textContent=groups.size+' 个来源 · '+saves.length+' 次保存';
+  }
+  function renderLog(events) {
+    const selected=logList.querySelector('[aria-current]')?.id;
+    const expanded=new Set([...logList.querySelectorAll('[aria-expanded="true"]')].map(a=>a.parentElement.id));
+    const scroll=logList.scrollTop;
+    logList.replaceChildren();
+    let day='';
+    for(const e of events) {
+      const [date,clock]=dateTime(e);
+      if(date!==day) {logList.append(node('li',date,'log-day'));day=date;}
+      const li=node('li','','process-event');li.id='event-'+e.id;li.tabIndex=-1;
+      const isSave=e.kind==='save';
+      const line=isSave ? anchor('','save-'+e.id,'process-line') : node('button','','process-line');
+      const row=e.raw && rowFor(e.raw);
+      const ref=row ? row.dataset.pip+'/'+nameOf(e.raw).split(/[- ]/)[0] : nameOf(e.raw || e.source);
+      const title=[actionText(e),ref].filter(Boolean).join(' · ');
+      const dot=node('span','','ld');dot.setAttribute('aria-hidden','true');
+      const clockNode=node('time',clock,'lt');clockNode.dateTime=e.time;
+      line.append(clockNode,dot,node('span',title,'lx'));
+      line.title=[actionText(e),nameOf(isSave?e.outputs[0]:e.source)].filter(Boolean).join(' · ');
+      li.dataset.kind=e.kind; li.append(line);
+      if(!isSave) {
+        line.type='button';
+        const detail=traceDetails(e).lastElementChild;
+        if(row) detail.prepend(anchor('采集记录',row.id,'trace-link'));
+        detail.id='step-detail-'+e.id;
+        detail.hidden=!expanded.has(li.id);
+        line.setAttribute('aria-expanded',String(!detail.hidden));
+        line.setAttribute('aria-controls',detail.id);
+        line.onclick=()=>{detail.hidden=!detail.hidden;line.setAttribute('aria-expanded',String(!detail.hidden));};
+        li.append(detail);
+      }
+      if(li.id===selected) li.setAttribute('aria-current','true');
+      logList.append(li);
+    }
+    byId('proc-event-count').textContent=events.length;
+    logList.scrollTop=scroll;
+  }
+  function paint() {
+    const revision=JSON.stringify([...indexed.values()]);
+    if (revision===previous) return;
+    const opened=[...list.querySelectorAll('.save-detail[open]')].map(d=>d.closest('.trace-save').id);
+    const focus=document.activeElement;
+    const editing=focus?.matches('.process-notes textarea') ? [focus,focus.selectionStart,focus.selectionEnd] : null;
+    const events=buildIndex(); renderResults(events); renderLog(events);
+    for(const id of opened) {const d=byId(id)?.querySelector('.save-detail');if(d)d.open=true;}
+    if(editing && focus.isConnected) {focus.focus({preventScroll:true});focus.setSelectionRange(editing[1],editing[2]);}
+    previous=revision;
+  }
+  window.npaReportResults=(records,activity)=>{
+    if (!Array.isArray(records)) return;
+    absorb(records); absorb(activity); paint(); status.textContent='';
+  };
+  absorb(seed); paint();
+  if(location.hash.startsWith('#event-')) setLog('processing');
+  if(location.hash.startsWith('#event-') || location.hash.startsWith('#save-')) byId(location.hash.slice(1))?.scrollIntoView();
+  function sync() {
+    if (pending || location.protocol !== 'file:') return;
+    pending = true;
+    const script = document.createElement('script');
+    script.src = byId('processing-records-url').dataset.src+'?t='+Date.now();
+    script.onload = script.onerror = () => { pending=false; script.remove(); };
+    document.head.append(script);
+  }
+  const launch=byId('npa-launch');
+  if(launch && location.protocol==='file:' && /Mac/.test(navigator.platform)){
+    launch.hidden=false;
+    const uri=new URL('lda-report-v1://open');
+    uri.searchParams.set('report',location.href.split('#')[0]); launch.href=uri.href;
+  }
+  byId('npa-sync').addEventListener('click',sync);
+  window.addEventListener('focus',sync);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();});
+  if(location.protocol==='file:'){sync();setInterval(()=>{if(!document.hidden)sync();},10000);}
+})();
+for (const button of document.querySelectorAll('.filters button')) {
+  button.onclick = () => {
+    for (const other of document.querySelectorAll('.filters button')) other.classList.toggle('on',other===button);
+    const f=button.dataset.f;
+    for(const row of document.querySelectorAll('.rows .row')){
+      row.classList.toggle('hidden',!(f==='全部'||row.dataset.type===f||(f==='有备注' && row.classList.contains('has-note'))||(f==='已处理' && row.classList.contains('has-analysis'))));
+      if(f!=='全部'&&!row.classList.contains('hidden')) row.closest('details').open=true;
+    }
+  };
+}

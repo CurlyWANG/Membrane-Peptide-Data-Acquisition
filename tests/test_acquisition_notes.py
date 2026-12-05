@@ -10,6 +10,7 @@ from lda.core.workstation import Workstation
 from lda.hardware.config import default_profile
 from lda.reports.experiment import generate_report
 from lda.storage.file_manager import ExperimentManager
+from lda.storage.report_files import journal_dir
 from lda.storage.file_notes import ACQUISITION_NOTE, NoteTarget, read_file_notes
 from lda.ui.main_window import MainWindow
 
@@ -52,18 +53,22 @@ def test_edit_during_rollover_and_review_specific_file(tmp_path, monkeypatch):
         w.tabs.setCurrentWidget(w.recording_tab)
         tab = w.recording_tab
         until(lambda: tab.files.rowCount() == 2)
+        headers = [tab.files.horizontalHeaderItem(i).text() for i in range(tab.files.columnCount())]
+        assert headers == ["File", "Note", "Type", "Duration", "Size", "Time"]
         row = next(i for i in range(2) if tab.files.item(i, 0).text() == first.path.name)
-        assert tab.files.item(row, 3).text() == "第一卷 <观察>"
+        assert tab.files.item(row, 1).text() == "第一卷 <观察>"
         tab.files.selectRow(row)
         monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("复核 <现场>", True))
         tab.edit_note.click()
-        assert tab.files.item(row, 3).text() == "复核 <现场>"
+        assert tab.files.item(row, 1).text() == "复核 <现场>"
         assert session.file_note.text() == "停录后补记"
         result = generate_report(first.path.parent.parent)
-        cards = result.read_text(encoding="utf-8").split('<h2>录制与波形</h2>')[1].split('</section>')[0]
+        cards = result.read_text(encoding="utf-8").split('<h2>记录与时间线</h2>')[1].split('</section>')[0]
         assert "实验期间备注" in cards and "复核 &lt;现场&gt;" in cards and "第一卷" not in cards
         monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("", True))
-        tab._activate_cell(row, 3)
+        tab.files.cellDoubleClicked.emit(row, 1)
+        tab.files.cellDoubleClicked.emit(row, 0)
+        assert w.viewer.file.path == first.path
         ws.experiment.new_pipette()
         session.refresh()
         assert session.note_target == last
@@ -75,9 +80,9 @@ def test_edit_during_rollover_and_review_specific_file(tmp_path, monkeypatch):
             assert reopened.experiment.file_note(last) == "停录后补记"
         finally:
             reopened.shutdown()
-        cards = generate_report(first.path.parent.parent).read_text(encoding="utf-8").split('<h2>录制与波形</h2>')[1].split('</section>')[0]
+        cards = generate_report(first.path.parent.parent).read_text(encoding="utf-8").split('<h2>记录与时间线</h2>')[1].split('</section>')[0]
         assert "复核" not in cards and "停录后补记" in cards
-        records = [json.loads(line) for line in (first.path.parent / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        records = [json.loads(line) for line in (journal_dir(first.path.parent) / "events.jsonl").read_text(encoding="utf-8").splitlines()]
         edits = [r for r in records if r["type"] == ACQUISITION_NOTE]
         assert [r["description"] for r in edits] == ["第一卷 <观察>", "停录后补记", "复核 <现场>", ""]
         assert all(r["note_kind"] == "acquisition" and r["pipette"] == 1 and r["sample_index"] is None for r in edits)
@@ -121,7 +126,7 @@ def test_recover_note_after_partial_log_and_keep_analysis_separate(tmp_path):
     assert read_file_notes(target)[path.name] == exp.file_note(target)
     result = generate_report(path.parent.parent).read_text(encoding="utf-8")
     assert "legacy observation" in result
-    card = result.split('<article class="record">')[1].split("</article>")[0]
+    card = result.split('<article class="row file')[1].split("</article>")[0]
     assert "recorded at bench · legacy observation" in card
     assert "post-processing" not in card and "general event" not in card
 

@@ -104,7 +104,8 @@ class MainWindow(QMainWindow):
         file_card.body.addWidget(self.data_experiment)
         self.report_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Experiment-report")
         self.report_future = None
-        self.report_button = QPushButton("Generate experiment report", clicked=self._generate_report)
+        self.report_button = QPushButton("Export experiment report", clicked=self._generate_report)
+        self.report_button.setToolTip("Export report 1.0 and event logs to the selected experiment’s Reports folder")
         file_card.body.addWidget(self.report_button)
         self.data_filter = QLineEdit(placeholderText="Filter filenames, trial types or labels…")
         self.data_filter.textChanged.connect(self._filter_data_files)
@@ -780,17 +781,17 @@ class MainWindow(QMainWindow):
         exp = self.ws.experiment
         browse = self.stack.currentWidget() is self.data_page
         root = self.data_experiment.currentData() if browse else None
-        self.file_catalog.load(exp.folder(), exp.experiment_id, Path(root) if root else None, browse)
+        self.file_catalog.load(exp.folder(), exp.experiment_id, Path(root) if root else None, browse, exp.report_root())
 
     def _generate_report(self):
         if self.report_future is not None:
             return
         exp = self.ws.experiment
         selected = self.data_experiment.currentData()
-        root = Path(selected) if selected else exp.folder().parent
+        root = Path(selected) if selected else exp.report_root()
         name = self.data_experiment.currentText() if selected else exp.experiment_id
         self.report_button.setEnabled(False)
-        self.report_button.setText("Generating report…")
+        self.report_button.setText("Exporting report…")
         self.report_future = self.report_worker.submit(generate_report, root, media_index=exp.media_index(name),
                                                      experiment_name=name)
 
@@ -799,12 +800,18 @@ class MainWindow(QMainWindow):
             return
         job, self.report_future = self.report_future, None
         self.report_button.setEnabled(True)
-        self.report_button.setText("Generate experiment report")
+        self.report_button.setText("Export experiment report")
         try:
             path = job.result()
         except Exception as exc:
             QMessageBox.warning(self, "Experiment report", str(exc))
             return
+        if sys.platform == "win32":
+            from ..reports.file_action import register_windows_handler
+            try:
+                register_windows_handler()
+            except OSError as exc:
+                QMessageBox.warning(self, "Experiment report", f"Report saved. File selection in Explorer is unavailable.\n{exc}")
         self.statusBar().showMessage(f"Report saved · {path}", 15000)
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             QMessageBox.information(self, "Experiment report", f"Open the saved report:\n{path}")
@@ -824,7 +831,7 @@ class MainWindow(QMainWindow):
         self.data_files.clear()
         selected = self.viewer.file.path if self.viewer.file else None
         for folder, rows in groups.items():
-            if folder.parent != root or not rows:
+            if (folder == current and self.ws.experiment.report_root() != root) or not rows:
                 continue
             header = QListWidgetItem(f"{folder.name.split('__')[0]} · {len(rows)} files")
             header.setFlags(Qt.NoItemFlags)

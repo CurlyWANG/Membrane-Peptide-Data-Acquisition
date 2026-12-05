@@ -275,6 +275,7 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     import os
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
+    from lda.storage.report_files import journal_dir
     from lda.ui.panels.microscope import MicroscopePanel
     from lda.ui.theme import Theme
 
@@ -297,7 +298,7 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     media = ws.experiment.media_index().parent
     assert (media / "Cell1/Pipette-01/Cell1.tif").read_bytes() == photo.read_bytes()
     assert not (ws.experiment.folder() / "images" / "Cell1.tif").exists()
-    event = json.loads((original_folder / "events.jsonl").read_text().splitlines()[-1])
+    event = json.loads((journal_dir(original_folder) / "events.jsonl").read_text().splitlines()[-1])
     assert event["cell"] == "Cell1"
     assert event["pipette"] == 1
     assert event["recording"] is None
@@ -315,7 +316,7 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     panel.note.setText("Approached")
     panel.remember_context()
     panel._import(photo)
-    event = json.loads((ws.experiment.folder() / "events.jsonl").read_text().splitlines()[-1])
+    event = json.loads((journal_dir(ws.experiment.folder()) / "events.jsonl").read_text().splitlines()[-1])
     assert event["cell"] == "Cell2" and event["pipette"] == 2
     assert (media / "Cell2/Pipette-02/Cell2_E.coli_Pipette2_Approached.tif").is_file()
     import sqlite3

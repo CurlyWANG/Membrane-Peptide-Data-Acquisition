@@ -6,6 +6,8 @@ from pathlib import Path
 
 from nptdms import TdmsFile
 
+from .report_files import journal_dir, journal_lock, journal_paths, safe_name
+
 ACQUISITION_NOTE = "Acquisition file note"
 _NOTE_BYTES = ACQUISITION_NOTE.encode()
 
@@ -33,31 +35,33 @@ class NoteTarget:
     pipette: int
 
 
-def read_file_notes(target: NoteTarget) -> dict[str, str]:
+def read_file_notes(target: NoteTarget, root=None) -> dict[str, str]:
     notes = {}
     seen = set()
-    try:
-        stream = (target.path.parent / "events.jsonl").open("rb")
-    except FileNotFoundError:
-        return notes
-    with stream:
-        for line in stream:
-            if _NOTE_BYTES not in line and b'"Note"' not in line:
-                continue
-            try:
-                event = json.loads(line)
-            except (ValueError, UnicodeError):
-                continue
-            if not isinstance(event, dict) or event.get("type") not in (ACQUISITION_NOTE, "Note"):
-                continue
-            if event.get("experiment") != target.experiment or event.get("pipette") != target.pipette:
-                continue
-            event_id = event.get("id")
-            if event_id:
-                if event_id in seen:
-                    continue
-                seen.add(event_id)
-            apply_file_note(notes, event)
+    folder = target.path.parent
+    if root is None:
+        flat_root = folder.parent / safe_name(target.experiment)
+        root = flat_root if journal_dir(folder, flat_root).is_dir() else folder.parent
+    with journal_lock:
+        for path in journal_paths(folder, "events.jsonl", root):
+            with path.open("rb") as stream:
+                for line in stream:
+                    if _NOTE_BYTES not in line and b'"Note"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if not isinstance(event, dict) or event.get("type") not in (ACQUISITION_NOTE, "Note"):
+                        continue
+                    if event.get("experiment") != target.experiment or event.get("pipette") != target.pipette:
+                        continue
+                    event_id = event.get("id")
+                    if event_id:
+                        if event_id in seen:
+                            continue
+                        seen.add(event_id)
+                    apply_file_note(notes, event)
     return notes
 
 

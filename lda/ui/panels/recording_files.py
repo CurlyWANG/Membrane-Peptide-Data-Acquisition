@@ -35,8 +35,8 @@ class RecordingFiles(QObject):
         self.pending = None
         self.cache = {}
 
-    def load(self, current_folder, current_experiment, browse_folder=None, discover=False):
-        self.pending = (current_folder, current_experiment, browse_folder, discover)
+    def load(self, current_folder, current_experiment, browse_folder=None, discover=False, archive_root=None):
+        self.pending = (current_folder, current_experiment, browse_folder, discover, archive_root)
         self._start()
 
     def _start(self):
@@ -45,20 +45,30 @@ class RecordingFiles(QObject):
             self.future = self.worker.submit(self._read, *args)
             self.timer.start()
 
-    def _read(self, current, experiment, browse, discover):
-        root = browse or current.parent
-        experiments = {current.parent: experiment}
-        if discover and current.parent.parent.is_dir():
-            for manifest in current.parent.parent.glob("*/experiment.json"):
+    def _read(self, current, experiment, browse, discover, archive_root=None):
+        archive_root = archive_root or current.parent
+        root = browse or archive_root
+        experiments = {archive_root: experiment}
+        if discover and archive_root.parent.is_dir():
+            for manifest in archive_root.parent.glob("*/experiment.json"):
                 try:
                     info = json.loads(manifest.read_text(encoding="utf-8"))
                     experiments[manifest.parent] = info["experiment"]["id"]
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
         groups = {}
-        folders = {current} if root == current.parent else set()
+        folders = {current} if root == archive_root else set()
         if discover:
             folders.update(p.parent for p in root.glob("*/pipette.json"))
+            if (root / "experiment.json").is_file():
+                try:
+                    meta = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
+                    if meta.get("pipette_layout") == "siblings":
+                        for manifest in root.parent.glob("*/pipette.json"):
+                            if json.loads(manifest.read_text(encoding="utf-8")).get("experiment_id") == experiments.get(root):
+                                folders.add(manifest.parent)
+                except (OSError, ValueError):
+                    pass
             folders.update(path for path in root.glob("Pipette-*") if path.is_dir())
         folders.add(current)
         for folder in sorted(folders):
