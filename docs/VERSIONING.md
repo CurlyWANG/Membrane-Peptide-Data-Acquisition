@@ -10,7 +10,7 @@ LDA 的前三代由 LabVIEW 开发。第四代采用 Python 和 Qt，首个正�
 
 | 阶段 | 含义 | 能否用于正式实验 |
 |---|---|---|
-| `alpha` | 功能开发中，只在 Simulation 模式下测试过 | 不能 |
+| `alpha` | 功能开发中，预发布，可有仿真或局部真机验证，不代表完整硬件验收 | 不能 |
 | `beta` | 已通过 [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) 的全部真实硬件验收 | 可以小范围使用，同时用其他方式核对结果 |
 | `rc` | 候选正式版，只修 bug，不加功能 | 可以 |
 | 无后缀（如 `4.0.0`） | 正式版 | 可以 |
@@ -109,7 +109,8 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 5. 提交并打标签：
 
    ```
-   git add -A
+   git add -- <已审核的文件路径>
+   git diff --cached --stat
    git commit -m "4.0.0：一句话说明这一版做了什么"
    git tag -a v4.0.0 -m "LDA 4.0.0"
    ```
@@ -131,7 +132,7 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 
    最后的 `LDA` 是本地文件夹名，可以换成别的名字。
 3. 进入 `LDA` 文件夹，双击 `run_windows.bat`。第一次运行会创建 `.venv` 并安装依赖，需要联网，耗时几分钟。
-4. 以后更新：在程序文件夹里运行 `git pull`，然后启动程序。
+4. 以后更新：确认工作树无待保留的修改后，在程序文件夹里运行 `git pull --ff-only`，然后启动程序。
    - 要使用某个指定版本：`git switch --detach v4.0.0`；
    - 回到最新版本：`git switch main`。
 

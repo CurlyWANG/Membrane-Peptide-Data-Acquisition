@@ -1,7 +1,19 @@
 # LDA TDMS format
 
-One file per recording. Time of sample *k* in a file = (`start_sample` + *k*) / `sample_rate` seconds since
-monitoring started; `wf_start_time` / `start_time_estimate` give the wall-clock estimate of sample 0.
+One file per recording. For a contiguous recording at a known rate, stored row *k* is at
+(`start_sample` + *k*) / `sample_rate` seconds since monitoring started.
+Do not apply that equation to compacted rows after a recorded gap: check `gaps_json`, indices and row counts, and flag unknown alignment if it cannot be recovered.
+`wf_start_time` / `start_time_estimate` give a wall-clock estimate for the start of the file.
+
+<a id="sample-time"></a>
+
+### Checking a recording's time axis
+
+The recording interval is half-open, `[start_sample, end_sample)`. A marker's `sample` uses the monitoring session's coordinates. Its `file_sample` is relative to the physical file's start. An end marker may point just beyond the last stored sample. For a gap-free file with pre/post-record both zero, a 2 s protocol at 50 kS/s spans 100,000 samples. The protocol marker interval identifies the waveform when a recording also contains baseline or post-record data.
+
+Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored channel lengths. A writer-queue gap is recorded as `[absolute_start_sample, missing_sample_count]`. After such a gap, a marker's `file_sample` can differ from its row index in a stored channel.
+
+**Legacy and external TDMS in 4.1.0-alpha.5.** The Data viewer reads the root `sample_rate`, then uses a positive channel `wf_increment` (seconds per sample) when the root rate is missing. Without either, the reader substitutes 1 S/s and the viewer still labels the axis in seconds. Until the recording rate can be recovered, cite stored sample indices and label timing as unknown. This also applies to duration readouts and the time column in a viewer CSV export.
 
 ## Root properties
 | Property | Meaning |
@@ -11,7 +23,7 @@ monitoring started; `wf_start_time` / `start_time_estimate` give the wall-clock 
 | file_status | `incomplete` while writing (stays so after a crash); `completed` or `completed_with_issues` |
 | integrity | `ok`, `incomplete`, `data_lost`, `write_error` |
 | sample_rate, start_sample, end_sample, sample_count | sample bookkeeping (indices of the acquisition stream) |
-| recording_owner / recording_mode | `manual` / `protocol`; `continuous`, `timed`, `repeated`, `protocol` |
+| recording_owner / recording_mode | Owner is `manual` or `protocol`. Modes include `continuous`, `timed`, `repeated`, `segmented` (timed series), and `protocol`. |
 | simulated | true for Simulation data (also for NI MAX simulated devices) |
 | app_version, app_commit, app_commit_dirty, app_describe, app_commit_source | code that wrote the file (see docs/VERSIONING.md) |
 | calibration_json | `[[abs_sample or null, {channel_id: [scale, offset]}], ...]`: scaling in force from each sample on |

@@ -9,6 +9,10 @@ Version 4.0.0 is the first stable release of the Python and Qt rewrite, with TDM
 
 Complete the [hardware validation](docs/HARDWARE_VALIDATION.md) on the lab DAQ and amplifier before using that setup for experiments.
 
+## Documentation
+
+Start at [the documentation index](docs/README.md). For lab use see the [user guide](docs/USER_GUIDE.md); for maintenance see the [design specification](docs/DESIGN_SPEC.md). Report export is a **4.1.0 pre-release feature**, not part of the 4.0.0 stable tag. Historical local material is indexed in [legacy](legacy/README.md) and is not part of the public release.
+
 ## Get the code
 
 Public GitHub repository https://github.com/CurlyWANG/Membrane-Peptide-Data-Acquisition (no login needed to download):
@@ -34,14 +38,11 @@ Python 3.11–3.13 (not the macOS system Python 3.9). Tested versions: `requirem
 
 ## Daily use
 
-1. **Monitor** (F5) reads all inputs and plots them. It never creates files.
-2. **Arm output** before any voltage is applied. At start-up outputs are at their safe values and disarmed.
-3. **Record** (F9) saves to a new TDMS file until you click it again. Output is not affected.
-4. Output panel tabs: Bias, I–V, Step (EP), Cycle, Function, Custom (segment builder). Each protocol tab has
-   **Record with protocol**: on = a file covering exactly the protocol's samples; off = same waveform, no file.
-   If a manual recording is running, the protocol is marked inside it instead of opening a second file.
-5. **Stop all** (F12): stops the protocol, ends the recording, sets outputs to safe values, disarms.
-   Monitoring continues.
+1. In **Experiment**, set Experiment, Pipette, Trial type and Label. Check **Next file**.
+2. **Monitor** (F5) starts the input stream and live plots. Outputs start disarmed. Choose **Record** (F9) to save the input stream according to the mode in **Recording**. Recording alone leaves the output command unchanged.
+3. For a voltage protocol, check the output channel, preview, end value and **Save** checkbox, then arm the output. Use **Run** on the Quick Control panel you edited. The top **Run Protocol** button runs the Protocol Builder contents. Its arrow opens a menu that can run a saved protocol directly.
+4. With **Save** selected and no manual recording active, LDA creates a protocol recording including any configured pre- and post-record intervals. With **Save** cleared and no active recording, only the waveform runs. A manual recording already in progress receives the protocol markers and continues according to its own recording mode.
+5. **Stop all** (F12) requests a protocol and recording stop, disarms the outputs and queues their configured safe values. Monitoring continues. For the differences between Zero, Disarm, stopping a protocol and stopping monitoring, see the [operator guide](docs/USER_GUIDE.md#stop-actions).
 
 **Note** beside **Label** saves an acquisition note for the recording shown above the field.
 Press Enter or leave the field to save. Between recordings it targets the last file in the experiment.
@@ -51,7 +52,7 @@ pipette event log. Regenerating the experiment report displays the latest acquis
 Files: `<data folder>/<experiment>/Pipette-01__Program 38__150 mM KCl__DPhPC__Alamethicin 0.5 µM/0000-IV bare-000.tdms` (+ `pipette.json`, `../experiment.json`, and `.recording-order.sqlite` for numbering across restarts). Simulated files end in `-SIM` and default to `~/LDA-Data/Simulated`.
 Existing files are never overwritten.
 
-**Experiment report 1.0.** In **Data**, choose an experiment and click **Export experiment report**.
+**Experiment report 1.0 (4.1.0-alpha.4 and newer).** In **Data**, choose an experiment and click **Export experiment report**.
 The browser opens `<experiment>/Reports/experiment.html`. Acquisition and protocol logs are in
 `Reports/Logs/<pipette folder>/`. Exporting an older experiment relocates its original journals into the same archive.
 See the [report format and Windows workflow](docs/EXPERIMENT_REPORT_1.0.md).
@@ -61,7 +62,7 @@ New installations store settings, hardware profiles, protocols and logs in `~/Li
 
 ## Channels: which AI/AO is what
 
-Hardware (left bar; stop monitoring first) opens the configuration:
+Stop monitoring and open **Devices → Hardware profile and channels…** to configure the rig:
 - **Device**: backend (Simulation or NI-DAQmx), Scan, device name (e.g. Dev1), sampling rate.
 - **Inputs**: one row per analog input. *Name* is free text. *Physical* is the DAQ terminal (ai0…).
   *Role* says what the signal is (Voltage, Current, Position, Custom): it sets the V/I label and which
@@ -97,15 +98,14 @@ engine. A separate thread writes TDMS. The UI only reads copies.
 AO is a continuous stream clocked by the AI sample clock, written a fixed **lead time** ahead (default 250 ms,
 Hardware configuration). Protocol samples are placed at known AO indices, so protocol start/end sample numbers
 are exact by construction and recordings can be cut to exactly those samples. Consequences:
-- manual bias changes and Stop take effect up to one lead time later;
-- samples already sent to the device always play out (Stop All additionally stops the tasks and writes safe
-  values statically);
+- while the DAQ stream is running, queued AO samples can still play after a bias change, Disarm or F12. The configured lead is a buffering parameter. Measure the physical output latency on the rig;
+- stopping **Monitoring** ends the tasks and attempts a static write of each configured safe value. If the write cannot be confirmed, LDA reports **Safe output not confirmed**;
 - on NI hardware the AI↔AO relationship is **unverified** until the loopback test passes; every file stores
   `sync_method` and `sync_status`.
 
 ## Known limitations (current version)
 - The PCI-6281 samples AI channels sequentially. Recordings retain the multiplexing skew between channels.
-- Legacy LDA V3 TDMS layout is unknown: such files open generically in the Data viewer; no dedicated adapter yet.
+- Legacy LDA V3 TDMS files open in the generic Data viewer. In 4.1.0-alpha.5 a channel missing both a root sampling rate and a valid waveform increment falls back to 1 S/s. Treat its displayed seconds and time-based exports as unverified until the acquisition rate is established. See [TDMS timing and sample indices](docs/DATA_FORMAT.md#sample-time).
 - Camera (Windows): start NIS-Elements F, enable Live, then click **Microscope → NIS Live**.
   Keep NIS open and unminimized. The panel displays a read-only window preview; click again to stop it. Use the native NIS exposure controls and **Auto** to save TIFFs.
   On 64-bit Windows, install the cursor-free preview dependency with

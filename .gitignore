@@ -21,3 +21,10 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Private development artifacts; docs/ and legacy/README.md remain tracked.
+/legacy/private/
+/Claude outputs/
+/Nanolipid Tube-015 实验报告.html
+/tools/npa_report/
+/tools/test_nikon_twain.py
