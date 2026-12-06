@@ -36,9 +36,9 @@ class ChannelRef:
 
 
 class RecordingFile:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, stream=None):
         self.path = Path(path)
-        self._f = TdmsFile.open(str(self.path))
+        self._f = TdmsFile.open(stream if stream is not None else str(self.path))
         self.props = dict(self._f.properties)
         self.is_lda = self.props.get("schema") == SCHEMA
         self.rate = float(self.props.get("sample_rate", 0) or 0)
@@ -79,6 +79,10 @@ class RecordingFile:
         return str(self.props.get("file_status", "unknown" if self.is_lda else "external"))
 
     @property
+    def incomplete_segment(self):
+        return self._f.file_status.incomplete_final_segment
+
+    @property
     def simulated(self) -> bool:
         return bool(self.props.get("simulated", False))
 
@@ -103,6 +107,27 @@ class RecordingFile:
         if axis not in group:
             return None
         return group["Elapsed"][:], group[axis][:]
+
+    def stage_changes(self):
+        """Yield measured transitions within a continuous reader session."""
+        if not self.props.get("xe_stage_count"):
+            return
+        group = self._f["XE Stage"]
+        times = group["Unix time"][:]
+        sessions = group["Reader session"][:] if "Reader session" in group else [None] * len(times)
+        statuses = group["Status"][:]
+        for channel, axis in (("Z", "Motor Z"), ("Piezo Z", "Piezo Z")):
+            if channel not in group:
+                continue
+            previous = session = None
+            for stamp, value, reader, status in zip(times, group[channel][:], sessions, statuses):
+                if reader != session:
+                    previous, session = None, reader
+                if not (np.isfinite(stamp) and np.isfinite(value)) or (channel == "Z" and status != "decoded"):
+                    continue
+                if previous is not None and previous != value:
+                    yield float(stamp), axis, previous, value
+                previous = value
 
     def channel(self, key: str) -> ChannelRef:
         for c in self.channels:
@@ -148,6 +173,8 @@ class RecordingFile:
         step = max(per, (chunk // per) * per)
         while pos < end:
             seg = self.read(ref, pos, min(pos + step, end))
+            if seg.size == 0:
+                raise EOFError(f"Unreadable channel {ref.key} at sample {pos}")
             m = seg.size // per
             if m:
                 body = seg[:m * per].reshape(m, per)
@@ -162,6 +189,34 @@ class RecordingFile:
                 val_out.append(np.array([tail.min(), tail.max()]))
             pos += seg.size
         return np.concatenate(idx_out), np.concatenate(val_out)
+
+    def legacy_stream_envelope(self, ref: ChannelRef, bins: int):
+        """Read raw legacy channel chunks up to the shared endpoint of a truncated file.
+
+        Random slices can straddle a missing final chunk in npTDMS. Its sequential
+        reader yields complete chunks and the actual tail without padding.
+        """
+        if not ref.length:
+            return np.empty(0), np.empty(0)
+        per = (ref.length + bins - 1) // bins
+        starts = np.arange(0, ref.length, per)
+        low, high = np.full(len(starts), np.inf), np.full(len(starts), -np.inf)
+        pos = 0
+        for block in self._f[ref.group][ref.name].data_chunks():
+            values = block[:min(len(block), ref.length - pos)]
+            if not len(values):
+                continue
+            # Split this chunk wherever it crosses an output bin boundary.
+            split = np.r_[0, np.arange(per - pos % per, len(values), per, dtype=int)]
+            idx = (pos + split) // per
+            low[idx] = np.minimum(low[idx], np.minimum.reduceat(values, split))
+            high[idx] = np.maximum(high[idx], np.maximum.reduceat(values, split))
+            pos += len(values)
+            if pos == ref.length:
+                break
+        if pos != ref.length:
+            raise EOFError(f"{ref.key}: read {pos} of {ref.length} samples")
+        return np.repeat(starts, 2), np.column_stack((low, high)).ravel()
 
     def export_csv(self, path: Path, refs: list[ChannelRef], start: int, end: int,
                    chunk: int = 500_000) -> int:

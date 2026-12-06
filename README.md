@@ -53,7 +53,7 @@ Files: `<data folder>/<experiment>/Pipette-01__Program 38__150 mM KCl__DPhPC__Al
 Existing files are never overwritten.
 
 **Experiment report 1.0 (4.1.0-alpha.4 and newer).** In **Data**, choose an experiment and click **Export experiment report**.
-The browser opens `<experiment>/Reports/experiment.html`. Acquisition and protocol logs are in
+The browser opens `<experiment>/Reports/<experiment name> Report.html`. Acquisition and protocol logs are in
 `Reports/Logs/<pipette folder>/`. Exporting an older experiment relocates its original journals into the same archive.
 See the [report format and Windows workflow](docs/EXPERIMENT_REPORT_1.0.md).
 

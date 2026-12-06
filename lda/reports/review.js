@@ -19,6 +19,8 @@ const reportLanguage = (() => {
     }
   }
   try { if (localStorage.getItem(preference) === 'en') picker.value = 'en'; } catch {}
+  const kpiLabels = ['Pipettes','Cells','TDMS files','IV / EP / DT','Recorded duration','Photos','Processing saves','Items to verify'];
+  document.querySelectorAll('.kpi > span').forEach((el,i) => { el.dataset.en = kpiLabels[i]; });
   change();
   picker.addEventListener('change', () => {
     change();
@@ -31,6 +33,11 @@ const reportLanguage = (() => {
     apply(el, attribute);
   };
 })();
+for (const thumb of document.querySelectorAll('.photo-thumb')) {
+  const image = document.getElementById(thumb.hash.slice(1))?.querySelector('img');
+  if (image) thumb.append(image.cloneNode());
+}
+const inNotebook = Boolean(document.getElementById('lnb-shim'));
 const phrase = (zh, en) => ({zh, en});
 
 (() => {
@@ -44,21 +51,28 @@ const phrase = (zh, en) => ({zh, en});
     status.classList.add('issue');
     storageAvailable = false;
   }
-  try {
-    const saved = localStorage.getItem(key);
-    if (saved !== null) {
-      const parsed = JSON.parse(saved);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error();
-      draft = parsed;
-      reportLanguage(status, phrase('已载入此浏览器的草稿', 'Draft loaded from this browser'));
-    } else {
-      const probe = key + '.probe';
-      localStorage.setItem(probe, '1');
-      localStorage.removeItem(probe);
-      reportLanguage(status, phrase('草稿自动保存在此浏览器', 'Drafts autosave in this browser'));
+  if (!inNotebook) {
+    try {
+      const oldPath = new URL('experiment.html', location.href).pathname;
+      const oldKey = 'lda.report.v1.' + document.documentElement.dataset.draftKey + '.' + oldPath;
+      const keys = [key, oldKey, document.documentElement.dataset.legacyDraft].filter(Boolean);
+      const existing = keys.find(k => localStorage.getItem(k) !== null);
+      const saved = existing ? localStorage.getItem(existing) : null;
+      if (saved !== null) {
+        const parsed = JSON.parse(saved);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error();
+        draft = parsed;
+        if (existing !== key) localStorage.setItem(key, saved);
+        reportLanguage(status, phrase('已载入此浏览器的草稿', 'Draft loaded from this browser'));
+      } else {
+        const probe = key + '.probe';
+        localStorage.setItem(probe, '1');
+        localStorage.removeItem(probe);
+        reportLanguage(status, phrase('草稿自动保存在此浏览器', 'Drafts autosave in this browser'));
+      }
+    } catch {
+      warn(phrase('草稿存储不可用 · 本页修改仅临时保留', 'Browser storage unavailable · Edits last only for this session'));
     }
-  } catch {
-    warn(phrase('草稿存储不可用 · 本页修改仅临时保留', 'Browser storage unavailable · Edits last only for this session'));
   }
   function reflect(field) {
     if (field.tagName === 'SELECT') field.dataset.mark = field.value;
@@ -80,7 +94,7 @@ const phrase = (zh, en) => ({zh, en});
     field.addEventListener(field.tagName === 'SELECT' ? 'change' : 'input', () => {
       draft[name] = field.value;
       reflect(field);
-      if (!storageAvailable) return;
+      if (inNotebook || !storageAvailable) return;
       try {
         const latest=JSON.parse(localStorage.getItem(key) || '{}');
         draft={...latest,[name]:field.value};
@@ -98,15 +112,43 @@ const phrase = (zh, en) => ({zh, en});
     if (target.matches('details.pip')) target.open = true;
     const pip = target.closest('details.pip');
     if (pip) pip.open = true;
-    if (target.matches('.row.hidden')) document.querySelector('#tl [data-f="全部"]').click();
+    if (target.closest('.row.hidden')) document.querySelector('#tl [data-f="全部"]').click();
   }
   document.addEventListener('click', event => {
     const link = event.target.closest('a[href^="#"]');
     if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const target = document.getElementById(link.getAttribute('href').slice(1));
     reveal(target);
+    const row = target?.closest('.row');
+    if (row) {
+      activeEvent?.classList.remove('on');
+      activeEvent = railLinks.get(row.id);
+      activeEvent?.classList.add('on');
+      row.animate([{backgroundColor:'#fff1c0'}, {backgroundColor:'transparent'}], {duration:900});
+    }
+    if (target?.id === 'npa-help') target.open = true;
     if (target?.id === 'experiment-conclusion') target.focus({preventScroll:true});
   });
+  const railLinks = new Map();
+  for (const link of document.querySelectorAll('.experiment-line')) {
+    const id = link.hash.slice(1);
+    if (!railLinks.has(id)) railLinks.set(id, link.parentElement);
+  }
+  let activeEvent;
+  const visibleRows = new Set();
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) visibleRows.add(entry.target);
+      else visibleRows.delete(entry.target);
+    }
+    const first = [...visibleRows].sort((a,b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+    if (first && railLinks.has(first.id)) {
+      activeEvent?.classList.remove('on');
+      activeEvent = railLinks.get(first.id);
+      activeEvent.classList.add('on');
+    }
+  }, {rootMargin:'-12% 0px -55% 0px'});
+  document.querySelectorAll('.rows .row').forEach(row => observer.observe(row));
   const here = document.getElementById(location.hash.slice(1));
   if (here) {
     reveal(here);
@@ -131,7 +173,32 @@ const phrase = (zh, en) => ({zh, en});
   }
   positionLog();
   media.addEventListener('change',positionLog);
+  const toggle = byId('show-processing-log');
+  // Notebook 1.6.1 installs its own inline host and toggle listeners.
+  const inline = inNotebook ? null : node('div', '', 'inline-processing');
+  if (inline) {
+    inline.id = 'inline-processing';
+    inline.hidden = true;
+    inline.setAttribute('role', 'region');
+    inline.setAttribute('aria-labelledby', toggle.id);
+    byId('proc').querySelector('.proc-heading').after(inline);
+    toggle.setAttribute('aria-controls', inline.id);
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.onclick = () => {
+      if (inline.hidden) setLog('experiment');
+      placeInline(inline.hidden);
+    };
+  }
+  function placeInline(open) {
+    if (!inline || open === !inline.hidden) return;
+    const scroll = logList.scrollTop;
+    inline.hidden = !open;
+    (open ? inline : byId('processing-panel')).append(logList);
+    logList.scrollTop = scroll;
+    toggle.setAttribute('aria-expanded', String(open));
+  }
   function setLog(mode) {
+    if (mode === 'processing') placeInline(false);
     for (const key of ['experiment','processing']) {
       byId(key+'-panel').hidden = key !== mode;
       byId(key+'-tab').setAttribute('aria-pressed', String(key === mode));
@@ -150,7 +217,6 @@ const phrase = (zh, en) => ({zh, en});
       target.setAttribute('aria-current','true'); target.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
     else logBox.scrollIntoView({block:'nearest'});
   }
-  byId('show-processing-log').onclick = () => jumpToLog();
   for (const row of document.querySelectorAll('details.pip .row.file')) {
     sourceRows.set(row.dataset.origin,row);
   }
@@ -304,8 +370,9 @@ const phrase = (zh, en) => ({zh, en});
       for(const [key,value] of Object.entries(e.parameters)) dl.append(node('dt',key),node('dd',JSON.stringify(value)));
       box.append(dl);
     }
+    if(e.detail) box.append(node('div',e.detail));
     if(e.note) box.append(node('div',e.note));
-    box.append(node('small',phrase('事件 ID '+e.id,'Event ID '+e.id)));
+    box.append(node('small', e.time), node('small',phrase('事件 ID '+e.id,'Event ID '+e.id)));
     detail.append(box);return detail;
   }
   function renderResults(events) {
@@ -349,30 +416,63 @@ const phrase = (zh, en) => ({zh, en});
         link.dataset.npaBadge=''; flags.append(link);
       }
     }
+    const historical = Number(byId('proc').dataset.historyCount);
     byId('npa-count').textContent=saves.length;
-    reportLanguage(document.querySelector('nav a[href="#proc"]'),phrase('处理与分析 · '+saves.length,'Processing & analysis · '+saves.length));
-    reportLanguage(byId('result-summary'),phrase(groups.size+' 个来源 · '+saves.length+' 次保存',
-      groups.size+(groups.size===1?' source · ':' sources · ')+saves.length+(saves.length===1?' save':' saves')));
+    byId('proc-nav-count').textContent=saves.length;
+    const outputs = saves.reduce((n,e) => n + e.outputs.length, 0);
+    reportLanguage(byId('result-summary'),phrase(
+      groups.size+' 个来源 · '+saves.length+' 次保存 · '+outputs+' 个输出 · '+historical+' 条历史判读',
+      groups.size+' sources · '+saves.length+' saves · '+outputs+' outputs · '+historical+' historical classifications'));
+  }
+  function eventResult(e) {
+    const p = e.parameters || {};
+    if (Number.isFinite(p.start_time) && Number.isFinite(p.end_time)) {
+      return number.format(p.start_time)+'–'+number.format(p.end_time)+' s';
+    }
+    if (Number.isFinite(p.cutoff_hz)) {
+      const f = p.cutoff_hz;
+      return (f >= 1000 ? number.format(f/1000)+' kHz' : number.format(f)+' Hz');
+    }
+    const info = e.output_info?.[0];
+    if (info && Number.isFinite(info.span_s)) return number.format(info.span_s)+' s';
+    return Object.entries(p).filter(([,v]) => ['number','string','boolean'].includes(typeof v))
+      .slice(0,2).map(([k,v]) => k+'='+v).join(' · ');
   }
   function renderLog(events) {
     const selected=logList.querySelector('[aria-current]')?.id;
     const expanded=new Set([...logList.querySelectorAll('[aria-expanded="true"]')].map(a=>a.parentElement.id));
+    const focused = document.activeElement?.closest('.process-line')?.parentElement.id;
     const scroll=logList.scrollTop;
     logList.replaceChildren();
-    let day='';
-    for(const e of events) {
-      const [date,clock]=dateTime(e);
-      if(date!==day) {logList.append(node('li',date,'log-day'));day=date;}
+    const zone = document.documentElement.dataset.experimentZone;
+    const options = zone ? {timeZone:zone} : {};
+    const dayFormat = new Intl.DateTimeFormat('zh-CN', {...options, year:'numeric', month:'2-digit', day:'2-digit'});
+    const minute = new Intl.DateTimeFormat('en-GB', {...options, hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+    let day = '';
+    for (const e of [...events].reverse()) {
+      const instant = new Date(e.time);
+      const offsetDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(e.time);
+      const date = !zone && offsetDate ? e.time.slice(0,10) : dayFormat.format(instant);
+      if (date !== day) { logList.append(node('li', date, 'log-day')); day = date; }
       const li=node('li','','process-event');li.id='event-'+e.id;li.tabIndex=-1;
       const isSave=e.kind==='save';
       const line=isSave ? anchor('','save-'+e.id,'process-line') : node('button','','process-line');
       const row=e.raw && rowFor(e.raw);
-      const ref=row ? row.dataset.pip+'/'+nameOf(e.raw).split(/[- ]/)[0] : nameOf(e.raw || e.source);
-      const title=actionText(e,ref);
-      const dot=node('span','','ld');dot.setAttribute('aria-hidden','true');
-      const clockNode=node('time',clock,'lt');clockNode.dateTime=e.time;
-      line.append(clockNode,dot,node('span',title,'lx'));
-      reportLanguage(line,actionText(e,nameOf(isSave?e.outputs[0]:e.source)),'title');
+      const source = nameOf(e.source || e.raw);
+      const files = isSave ? e.outputs.map(nameOf).join('、') : source;
+      const subject = e.kind === 'process' && e.note ? e.note : files;
+      const result = eventResult(e);
+      const body = node('span', '', 'lnb-event-body');
+      const action = actionText(e);
+      body.append(node('span', action, 'lnb-event-action'));
+      if (result) body.append(' · ',node('span',result));
+      if (row?.dataset.pip) body.append(' · ',node('span',row.dataset.pip));
+      if (subject) body.append(' · ',node('span',subject,'event-subject'));
+      const clockNode=node('time',!zone && offsetDate ? e.time.slice(11,16) : minute.format(instant));
+      clockNode.dateTime=e.time;
+      clockNode.title=e.time;
+      line.title=[e.time, files, source !== files ? source : '', e.detail, e.note].filter(Boolean).join(' · ');
+      line.append(body, clockNode);
       li.dataset.kind=e.kind; li.append(line);
       if(!isSave) {
         line.type='button';
@@ -388,7 +488,9 @@ const phrase = (zh, en) => ({zh, en});
       if(li.id===selected) li.setAttribute('aria-current','true');
       logList.append(li);
     }
+    if (!events.length && !inNotebook) logList.append(node('li', phrase('暂无处理事件。','No processing events.'), 'log-empty'));
     byId('proc-event-count').textContent=events.length;
+    if (focused) byId(focused)?.querySelector('.process-line')?.focus({preventScroll:true});
     logList.scrollTop=scroll;
   }
   function paint() {
@@ -410,15 +512,25 @@ const phrase = (zh, en) => ({zh, en});
   if(location.hash.startsWith('#event-')) setLog('processing');
   if(location.hash.startsWith('#event-') || location.hash.startsWith('#save-')) byId(location.hash.slice(1))?.scrollIntoView();
   function sync() {
-    if (pending || location.protocol !== 'file:') return;
+    if (inNotebook || pending || location.protocol !== 'file:') return;
     pending = true;
     const script = document.createElement('script');
     script.src = byId('processing-records-url').dataset.src+'?t='+Date.now();
     script.onload = script.onerror = () => { pending=false; script.remove(); };
     document.head.append(script);
   }
+  const identity = JSON.parse(byId('report-location').textContent);
+  if (location.protocol === 'file:') {
+    const parts = location.pathname.split('/').map(decodeURIComponent);
+    const inPlace = parts.at(-2) === 'Reports' && parts.at(-3) === identity.folder;
+    for (const el of document.querySelectorAll('[data-detached-file]')) {
+      if (el.id === 'processing-records-url') el.dataset.src = inPlace ? 'Processing/results.js' : el.dataset.detachedFile;
+      else if (!inPlace) el.href = el.dataset.detachedFile;
+
+    }
+  }
   const launch=byId('npa-launch');
-  if(launch && location.protocol==='file:' && /Mac/.test(navigator.platform)){
+  if(launch && (inNotebook || (location.protocol==='file:' && /Mac/.test(navigator.platform)))){
     launch.hidden=false; byId('npa-help').hidden=false;
     const uri=new URL('lda-report-v1://open');
     uri.searchParams.set('report',location.href.split('#')[0]); launch.href=uri.href;
@@ -426,15 +538,25 @@ const phrase = (zh, en) => ({zh, en});
   byId('npa-sync').addEventListener('click',sync);
   window.addEventListener('focus',sync);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();});
-  if(location.protocol==='file:'){sync();setInterval(()=>{if(!document.hidden)sync();},10000);}
+  if(!inNotebook && location.protocol==='file:'){sync();setInterval(()=>{if(!document.hidden)sync();},10000);}
 })();
 for (const button of document.querySelectorAll('.filters button')) {
   button.onclick = () => {
     for (const other of document.querySelectorAll('.filters button')) other.classList.toggle('on',other===button);
     const f=button.dataset.f;
     for(const row of document.querySelectorAll('.rows .row')){
-      row.classList.toggle('hidden',!(f==='全部'||row.dataset.type===f||(f==='有备注' && row.classList.contains('has-note'))||(f==='已处理' && row.classList.contains('has-analysis'))));
+      row.classList.toggle('hidden',!(f==='全部'||row.dataset.type===f||(f==='HL' && row.classList.contains('hl'))||(f==='FLAG' && row.dataset.verify==='true')||(f==='有备注' && row.classList.contains('has-note'))||(f==='已处理' && row.classList.contains('has-analysis'))));
       if(f!=='全部'&&!row.classList.contains('hidden')) row.closest('details').open=true;
     }
   };
 }
+
+let closedForPrint = [];
+window.addEventListener('beforeprint', () => {
+  closedForPrint = [...document.querySelectorAll('details.pip:not([open]), details.file-notes:not([open])')];
+  closedForPrint.forEach(el => { el.open = true; });
+});
+window.addEventListener('afterprint', () => {
+  closedForPrint.forEach(el => { el.open = false; });
+  closedForPrint = [];
+});

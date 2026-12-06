@@ -9,6 +9,7 @@ METADATA_SCHEMA: dict[str, list[tuple[str, str, bool]]] = {
     "experiment": [("id", "Experiment ID", True), ("date", "Date", True),
                    ("operator", "Operator", True), ("notes", "Notes", True)],
     "pipette": [("program", "Pipette program", True), ("number", "Pipette number", False),
+                ("bare_resistance_mohm", "Bare pipette resistance (MΩ)", False),
                 ("resistance", "Resistance (MΩ)", False), ("size", "Size", False),
                 ("notes", "Notes", False)],
     "electrolyte": [("composition", "Composition", True), ("concentration", "Concentration", True),

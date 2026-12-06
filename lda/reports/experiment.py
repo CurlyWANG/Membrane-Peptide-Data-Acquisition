@@ -16,10 +16,14 @@ from urllib.parse import quote
 
 import numpy as np
 
-from ..analysis.resistance import step_resistance
+from .observations import collect_recording, link_formation_markers
 from ..storage.tdms_reader import RecordingFile
 from ..storage.file_notes import apply_file_note
-from ..storage.report_files import REPORTS, archive_legacy, journal_dir, journal_paths
+from ..storage.report_files import REPORTS, safe_name, archive_legacy, journal_dir, journal_paths
+from ..storage.recording_paths import pipette_number, recording_paths
+from .curation import read_curation
+from .legacy import inspect_legacy, tiff_photo
+from .file_action import report_json
 from .language import Phrase, h, ui
 from .layout import render_page
 
@@ -34,7 +38,7 @@ def link(path, output, label=None):
         url = quote(rel, safe="/")
     except ValueError:  # Windows paths on different drives
         url = path.resolve().as_uri()
-    return f'<a href="{h(url)}">{label}</a>'
+    return f'<a href="{h(url)}" data-detached-file="{h(path.resolve().as_uri())}">{label}</a>'
 
 
 def read_object(path, issues):
@@ -74,7 +78,10 @@ def waveform(rec, channels):
     """Stack voltage and current envelopes with the fixed 1.0 colors."""
     paths, descriptions = [], []
     for lane, ch in enumerate(channels):
-        x, y = rec.envelope(ch, 0, ch.length, 160, chunk=250_000)
+        if not rec.is_lda and rec.incomplete_segment:
+            x, y = rec.legacy_stream_envelope(ch, 160)
+        else:
+            x, y = rec.envelope(ch, 0, ch.length, 160, chunk=250_000)
         if not len(y) or not np.isfinite(y).any():
             continue
         if len(x) > 1 and x[0] == x[1]:
@@ -85,7 +92,8 @@ def waveform(rec, channels):
         if not valid.any():
             continue
         lo, hi = float(low[valid].min()), float(high[valid].max())
-        color = "#1F5FC8" if str(ch.props.get("role") or ch.name).lower() == "voltage" else "#8E35CF"
+        role = str(ch.props.get("role") or ch.name).lower()
+        color = "#1F5FC8" if role == "voltage" or (role != "current" and lane == 0) else "#8E35CF"
         band = 48 / len(channels)
         def point(i, value):
             level = (value-lo)/(hi-lo) if hi > lo else 0.5
@@ -107,70 +115,47 @@ def waveform(rec, channels):
             f'<title>{label}</title>{"".join(paths)}</svg>'), descriptions
 
 
-def measured_result(rec, trial, by_role):
-    if trial == "EP":
-        voltage = by_role.get("voltage")
-        if voltage and voltage.unit == "mV":
-            for mark in rec.markers:
-                if mark.get("kind") != "event" or mark.get("label") != "Membrane breakdown":
-                    continue
-                sample = mark.get("sample")
-                if isinstance(sample, int) and 0 <= sample - rec.start_sample < voltage.length:
-                    idx = sample - rec.start_sample
-                    value = rec.read(voltage, idx, idx+1)[0]
-                    if np.isfinite(value):
-                        return Phrase(f"现场标记击穿 · {value:.3g} mV", f"Marked breakdown · {value:.3g} mV")
-    if trial == "IV":
-        current = by_role.get("current")
-        command = next((c for c in rec.channels if c.group == "Command" and c.unit == "mV"), None)
-        if current and current.unit == "pA" and command and current.rate == command.rate:
-            end = min(current.length, command.length)
-            start = max(0, end-int(1.5*current.rate))
-            v = rec.read(command, start, end)
-            raw = rec.read(current, start, end, physical=False)
-            limit = float(current.props.get("hw_range", 0) or 0)
-            if limit and len(v) and np.isfinite(v).all() and np.isfinite(raw).all():
-                result = step_resistance(v, rec.read(current, start, end), current.rate,
-                                         saturated=bool(np.any(np.abs(raw) >= 0.999*limit)))
-                if result.valid and np.isfinite(result.resistance_gohm):
-                    return Phrase(f"末阶跃电阻估计 · {result.resistance_gohm:.3g} GΩ",
-                                  f"Final step resistance estimate · {result.resistance_gohm:.3g} GΩ")
-    return ""
-
-
-def recording(path, output, root, indices, issues, note):
+def recording(path, output, root, indices, issues, note, correction, zone):
     origin = Path(os.path.relpath(path, root)).as_posix()
     item = dict(id="f-"+stable_id(origin), origin=origin, filename=path.name, link=link(path, output),
-                note=note, trial="", stamp="", meta=[], spark="", cells=set(), lipid="", sim=None, metrics=[], estimate="")
+                note=note or "", trial="", stamp="", meta=[], spark="", cells=set(), lipid="", sim=None, metrics=[], estimate="")
     try:
-        with RecordingFile(path) as rec:
+        # Opening the main stream explicitly bypasses empty or stale NI sidecar indexes.
+        with path.open("rb") as stream, RecordingFile(path, stream=stream) as rec:
             if not rec.channels and not rec.is_lda:
                 raise ValueError("No readable numeric TDMS channels")
+            if not rec.is_lda:
+                item["meta"].append(f"{path.stat().st_size/1e6:.3g} MB")
+                channels = inspect_legacy(rec, item, note, correction, zone, issues)
+                item["spark"], item["metrics"] = waveform(rec, channels)
+                return item
             md = rec.json_prop("metadata_json", {}) or {}
             media = md.get("media") or {}
             if media.get("index"):
                 indices.add((path.parent / media["index"]).resolve())
-            if media.get("cell"):
-                item["cells"].add(str(media["cell"]))
+            if media.get("cell") and int(rec.props.get("series_file", 1)) == 1:
+                item["initial_cell"] = str(media["cell"])
+                item["cells"].add(item["initial_cell"])
+            item["pipette_metadata"] = md.get("pipette") or {}
             item["cells"].update(str(m["label"]) for m in rec.markers if m.get("kind")=="cell" and m.get("label"))
             item.update(lipid=(md.get("lipid") or {}).get("type", ""), sim=rec.simulated if rec.is_lda else None,
                         trial=str(rec.props.get("trial_type") or ""), stamp=str(rec.props.get("start_time_estimate") or ""))
             channels = [c for c in rec.channels if c.group=="Raw" and c.length and c.rate>0]
-            if not rec.is_lda:
-                channels = [c for c in rec.channels if c.length and c.rate>0]
             duration = max((c.length/c.rate for c in channels), default=0)
             item["duration"] = duration
             item["meta"] = [f"{duration:.3g} s", f"{path.stat().st_size/1e6:.3g} MB"]
             if rec.rate:
-                item["meta"].append(f"{rec.rate/1000:g} kHz")
+                item["rate_label"] = f"{rec.rate/1000:g} kHz"
+                item["meta"].append(item["rate_label"])
             if rec.props.get("trial_label"):
-                item["meta"].append(str(rec.props["trial_label"]))
+                item["trial_label"] = str(rec.props["trial_label"])
+                item["meta"].append(item["trial_label"])
             integrity = str(rec.props.get("integrity", ""))
             if rec.status in ("completed", "external") and integrity in ("ok", ""):
                 by_role = {str(c.props.get("role") or c.name).lower(): c for c in channels}
                 selected = [by_role[k] for k in ("voltage", "current") if k in by_role] or channels[:2]
                 item["spark"], item["metrics"] = waveform(rec, selected)
-                item["estimate"] = measured_result(rec, item["trial"], by_role)
+                collect_recording(rec, item, by_role)
             else:
                 issues.append(f"{path.name} · {rec.status} {integrity} {rec.props.get('issues', '')}".strip())
                 item["meta"].append(rec.status)
@@ -230,7 +215,7 @@ def photo_preview(path):
     return f'<img class="photo" loading="lazy" alt="{h(path.name)}" src="data:image/jpeg;base64,{url}">'
 
 
-def media_rows(indices, experiment, output, issues):
+def media_rows(indices, experiment, output, issues, discovered):
     rows = []
     seen = set()
     for index in sorted(indices):
@@ -244,21 +229,40 @@ def media_rows(indices, experiment, output, issues):
                                     "AND kind IN ('photo','video') ORDER BY start_time, path", (experiment,))
                 for kind, stored, pipette, cell, when in result:
                     path = (index.parent / stored).resolve()
-                    key = path, pipette, cell, kind
+                    key = path, kind
                     if key in seen:
                         continue
                     seen.add(key)
-                    preview = ""
+                    preview, ome = "", None
                     if not path.is_file():
                         issues.append(Phrase(f"{path.name} · 媒体文件缺失",
                                              f"{path.name} · Missing media file"))
+                    elif kind == "photo" and path.suffix.lower() in (".tif", ".tiff"):
+                        preview, ome = tiff_photo(path, issues)
                     elif kind == "photo":
                         preview = photo_preview(path)
-                    rows.append(dict(pipette=pipette, cell=str(cell or ""), kind=kind, name=path.name,
-                                     link=link(path, output), preview=preview, time=when))
+                    rows.append(dict(path=path, pipette=pipette, cell=str(cell or ""), kind=kind, name=path.name,
+                                     link=link(path, output), preview=preview, time=when or ome, source="Index" if when else "OME" if ome else ""))
         except (sqlite3.Error, OSError) as exc:
             issues.append(f"{index} · {exc}")
+    new_rows = []
+    for path, pipette, cell in discovered:
+        key = path.resolve(), "photo"
+        if key in seen:
+            continue
+        seen.add(key)
+        preview, when = tiff_photo(path, issues)
+        new_rows.append(dict(path=path, pipette=pipette, cell=cell, kind="TIFF", name=path.name,
+                             link=link(path, output), preview=preview, time=when, source="OME" if when else ""))
+    # Indexed photos retain their original anchors. Unindexed photos follow in acquisition order.
+    rows.extend(sorted(new_rows, key=lambda m: (m["time"] or "~", m["name"])))
     return rows
+
+
+def tiffs(directory):
+    if directory.is_dir():
+        yield from (p for p in sorted(directory.rglob("*")) if p.suffix.lower() in (".tif", ".tiff")
+                    and not p.name.startswith(".") and p.is_file())
 
 
 def experiment_folders(root, md, name):
@@ -281,17 +285,34 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
     root = Path(root).resolve()
     if not root.is_dir():
         raise ValueError(f"找不到实验目录 · {root}")
-    output = Path(output).resolve() if output else root / REPORTS / "experiment.html"
-    if output.suffix.lower() != ".html":
-        raise ValueError("报告输出需要 .html 扩展名")
     issues = []
     md = read_object(root / "experiment.json", issues) if (root / "experiment.json").exists() else {}
     name = str(experiment_name or md.get("experiment", {}).get("id") or root.name)
+    canonical = root / REPORTS / (safe_name(name) + " Report.html")
+    output = Path(output).resolve() if output else canonical
+    if output.suffix.lower() != ".html":
+        raise ValueError("报告输出需要 .html 扩展名")
+    inherited, photo_indices, embedded = [], {}, {}
+    for previous in dict.fromkeys((canonical, root / REPORTS / "experiment.html", output)):
+        if not previous.is_file():
+            continue
+        prior = report_json(previous)
+        owner = str(prior.get("report-root", "")).replace("\\", "/").rsplit("/", 1)[-1]
+        if owner != root.name:
+            continue
+        embedded = embedded or prior.get("curation-seed", {})
+        photo_indices = photo_indices or prior.get("photo-index", {})
+        inherited = inherited or prior.get("inherited-trace", prior.get("trace-seed", []) if prior.get("trial") else [])
+    correction, zone = read_curation(root, name, embedded)
+    issues.extend(Phrase(*pair) for pair in correction.get("issues", []))
     indices = {Path(media_index).resolve()} if media_index and Path(media_index).is_file() else set()
+    if (root / "media_index.sqlite").is_file():
+        indices.add((root / "media_index.sqlite").resolve())
+    discovered = []
     seen_events, seen_runs = set(), set()
     pips, events, processing, protocols, spectra, logs = [], [], [], [], [], []
     for folder in experiment_folders(root, md, name):
-        paths = sorted(folder.glob("*.tdms"))
+        paths = sorted(recording_paths(folder))
         manifest = folder / "pipette.json"
         if not (paths or manifest.is_file() or journal_dir(folder, root).is_dir() or
                 any((folder / f).is_file() for f in ("events.jsonl", "protocol_runs.jsonl")) or (folder / "PSD").is_dir()):
@@ -299,11 +320,12 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
         pipette_md = read_object(manifest, issues) if manifest.is_file() else {}
         if pipette_md.get("experiment_id") not in (None, "", name):
             continue
-        archive_legacy(folder, root)
+        if output == canonical:
+            archive_legacy(folder, root)
         info = pipette_md.get("pipette", {})
         notes, p_events = {}, []
         for journal in journal_paths(folder, "events.jsonl", root):
-            logs.append(link(journal, output, f"{folder.name} / {journal.relative_to(journal_dir(folder, root)).as_posix()}"))
+            logs.append(link(journal, canonical, f"{folder.name} / {os.path.relpath(journal, journal_dir(folder, root))}"))
             for event in log_entries(journal, issues):
                 if event.get("experiment") not in (None, "", name):
                     continue
@@ -317,6 +339,8 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
                 apply_file_note(notes, event)
                 p_events.append(event)
         number = info.get("number") or next((e["pipette"] for e in p_events if e.get("pipette")), None)
+        if number is None:
+            number = pipette_number(folder)
         label = f"P{int(number):02d}" if str(number).isdigit() else folder.name
         pip_id = "pip-"+stable_id(folder.name)
         for event in p_events:
@@ -328,12 +352,34 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
                 continue
             events.append(dict(pip=label, stamp=event.get("wall_time"), kind=event.get("type"),
                                text=event.get("description"), target="f-"+stable_id(raw) if raw else pip_id,
-                               file=event.get("recording")))
-        files = [recording(path, output, root, indices, issues, notes.get(path.name, "")) for path in paths]
+                               file=event.get("recording"), event_id=event.get("id"), sample=event.get("sample_index"),
+                               cell=event.get("cell"), previous_um=event.get("previous_um"), position_um=event.get("position_um")))
+        files = [recording(path, canonical, root, indices, issues, notes.get(path.relative_to(folder).as_posix(),
+                           notes.get(path.name)), correction, zone) for path in paths]
+        override = correction.get("pipettes", {}).get(label, {})
+        classifications = {c["origin"]: c for c in correction.get("classifications", [])}
+        for f in files:
+            if f["origin"] in classifications:
+                f["classification"] = classifications[f["origin"]]["status"]
+            f["lipid"] = override.get("lipid", correction.get("conditions", {}).get("lipid", {}).get("type", f["lipid"]))
+            review = correction.get("reviewed_files", {}).get(f["origin"], {})
+            if review:
+                if review.get("id") and review["id"] != f["id"]:
+                    f["alias"] = f["id"]
+                for field in ("id", "trial", "highlight", "issues", "observations"):
+                    if field in review:
+                        f[field] = review[field]
+                issues.extend(Phrase(f"{f['filename']} · {issue}", f"{f['filename']} · {issue}") for issue in review.get("issues", []))
+        # The TDMS snapshot can be the sole surviving pipette metadata.
+        recorded_info = {}
+        for f in sorted(files, key=lambda row: (timestamp(row["stamp"]), row["filename"])):
+            recorded_info.update({k: v for k, v in f.get("pipette_metadata", {}).items() if v not in (None, "")})
+        info = {**recorded_info, **{k: v for k, v in info.items() if v not in (None, "")}, **override}
+        discovered.extend((path, number, "") for path in tiffs(folder / "Pic"))
         files.sort(key=lambda f: (timestamp(f["stamp"]), f["filename"]))
         pips.append(dict(id=pip_id, label=label, number=number, info=info, files=files, folder=folder.name))
         for journal in journal_paths(folder, "protocol_runs.jsonl", root):
-            logs.append(link(journal, output, f"{folder.name} / {journal.relative_to(journal_dir(folder, root)).as_posix()}"))
+            logs.append(link(journal, canonical, f"{folder.name} / {os.path.relpath(journal, journal_dir(folder, root))}"))
             for run in log_entries(journal, issues):
                 uid = run.get("run_id")
                 if uid and uid in seen_runs:
@@ -342,12 +388,41 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
                     seen_runs.add(uid)
                 source = run.get("recording")
                 protocols.append((h(label), h(run.get("name")), h(run.get("state")),
-                                  link(folder / source, output) if source else ui("未关联录制", "No linked recording"), h(run.get("message"))))
-        spectra.extend(psd_rows(folder, output, issues))
+                                  link(folder / source, canonical) if source else ui("未关联录制", "No linked recording"), h(run.get("message"))))
+        spectra.extend(psd_rows(folder, canonical, issues))
     if not pips and not (root / "experiment.json").is_file():
         raise ValueError(f"目录中未找到 LDA 实验记录 · {root}")
     pips.sort(key=lambda p: (int(p["number"]) if str(p["number"]).isdigit() else math.inf, p["folder"]))
-    media = media_rows(indices, name, output, issues)
+    link_formation_markers(pips, events)
+    # Cell folders can be at the experiment root or one level below a microscope folder.
+    for cell in [*root.glob("Cell*"), *root.glob("*/Cell*")]:
+        if cell.name[4:].isdigit() and cell.parent.name != REPORTS:
+            discovered.extend((path, None, cell.name) for path in tiffs(cell))
+    media = media_rows(indices, name, canonical, issues, discovered)
+    for group, fields in (("electrolyte", {"composition": "04_Electrolyte", "ph": "05_pH", "prepared": "06_Electrolyte Date"}),
+                          ("lipid", {"type": "07_Lipid Type", "prepared": "08_Lipid Date"}),
+                          ("amplifier", {"alpha": "12_a", "beta": "13_ß", "filter": "14_Filter"}),
+                          ("peptide", {"type": "09_Peptides Type", "concentration": "10_Peptides Concentration", "prepared": "11_Peptides Date"})):
+        info = md.setdefault(group, {})
+        for field, key in fields.items():
+            values = sorted({f["header"][key] for p in pips for f in p["files"] if key in f.get("header", {})})
+            if values and not info.get(field):
+                info[field] = " / ".join(values)
+    for group, values in correction.get("conditions", {}).items():
+        md.setdefault(group, {}).update(values)
+    for m in media:
+        m["origin"] = Path(os.path.relpath(m["path"], root)).as_posix() if m["path"].drive == root.drive else str(m["path"])
+    # The trial report can be the sole surviving journal of earlier NPA3 saves.
+    # Carry that history forward; live journals remain authoritative for matching IDs.
+    next_index = max(photo_indices.values(), default=-1) + 1
+    for m in media:
+        if m["origin"] not in photo_indices:
+            photo_indices[m["origin"]] = next_index
+            next_index += 1
+        m["index"] = photo_indices[m["origin"]]
+        if zone and m["time"] and m["source"] == "OME":
+            when = datetime.fromisoformat(m["time"])
+            m["time"] = (when.replace(tzinfo=zone) if when.tzinfo is None else when.astimezone(zone)).isoformat()
     for filename in ("results.json", "processing-events.json"):
         path = root / REPORTS / "Processing" / filename
         if path.exists():
@@ -358,6 +433,13 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
                 processing.extend(e for e in entries if isinstance(e, dict))
             except (OSError, ValueError) as exc:
                 issues.append(f"{path.name} · {exc}")
+    processing = list({e["id"]: e for e in [*inherited, *processing] if isinstance(e, dict) and e.get("id")}.values())
+    missing_times = [f for p in pips for f in p["files"] if not f["stamp"] and "header" in f]
+    if missing_times:
+        count = len(missing_times)
+        issues.append(Phrase(f"{count} 份旧 TDMS 未登记采集起始时刻，按文件序号列出。", f"{count} legacy TDMS files lack acquisition start times and are listed by file number."))
+        for f in missing_times:
+            f["verify"] = True
     proto_table = table(("Pipette", "Protocol", Phrase("状态", "Status"), Phrase("关联录制", "Linked recording"),
                          Phrase("说明", "Details")), protocols)
     psd_table = table((Phrase("来源录制", "Source recording"), Phrase("通道", "Channel"),
@@ -365,8 +447,8 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
                        Phrase("频谱 CSV", "Spectrum CSV"), Phrase("分组清单", "Group manifest")), spectra)
     projection = root / REPORTS / "Processing" / "results.js"
     page = render_page(name, md, pips, events, processing, media, issues, logs, proto_table, psd_table,
-                       Path(os.path.relpath(projection, output.parent)).as_posix() if projection.drive == output.drive
-                       else projection.as_uri())
+                       projection.relative_to(canonical.parent).as_posix(), correction=correction, root=root, canonical=canonical,
+                       inherited=inherited, projection_uri=projection.as_uri(), photo_indices=photo_indices)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=output.parent, delete=False, suffix=".tmp") as tmp:
         temporary = Path(tmp.name)

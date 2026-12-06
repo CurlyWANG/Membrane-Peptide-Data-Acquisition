@@ -709,7 +709,21 @@ class MetadataTab(QWidget):
                 self.fields[(g, key)] = e
                 if (g, key) in (("experiment", "id"), ("pipette", "number")):
                     e.setReadOnly(True)
-                f.addRow(lbl, e)
+                if g == "pipette" and key == "bare_resistance_mohm":
+                    continue
+                if g == "pipette" and key == "resistance":
+                    resistances = QGridLayout()
+                    resistances.setVerticalSpacing(2)
+                    bare = self.fields[(g, "bare_resistance_mohm")]
+                    for column, (title, field) in enumerate((("Bare R (MΩ)", bare), ("R (MΩ)", e))):
+                        caption = QLabel(title)
+                        caption.setBuddy(field)
+                        field.setAccessibleName(title)
+                        resistances.addWidget(caption, 0, column)
+                        resistances.addWidget(field, 1, column)
+                    f.addRow(resistances)
+                else:
+                    f.addRow(lbl, e)
             card.body.addLayout(f)
             card.body.addStretch(1)
             row.addWidget(card, 1)

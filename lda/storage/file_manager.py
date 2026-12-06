@@ -4,7 +4,7 @@ Default layout (configurable patterns):
     <data root>/<experiment id>/Pipette-01/0000-IV-000.tdms
                                           pipette.json
                               Reports/Logs/<pipette directory>/{events,protocol_runs}.jsonl
-                              Reports/experiment.html
+                              Reports/<experiment name> Report.html
                               experiment.json
 Simulated recordings get a "-SIM" suffix and default to a separate data root.
 Existing files are never overwritten: the next free number is always used.

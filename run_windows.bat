@@ -11,5 +11,9 @@ if not exist .venv\Scripts\python.exe (
   .venv\Scripts\python -m pip install --upgrade pip
   .venv\Scripts\python -m pip install -r requirements.txt
 )
+.venv\Scripts\python -c "from PIL import Image; from zoneinfo import ZoneInfo; ZoneInfo('America/New_York')" >nul 2>&1
+if errorlevel 1 (
+  .venv\Scripts\python -m pip install -r requirements.txt || exit /b 1
+)
 .venv\Scripts\python main.py %*
 if errorlevel 1 pause

@@ -57,7 +57,7 @@ AO 会提前写入缓冲。屏幕显示 Disarmed 后，先前排队的样本仍�
 
 ## 4. 实验后：报告、处理与归档
 
-1. 确认录制完成。在 **Data** 打开正确实验和回看文件。4.1.0-alpha.4 起可点 **Export experiment report**，打开 `<实验>/Reports/experiment.html`；alpha.5 起有中英文切换，需要重新导出旧 HTML。
+1. 确认录制完成。在 **Data** 打开正确实验和回看文件。4.1.0-alpha.4 起可点 **Export experiment report**，打开 `<实验>/Reports/<实验名称> Report.html`；alpha.5 起有中英文切换，需要重新导出旧 HTML。
 2. 从 **Pipette 总览**进入本次使用的 Pipette，按 TDMS 全名找到刚才的录制，核对波形旁的现场 Note 与实验时间线。只运行、未保存的协议可查协议运行日志。现场日志在 `Reports/Logs/<Pipette>/`，分析结果在 `Reports/Processing/`。旧实验首次导出会迁移已有日志，建议先备份实验目录。[报告规范](EXPERIMENT_REPORT_1.0.md)
 3. 到 Mac 处理时应保留完整实验目录及需要的独立媒体目录；仅复制 HTML 不等于归档。要从报告启动 NPA3，按[连接器首次设置](EXPERIMENT_REPORT_1.0.md#在-mac-上从报告打开-npa3)安装一次。Windows 可导出和看报告；这里不承诺 Windows 通过该入口运行 Mac 上的 NPA3。
 4. 浏览器里的初筛标记、分析备注和结论不会自动随文件搬机；重要判断另保存在随实验备份的文档中。复制后抽查至少一份 TDMS、关联日志和一张媒体／一个处理结果。

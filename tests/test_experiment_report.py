@@ -50,10 +50,14 @@ def test_report_joins_local_sources_and_leaves_inputs_unchanged(tmp_path):
     originals = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     result = generate_report(root)
     text = result.read_text(encoding="utf-8")
+    assert result.name == "E & 1 Report.html"
+    assert text.count('<div class="kpi">') == 8
+    assert 'id="hl"' not in text and 'href="#hl"' not in text
+    assert 'data-f="HL"' in text and 'data-f="PH"' in text
     for item in ("E &amp; 1", "&lt;现场记录&gt;", "IV%20%231.tdms", "模拟采集", "pA", "<svg",
                  "Aborted", "未关联录制", "%2B150.csv", "data:image/jpeg;base64,", "lost.mp4", "文件缺失", "第 3 行"):
         assert item in text
-    assert text.count("人工观察") == 3  # observation list, linked file note and timeline; one event ID
+    assert text.count("人工观察") == 3  # file note, timeline tooltip and one journal event
     assert 'id="report-language"' in text
     assert '<option value="保留" data-en="Keep">保留</option>' in text
     assert 'data-en="Photos &amp; videos"' in text and 'Could not read line 3' in text
@@ -98,7 +102,7 @@ def test_data_button_generates_selected_experiment(tmp_path, monkeypatch):
         while not opened and time.monotonic() < until:
             app.processEvents()
             time.sleep(.01)
-        assert opened == [other.folder().parent / "Reports" / "experiment.html"]
+        assert opened == [other.folder().parent / "Reports" / "Selected Report.html"]
         assert "Selected" in opened[0].read_text(encoding="utf-8")
     finally:
         window.close()
@@ -166,4 +170,186 @@ def test_portable_results_and_flat_experiment_directories(tmp_path):
     assert "event for A" in text and "event for B" not in text and "fixed" in text
     uri = "lda-report-v1://reveal?" + urlencode(dict(report=report.as_uri(),event="fixed",role="output",index=0))
     assert report_action(uri) == ("reveal", out)
-    assert report_action("lda-report-v1://open?" + urlencode(dict(report=report.as_uri()))) == ("open", root)
+    for copy in (report, tmp_path / "standalone.html", root / "Reports" / "experiment.html"):
+        if copy != report:
+            copy.write_bytes(report.read_bytes())
+        assert report_action("lda-report-v1://open?" + urlencode(dict(report=copy.as_uri()))) == ("open", root)
+
+
+def test_legacy_headers_curation_and_tiff_discovery(tmp_path):
+    import re
+    from PIL import Image
+    from lda.reports.experiment import stable_id
+    from lda.ui.panels.recording_files import RecordingFiles
+
+    root = tmp_path / "Historical"
+    pip = root / "P1_old label"
+    folder = pip / "Data"
+    folder.mkdir(parents=True)
+    missing = folder / "0000 electroporation.tdms"
+    with TdmsWriter(missing) as writer:
+        writer.write_segment([ChannelObject("old", "Untitled", np.arange(8.)),
+                              ChannelObject("old", "Untitled 1", np.arange(8.))])
+    timed = pip / "0001.tdms"
+    channels = {"wf_start_time": np.datetime64("2026-11-18T23:22:14"), "wf_increment": 0.25,
+                "unit_string": "Volts"}
+    with TdmsWriter(timed) as writer:
+        writer.write_segment([RootObject({"04_Electrolyte": "150 mM KCl", "05_pH": "7.3",
+                                          "07_Lipid Type": "old lipid", "15_Trial Type": "DT"}),
+                              ChannelObject("G", "Voltage", np.arange(8.), channels),
+                              ChannelObject("G", "Current", np.arange(8.), channels)])
+        writer.write_segment([ChannelObject("G", "Voltage", np.arange(8.)),
+                              ChannelObject("G", "Current", np.arange(8.))])
+    # Remove part of the second current block and leave a zero-byte NI index beside it.
+    with timed.open("rb+") as stream:
+        stream.truncate(timed.stat().st_size - 4 * 8)
+    timed.with_suffix(".tdms_index").touch()
+    for photo in [pip / "Pic/early #1.TIFF", root / "Microscope/Cell1/late.tif"]:
+        photo.parent.mkdir(parents=True)
+        Image.new("RGB", (15, 10), "blue").save(photo, tiffinfo={
+            270: "<OME><Image><AcquisitionDate>2026-11-18T17:00:12</AcquisitionDate></Image></OME>"})
+    # One photo exists both in the index and on disk. The index supplies its Cell.
+    index = root / "media_index.sqlite"
+    register(index, "photo", pip / "Pic/early #1.TIFF", root.name, 1, "indexed cell")
+    active = tmp_path / "Active/Pipette-01"
+    active.mkdir(parents=True)
+    _, _, choices, groups = RecordingFiles._read(type("Catalog", (), {"cache": {}})(),
+                                                  active, "Active", root, True)
+    assert choices[root] == root.name and {f.path for f in groups[pip]} == {timed, missing}
+    report = generate_report(root)
+    old = report.read_text(encoding="utf-8")
+    assert "共同采样率未确认" in old and "采集起始时间未记录" in old and "单位未记录" in old
+    assert "1 kHz" not in old and "0.001 kHz" not in old
+    origin = missing.relative_to(root).as_posix()
+    correction = {"experiment": root.name, "date": "2026-11-18", "timezone": "America/New_York",
+                  "sample_rate_hz": 2, "sample_rate_source": "Lab journal 3",
+                  "conditions": {"lipid": {"type": "corrected lipid"}},
+                  "pipettes": {"P01": {"peptide": "confirmed peptide", "review_trial": "EP"}},
+                  "classifications": [{"origin": origin, "status": "reviewed", "qc": "checked",
+                                       "source": "older review"}]}
+    sidecar = root / "Reports/curation.json"
+    sidecar.write_text(json.dumps(correction), encoding="utf-8")
+    new = generate_report(root).read_text(encoding="utf-8")
+    assert new == generate_report(root).read_text(encoding="utf-8")
+    assert re.search(r'data-draft-key="([^"]+)', old)[1] == re.search(r'data-draft-key="([^"]+)', new)[1]
+    assert new.count('<article class="row file') == 2
+    assert new.count('data:image/jpeg;base64,') == 2
+    for text in ('3.00 s', '12 shared readable samples', '4.00 s', '末段截断', '旁路索引为空',
+                 '0.004 kHz', '18:22:14', '文件修改时间', 'Lab journal 3', 'corrected lipid',
+                 'confirmed peptide', 'indexed cell', 'Cell1 · TIFF', '17:00:12-05:00 · OME',
+                 '150 mM KCl', 'pH 7.3', 'data-draft="file.f-' + stable_id(origin),
+                 'href="#f-' + stable_id(origin), 'id="trace-seed">[]</script>'):
+        assert text in new
+    assert 'Could not read recording' not in new and '<svg class="spark"' in new
+    correction["experiment"] = "Different experiment"
+    sidecar.write_text(json.dumps(correction), encoding="utf-8")
+    import pytest
+    with pytest.raises(ValueError, match="curation.json"):
+        generate_report(root)
+    assert report.read_text(encoding="utf-8") == new
+
+
+def test_photo_anchor_survives_an_earlier_photo_and_reexport(tmp_path):
+    from PIL import Image
+
+    exp = ExperimentManager(tmp_path)
+    exp.save()
+    root = exp.folder().parent
+    pics = root / "Cell1"
+    pics.mkdir()
+    from lda.reports.file_action import report_json
+
+    for name in ("later", "earlier"):
+        Image.new("RGB", (4, 4)).save(pics / (name + ".tif"))
+        page = generate_report(root).read_text(encoding="utf-8")
+        ids = report_json(root / "Reports" / (exp.experiment_id + " Report.html"))["photo-index"]
+        assert ids["Cell1/later.tif"] == 0
+    assert ids["Cell1/earlier.tif"] == 1
+    assert 'id="tl-photo-1"' in page
+
+
+def test_report_timeline_calibrated_results_stage_and_gaps(tmp_path):
+    from datetime import datetime, timedelta
+    import re
+
+    manager = ExperimentManager(tmp_path)
+    manager.metadata["experiment"]["id"] = "Timeline"
+    manager.metadata["pipette"].update(bare_resistance_mohm="7.5")
+    manager.save()
+    folder = manager.folder()
+    start = datetime.fromisoformat("2026-11-10T10:00:00-05:00")
+    raw = folder / "0001 IV bare.tdms"
+    command = np.linspace(-50, 50, 2000)
+    markers = [{"kind": "cell", "label": "Cell2", "sample": 1300},
+               {"kind": "output_change", "label": "Voltage → 25 mV", "sample": 1400}]
+    with TdmsWriter(raw) as writer:
+        writer.write_segment([RootObject({"schema": "LDA-Studio/1", "file_status": "completed", "integrity": "ok",
+                                          "sample_rate": 1000, "start_sample": 1000, "xe_stage_count": 4,
+                                          "trial_type": "IV", "start_time_estimate": start.isoformat(),
+                                          "metadata_json": json.dumps({"media": {"cell": "Cell1"}}),
+                                          "markers_json": json.dumps(markers)}),
+                              ChannelObject("Command", "Voltage", command, {"role": "Command", "physical_unit": "mV"}),
+                              ChannelObject("Raw", "Current", command/100, {"physical_unit": "pA", "hw_range": 10.,
+                                                                           "scale": 1000., "role": "Current"}),
+                              ChannelObject("XE Stage", "Unix time", start.timestamp()+np.arange(4)/10),
+                              ChannelObject("XE Stage", "Z", [1., 2., 99., 3.]),
+                              ChannelObject("XE Stage", "Status", ["decoded", "decoded", "invalid", "decoded"]),
+                              ChannelObject("XE Stage", "Piezo Z", [0., 0., .5, .5])])
+    def journal(kind, seconds, description, sample=None, file=None, **extra):
+        manager.add_event(kind, description, sample, file, {"wall_time": (start+timedelta(seconds=seconds)).isoformat(), **extra})
+    journal("New pipette", -2, "Pipette 01")
+    journal("Motor Z changed", .1, "", file=raw.name, previous_um=1., position_um=2.)
+    journal("Output changed", .4, "Voltage → 25 mV", 1400, raw.name)
+    journal("Cell changed", .3, "Cell1 → Cell2", 1300, raw.name, cell="Cell2")
+    journal("Membrane formed", 1802, "observed")
+    journal("Note", 3603, "resume")
+    ep = folder / "0002 EP.tdms"
+    with TdmsWriter(ep) as writer:
+        writer.write_segment([RootObject({"schema": "LDA-Studio/1", "file_status": "completed", "sample_rate": 1000,
+                                          "trial_type": "EP", "start_time_estimate": (start+timedelta(seconds=3610)).isoformat(),
+                                          "markers_json": json.dumps([{"kind": "event", "label": "Membrane breakdown", "sample": 88}])}),
+                              ChannelObject("Raw", "Voltage", np.full(100, -215.), {"physical_unit": "mV", "role":"Voltage"}),
+                              ChannelObject("Command", "Cmd", np.full(100, -220.), {"physical_unit": "mV"})])
+    html = generate_report(folder.parent).read_text()
+    rail = html.split('<div id="experiment-panel"', 1)[1].split('</ol>', 1)[0]
+    for value in ("100 MΩ", "裸管 R", "Vcmd -50…50 mV", "标记击穿", "-215 mV", "Vcmd -220 mV",
+                  "1 → 2 µm", "2 → 3 µm", "0 → 0.5 µm", "Cell1 → Cell2", "Voltage → 25 mV"):
+        assert value in rail
+    for value in ("1 → 2 µm", "Voltage → 25 mV", "Cell1 → Cell2", "记录间隔"):
+        assert rail.count(value) == 1
+    assert "30 min 1 s" in rail and "99 µm" not in rail
+    assert "7.5 MΩ" in html and "I–V 线性拟合" in html
+    assert all('id="'+target+'"' in html for target in re.findall(r'class="experiment-line" href="#([^"]+)"',rail))
+
+
+def test_ep_staircase_threshold_is_distinct_from_marked_breakdown(tmp_path):
+    from lda.reports.observations import ep_threshold
+    from lda.storage.tdms_reader import RecordingFile
+
+    for name, command, steady, expected in (
+        ("negative", [0, -50, -100, 0], [0, -50, -1400, 0], "-100 mV"),
+        ("subthreshold", [0, 50, 100], [0, 100, 200], "below"),
+        ("leaking", [0, 50, 100], [1700, 1800, 1900], None),
+        ("cycle", [0, 50, -50], [0, 1700, 1800], None),
+        ("clipped", [0, 50, 100], [0, 100, 10000], None),
+    ):
+        path = tmp_path / (name+".tdms")
+        with TdmsWriter(path) as writer:
+            writer.write_segment([RootObject({"schema": "LDA-Studio/1", "sample_rate": 1000}),
+                                  ChannelObject("Command", "Cmd", np.repeat(command, 50), {"physical_unit": "mV"}),
+                                  ChannelObject("Raw", "Current", np.repeat(steady, 50)/1000,
+                                                {"physical_unit": "pA", "scale": 1000., "hw_range": 10.})])
+        with RecordingFile(path) as rec:
+            assert ep_threshold(rec, rec.channel("Command/Cmd"), rec.channel("Raw/Current")) == expected
+
+
+def test_formed_membrane_resistance_stops_at_cell_or_rupture():
+    from lda.reports.observations import link_formation_markers
+
+    def iv(second, cell):
+        return dict(trial="IV", stamp=second, initial_cell=cell, duration=4, observations={"resistance":"2 GΩ"})
+    files = [iv(1, "Cell1"), iv(7, "Cell1"), iv(16, "Cell1"), iv(21, "Cell1"), iv(32, "Cell2")]
+    events = [dict(kind=kind, stamp=t, pip="P01", text="") for t, kind in
+              [(5, "Membrane formed"), (18, "Membrane breakdown"), (30, "Membrane formed")]]
+    link_formation_markers([dict(label="P01", files=files)], events)
+    assert [bool(f["observations"].get("after_formation")) for f in files] == [False, True, False, False, False]

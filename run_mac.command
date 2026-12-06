@@ -16,4 +16,7 @@ if [ ! -x .venv/bin/python ]; then
   .venv/bin/python -m pip install --upgrade pip
   .venv/bin/python -m pip install -r requirements.txt || { echo "Installing dependencies failed."; read -r; exit 1; }
 fi
+if ! .venv/bin/python -c "from PIL import Image" 2>/dev/null; then
+  .venv/bin/python -m pip install -r requirements.txt || exit 1
+fi
 .venv/bin/python main.py --simulation

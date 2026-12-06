@@ -163,10 +163,13 @@ class MicroscopePanel(Card):
     def choose_cell(self):
         number, ok = QInputDialog.getInt(self, "Select Cell", "Cell number", self.cell, 1, 999999)
         if ok and number != self.cell:
+            previous = self.cell
             self.cell = number
             self.note.clear()
             self.settings.setValue(self.cell_setting + "/number", number)
             self.remember_context()
+            self.ws.add_event("Cell changed", f"Cell{previous} → Cell{number}", internal=True,
+                              extra_info={"cell": f"Cell{number}"})
 
     def toggle_live(self, checked):
         if not checked:

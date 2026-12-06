@@ -9,6 +9,8 @@ from pathlib import Path
 from nptdms import TdmsFile
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from ...storage.recording_paths import pipette_number, recording_paths
+
 
 @dataclass(frozen=True)
 class FileSummary:
@@ -56,6 +58,11 @@ class RecordingFiles(QObject):
                     experiments[manifest.parent] = info["experiment"]["id"]
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
+            for candidate in archive_root.parent.iterdir():
+                if candidate not in experiments and candidate.is_dir() and not candidate.name.startswith("."):
+                    if any(pipette_number(p) is not None and next(recording_paths(p), None)
+                           for p in candidate.glob("P*") if p.is_dir()):
+                        experiments[candidate] = candidate.name
         groups = {}
         folders = {current} if root == archive_root else set()
         if discover:
@@ -69,11 +76,11 @@ class RecordingFiles(QObject):
                                 folders.add(manifest.parent)
                 except (OSError, ValueError):
                     pass
-            folders.update(path for path in root.glob("Pipette-*") if path.is_dir())
+            folders.update(p for p in root.glob("P*") if p.is_dir() and pipette_number(p) is not None)
         folders.add(current)
         for folder in sorted(folders):
             files = []
-            for path in folder.glob("*.tdms"):
+            for path in recording_paths(folder):
                 try:
                     stat = path.stat()
                 except OSError:
@@ -86,7 +93,7 @@ class RecordingFiles(QObject):
                 trial = label = ""
                 duration = None
                 try:
-                    with TdmsFile.open(str(path)) as file:
+                    with path.open("rb") as stream, TdmsFile.open(stream) as file:
                         props = file.properties
                         trial, label = props.get("trial_type", ""), props.get("trial_label", "")
                         if props.get("sample_rate") and "sample_count" in props:

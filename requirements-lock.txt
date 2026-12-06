@@ -4,5 +4,7 @@ pyqtgraph==0.14.0
 numpy==2.5.4
 scipy==1.18.1
 npTDMS==1.14.0
+Pillow==11.1.0
+tzdata; sys_platform == "win32"
 nidaqmx==1.7.0
 pytest==9.2.0
