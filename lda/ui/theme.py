@@ -239,6 +239,24 @@ QTabBar::tab:selected {{ color: {c['text']}; border-bottom-color: {c['accent']};
 QTableWidget, QTableView, QListWidget, QTreeWidget {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 4px;
     gridline-color: {c['border']}; selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; }}
 QTableWidget#plain, QListWidget#plain {{ border: none; }}
+QDialog#cycleOptions {{ background: {c['surface']}; }}
+QLabel#cycleTitle {{ color: {c['text']}; font-size: 20px; font-weight: 600; }}
+QFrame#cycleSheet {{ background: {c['surface']}; border: 1px solid {c['border_strong']}; border-radius: 5px; }}
+QDialog#cycleOptions QPushButton#cycleTool, QDialog#cycleOptions QPushButton#cycleSecondary {{
+    padding: 4px 8px; background: transparent; border: 1px solid transparent; color: {c['muted']}; }}
+QDialog#cycleOptions QPushButton#cycleTool:hover, QDialog#cycleOptions QPushButton#cycleSecondary:hover {{
+    background: {c['surface_alt']}; border-color: {c['border']}; color: {c['text']}; }}
+QDialog#cycleOptions QPushButton#cycleTool:focus, QDialog#cycleOptions QPushButton#cycleSecondary:focus {{ border-color: {c['accent']}; }}
+QDialog#cycleOptions QPushButton#cycleTool:disabled {{ color: {c['faint']}; }}
+QTableWidget#cycleSequence {{ border: 0; border-radius: 0; alternate-background-color: {c['surface_alt']}; }}
+QTableWidget#cycleSequence::item {{ padding: 0 14px; }}
+QTableWidget#cycleSequence::item:selected {{ background: {c['accent_soft']}; color: {c['accent']}; }}
+QTableWidget#cycleSequence QHeaderView::section:horizontal {{ padding: 4px 14px; background: {c['header']};
+    font-weight: 600; color: {c['text']}; border-top: 1px solid {c['border']}; border-bottom: 1px solid {c['border']}; }}
+QTableWidget#cycleSequence QHeaderView::section:vertical {{ padding: 0 3px; background: {c['surface_alt']};
+    color: {c['muted']}; border: none; border-right: 1px solid {c['border']}; }}
+QTableWidget#cycleSequence QTableCornerButton::section {{ background: {c['header']}; border: 1px solid {c['border']}; }}
+QFrame#cycleFooter {{ background: {c['surface_alt']}; border-top: 1px solid {c['border']}; }}
 QHeaderView::section {{ background: {c['surface_alt']}; color: {c['muted']}; border: none; border-bottom: 1px solid {c['border']};
     padding: 4px 6px; }}
 QListWidget::item {{ padding: 3px 6px; }}
@@ -385,6 +403,10 @@ def icon(kind: str, color: str, size: int = 16) -> QIcon:
         p.drawLine(QPointF(s * 0.22, s * 0.5), QPointF(s * 0.78, s * 0.5))
         if kind == "plus":
             p.drawLine(QPointF(s * 0.5, s * 0.22), QPointF(s * 0.5, s * 0.78))
+    elif kind == "paste":
+        p.drawRoundedRect(QRectF(s*.20, s*.19, s*.60, s*.70), 1.5, 1.5)
+        p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(s*.37, s*.10, s*.26, s*.16), 1, 1)
     elif kind == "repeat":
         p.drawArc(QRectF(s * 0.18, s * 0.18, s * 0.64, s * 0.64), 40 * 16, 280 * 16)
         poly([(0.78, 0.12), (0.84, 0.4), (0.58, 0.34)])

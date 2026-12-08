@@ -341,14 +341,19 @@ def test_cycle_options_edit_forty_levels(tmp_path, monkeypatch):
         assert table.levels() == original["levels"]
         assert table.horizontalHeaderItem(0).text() == f"Level ({panel.unit})"
         assert table.viewport().height() > 3 * panel.table.height()
+        assert table.itemDelegateForColumn(0) is None
+        assert table.mapTo(editor, table.rect().bottomLeft()).y() < editor.plot.y()
         app.clipboard().setText("\r\n".join("\t".join(row) for row in rows))
         next(b for b in editor.findChildren(QPushButton) if b.text() == "Paste levels").click()
         assert table.levels() == rows
+        assert "205 s per cycle" in editor.summary.text()
+        assert editor.plot.isVisible() and editor.plot.curve.yData[-1] == 19
         table.setCurrentCell(37, 0)
         app.clipboard().setText("-150\t0.5\n150\t0.75")
         editor.paste_levels()
         patched = rows[:37] + [["-150", "0.5"], ["150", "0.75"]] + rows[39:]
         assert table.levels() == patched
+        assert min(editor.plot.curve.yData) == -150 and max(editor.plot.curve.yData) == 150
         app.clipboard().setText("missing duration")
         editor.paste_levels()
         assert editor.error.isVisible() and table.levels() == patched
@@ -371,6 +376,7 @@ def test_cycle_options_edit_forty_levels(tmp_path, monkeypatch):
         ok = buttons.button(QDialogButtonBox.Ok)
         ok.click()
         assert dialog.isVisible() and "Row 40" in editor.error.text()
+        assert not editor.plot.isVisible()
         table.editItem(table.currentItem())
         entry = table.findChild(QLineEdit)
         entry.setText("2.25")
@@ -390,7 +396,7 @@ def test_cycle_options_edit_forty_levels(tmp_path, monkeypatch):
 
         def save_default(dialog, editor, buttons):
             assert editor.table.levels() == rows
-            next(b for b in buttons.buttons() if b.text() == "Set as default").click()
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "Set as default").click()
         open_options(save_default)
         assert json.loads(settings.value("quick/defaults/cycle"))["levels"] == rows
         assert not ws.output.armed and not ws.protocols.active

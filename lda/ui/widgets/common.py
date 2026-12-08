@@ -317,7 +317,9 @@ def vsep() -> QFrame:
 def mini_plot(theme, width=130, height=78):
     import pyqtgraph as pg
     w = pg.PlotWidget()
-    w.setFixedSize(width, height)
+    w.setFixedHeight(height)
+    if width is not None:
+        w.setFixedWidth(width)
     w.setBackground(theme["surface"])
     w.setMouseEnabled(False, False)
     w.hideButtons()

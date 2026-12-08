@@ -187,19 +187,26 @@ class QuickPanel(Card):
     def options_valid(self, widgets):
         return True
 
+    def layout_options(self, dialog, trial, buttons, save_default):
+        form = QFormLayout(dialog)
+        if self.record is not None:
+            form.addRow("Save recordings as", trial)
+        widgets = self.extra_options(form)
+        buttons.addButton(save_default, QDialogButtonBox.ActionRole)
+        form.addRow(buttons)
+        return widgets
+
     def options(self):
         dlg = QDialog(self)
         dlg.setWindowTitle(f"{self.title_text} options")
-        f = QFormLayout(dlg)
         trial = QComboBox()
         trial.addItem("Same as session (Trial Type)", "")
         for t in self.ws.experiment.trial_types:
             trial.addItem(t, t)
         trial.setCurrentIndex(max(0, trial.findData(self.trial_override)))
-        if self.record is not None:
-            f.addRow("Save recordings as", trial)
-        widgets = self.extra_options(f)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        save_default = QPushButton("Set as default")
+        widgets = self.layout_options(dlg, trial, bb, save_default)
 
         def finish(result):
             if self.options_valid(widgets):
@@ -207,10 +214,8 @@ class QuickPanel(Card):
 
         bb.accepted.connect(lambda: finish(QDialog.Accepted))
         bb.rejected.connect(dlg.reject)
-        save_default = bb.addButton("Set as default", QDialogButtonBox.ActionRole)
         save_default.setToolTip("Use this panel’s current values at the next launch")
         save_default.clicked.connect(lambda: finish(2))
-        f.addRow(bb)
         result = dlg.exec()
         if result:
             self.trial_override = trial.currentData() or ""
@@ -293,6 +298,7 @@ def _preview(plot, protocol, rate, end_value=None):
     if offset:
         seconds = offset / rate
         plot.getAxis("bottom").setTicks([[(0, "0"), (seconds, f"{seconds:.3g} s")]])
+    return offset / rate
 
 
 # ---------------------------------------------------------------------------
@@ -798,15 +804,13 @@ class CyclePanel(QuickPanel):
         b = QHBoxLayout()
         add, rem = QPushButton("Add level"), QPushButton("Remove")
         add.clicked.connect(self.table.add_level)
-        add.clicked.connect(self.changed)
         rem.clicked.connect(lambda: self.table.removeRow(self.table.currentRow()))
-        rem.clicked.connect(self.changed)
         b.addWidget(add)
         b.addWidget(rem)
         self.grid.addLayout(b, 1, 0, 1, 3)
         self.cycles = self.row(2, "Cycles", ispin(1, 1, 100000), "")
         self.add_preview()
-        self.table.itemChanged.connect(self.changed)
+        self.table.levelsChanged.connect(self.changed)
         self.cycles.valueChanged.connect(self.changed)
         self.finish()
 
@@ -828,29 +832,48 @@ class CyclePanel(QuickPanel):
         self.end_behavior = d.get("end_behavior", self.end_behavior)
         if "levels" in d:
             self.table.set_levels(d["levels"])
-            self.changed()
 
     def build(self, cycles=None):
         levels = self.table.numeric_levels()
         return cycling(self.channel_id, levels, self.cycles.value() if cycles is None else cycles, end_behavior=self.end_behavior)
 
-    def extra_options(self, f):
-        e = QComboBox()
-        for k, v in END_BEHAVIORS.items():
-            e.addItem(v, k)
-        e.setCurrentIndex(max(0, e.findData(self.end_behavior)))
-        f.addRow("Afterwards", e)
+    def layout_options(self, dlg, trial, buttons, save_default):
         self.table.setFocus()
-        editor = CycleLevelsEditor(self.table.levels(), self.unit)
+        editor = CycleLevelsEditor(self.table.levels(), self.unit, self.channel.currentText(), self.theme)
         if self.table.currentRow() >= 0:
             editor.table.setCurrentCell(self.table.currentRow(), self.table.currentColumn())
-        f.addRow(editor)
-        dlg = f.parentWidget()
+
+        def update_preview():
+            summary = self.channel.currentText()
+            try:
+                levels = editor.table.numeric_levels()
+                protocol = cycling(self.channel_id, levels, 1)
+                seconds = _preview(editor.plot, protocol, self.ws.profile.sample_rate)
+                summary += f"   ·   {seconds:g} s per cycle"
+            except (ValueError, OverflowError):
+                seconds = 0
+            if seconds:
+                editor.plot.setXRange(-0.025 * seconds, 1.05 * seconds, padding=0)
+            editor.plot.setVisible(seconds > 0)
+            editor.summary.setText(summary)
+
+        editor.table.levelsChanged.connect(update_preview)
+        update_preview()
+        end = QComboBox()
+        for key, label in END_BEHAVIORS.items():
+            end.addItem(label, key)
+        end.setCurrentIndex(max(0, end.findData(self.end_behavior)))
+        editor.add_settings(trial, end, buttons, save_default)
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(editor)
+        dlg.setObjectName("cycleOptions")
         dlg.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
-        dlg.setSizeGripEnabled(True)
         screen = self.screen().availableGeometry()
-        dlg.resize(min(720, int(screen.width() * 0.90)), min(1080, int(screen.height() * 0.93)))
-        return {"e": e, "levels": editor}
+        row_height = editor.table.verticalHeader().defaultSectionSize()
+        height = max(610, 280 + row_height * editor.table.rowCount())
+        dlg.resize(min(740, int(screen.width() * 0.90)), min(height, int(screen.height() * 0.93)))
+        return {"e": end, "levels": editor}
 
     def options_valid(self, widgets):
         return widgets["levels"].valid()
