@@ -41,12 +41,14 @@ class AcquisitionEngine:
         self._stop = threading.Event()
         self.stats = {"blocks": 0, "max_block": 0, "input_fill": 0.0, "saturated": set(), "loop_ms": 0.0}
         self.start_wall = 0.0
+        self.release_error = ""
+        self.cleanup_warning = ""
 
     def add_sink(self, fn: Callable[[DataBlock], None]) -> None:
         self.sinks.append(fn)
 
     def start(self, backend, profile, output) -> None:
-        if self.running:
+        if self.worker_alive:
             raise RuntimeError("Acquisition is already running.")
         self.backend, self.profile, self.output = backend, profile, output
         self.inputs = profile.inputs()
@@ -55,13 +57,25 @@ class AcquisitionEngine:
         self.ring = RingBuffer(rows, int(self.rate * profile.ring_seconds))
         self.next_index = 0
         self.error = None
-        self.stats.update(blocks=0, max_block=0, input_fill=0.0, saturated=set(), loop_ms=0.0, max_gap_ms=0.0,
+        self.cleanup_warning = ""
+        self.stats.update(blocks=0, max_block=0, input_fill=0.0, input_backlog=0, ao_submitted=0,
+                          ao_generated=None, saturated=set(), loop_ms=0.0, max_gap_ms=0.0,
                           min_ao_backlog_ms=float("inf"))
         self._sat_limits = np.array([c.hw_range * 0.999 for c in self.inputs])[:, None]
         self._last_sat_report = 0.0
         self._last_margin_report = 0.0
         initial = output.initial_block() if profile.outputs() else np.empty((0, 0))
-        backend.start(initial)          # raises HardwareError on failure (nothing is running then)
+        try:
+            backend.start(initial)
+        except Exception:
+            # The driver's release can also fail during a partial start.
+            try:
+                backend.stop()
+            except Exception as exc:
+                self.release_error = str(exc)
+                log.exception("DAQ tasks could not be released after startup failure")
+            raise
+        self.stats["ao_submitted"] = initial.shape[1]
         self.start_wall = time.time()
         self._stop.clear()
         self.running = True
@@ -69,17 +83,22 @@ class AcquisitionEngine:
         self._thread.start()
         self.bus.publish("acquisition.started", None)
 
-    def stop(self, timeout: float = 3.0) -> None:
+    @property
+    def worker_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def stop(self, timeout: float = 3.0) -> bool:
         self._stop.set()
         t = self._thread
         if t and t.is_alive() and t is not threading.current_thread():
             t.join(timeout)
-        self._thread = None
+        return not self.worker_alive
 
     def _loop(self) -> None:
         b = self.backend
         last = last_data = time.perf_counter()
         stall_limit = max(5.0, 3.0 / self.rate)
+        fault_sample = None
         try:
             while not self._stop.is_set():
                 t0 = time.perf_counter()
@@ -87,12 +106,17 @@ class AcquisitionEngine:
                 st["max_gap_ms"] = max(st["max_gap_ms"], (t0 - last) * 1000)
                 last = t0
                 if self.output.outputs:
-                    margin = b.ao_backlog() / self.rate * 1000
+                    backlog = b.ao_backlog()
+                    st["ao_generated"] = st["ao_submitted"] - backlog
+                    self.output.service(b, backlog)
+                    st["ao_submitted"] = self.output.write_index
+                    margin = backlog / self.rate * 1000
                     st["min_ao_backlog_ms"] = min(st["min_ao_backlog_ms"], margin)
                     if margin < 0.3 * self.profile.ao_lead_ms and time.time() - self._last_margin_report > 10:
                         self._last_margin_report = time.time()
+                        log.warning("Low AO buffer margin %.1f ms before refill at AI %d (now submitted %d, last generated %d)",
+                                    margin, self.next_index, st["ao_submitted"], st["ao_generated"])
                         self.bus.publish("acquisition.ao_margin_low", margin)
-                self.output.service(b)
                 ai = b.read(timeout=0.2)
                 n = ai.shape[1]
                 if n == 0:
@@ -104,36 +128,54 @@ class AcquisitionEngine:
                 last_data = time.perf_counter()
                 start = self.next_index
                 ao = self.output.written(start, n)
-                block = DataBlock(start, ai, ao, self.rate, time.time())
+                if self.output.outputs and start + n > st["ao_submitted"]:
+                    fault_sample = st["ao_submitted"]
+                block = DataBlock(start, ai, ao, self.rate, time.time(), fault_sample)
                 self.next_index = start + n
                 self.ring.append(start, np.vstack((ai, ao)) if ao.shape[0] else ai)
                 self._check_saturation(ai)
                 for sink in self.sinks:
                     sink(block)
+                if fault_sample is not None:
+                    raise RuntimeError(f"AO command missing from sample {fault_sample}: AI reached {block.end}, "
+                                       f"AO submitted {st['ao_submitted']}, last observed generated {st['ao_generated']}.")
+                if self._stop.is_set():
+                    break
                 self.output.service(b)
+                st["ao_submitted"] = self.output.write_index
                 st["blocks"] += 1
                 st["max_block"] = max(st["max_block"], n)
                 size = b.input_buffer_size()
-                st["input_fill"] = (b.input_backlog() / size) if size else 0.0
+                st["input_backlog"] = b.input_backlog()
+                st["input_fill"] = st["input_backlog"] / size if size else 0.0
                 st["loop_ms"] = (time.perf_counter() - t0) * 1000
         except Exception as exc:  # HardwareError or anything unexpected
             self.error = str(exc)
             log.exception("Acquisition stopped by error")
+            self.bus.publish("acquisition.fault", {"message": self.error,
+                                                   "sample": self.next_index if fault_sample is None else fault_sample})
         finally:
-            self.running = False
+            safe_ok = False
             try:
                 b.stop()
-            except Exception:
+            except Exception as exc:
+                self.release_error = str(exc)
                 log.exception("Backend stop failed")
-            if self.error:
-                safe_ok = False
+            if self.output.outputs and not self.release_error:
                 try:
                     safe_ok = b.emergency_safe(self.output.safe_raw())
                 except Exception:
                     log.exception("Emergency safe output failed")
+                log.info("Static safe output write accepted=%s after stopping at AI %d", safe_ok, self.next_index)
+            if self.release_error:
+                self.cleanup_warning = f"DAQ task release failed: {self.release_error}. Check the hardware."
+            elif self.output.outputs and not safe_ok:
+                self.cleanup_warning = "Could not confirm the static safe output write. Check the output independently."
+            if self.error:
                 self.bus.publish("acquisition.error", {"message": self.error, "safe_output": safe_ok,
                                                        "sample": self.next_index})
-            self.bus.publish("acquisition.stopped", {"error": self.error})
+            self.bus.publish("acquisition.stopped", {"error": self.error, "safe_output": safe_ok})
+            self.running = False
 
     def _check_saturation(self, ai: np.ndarray) -> None:
         if ai.shape[0] == 0:

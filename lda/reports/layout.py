@@ -118,7 +118,7 @@ def script_json(key, data):
 
 
 def render_page(name, md, pips, events, processing, media, issues, logs, protocols, psd, projection, *,
-                correction, root, canonical, inherited, projection_uri, photo_indices):
+                correction, root, canonical, inherited, projection_uri, photo_indices, notebook_root):
     exp = md.get("experiment") or {}
     files = [f for p in pips for f in p["files"]]
     media_by_pip = defaultdict(list)
@@ -260,8 +260,8 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
     draft = correction.get("draft_key") or sha256(json.dumps([name, exp.get("date","")],ensure_ascii=False).encode()).hexdigest()
     tags = {f["sim"] for f in files if f["sim"] is not None}
     mode = label_text("模拟采集" if tags=={True} else "含模拟与实验录制" if len(tags)>1 else "实验采集") if tags else ""
-    identity = dict(name=name, folder=root.name, filename=canonical.name, recording=files[0]["origin"] if files else "")
-    scripts = (script_json("report-root",root.as_posix()) + script_json("report-location", identity) + script_json("inherited-trace",inherited)
+    identity = dict(name=name, folder=root.name, filename=canonical.name, export_root=root.as_posix(), recording=files[0]["origin"] if files else "")
+    scripts = (script_json("report-root",notebook_root) + script_json("report-location", identity) + script_json("inherited-trace",inherited)
                + script_json("curation-seed", correction) + script_json("photo-index", photo_indices)
                + script_json("trace-seed",processing))
     legend = ''.join(f'<span><i style="background:{c}"></i>{label_text(k)}</span>' for k,c in COLORS.items())

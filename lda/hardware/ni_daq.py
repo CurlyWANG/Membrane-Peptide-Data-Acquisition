@@ -147,8 +147,8 @@ class NIDAQBackend(DAQBackend):
                 self.ao_task.out_stream.regen_mode = RegenerationMode.DONT_ALLOW_REGENERATION
                 self.ao_task.out_stream.output_buf_size = max(lead * 4, 4096)
                 self.writer = AnalogMultiChannelWriter(self.ao_task.out_stream, auto_start=False)
-                self.writer.write_many_sample(np.ascontiguousarray(initial_ao, dtype=np.float64))
-                self._ao_written = lead
+                self._ao_written = 0
+                self.write_ao(initial_ao)
                 self.ao_task.start()          # armed, waits for the AI sample clock
             self.ai_task.start()
         except Exception as exc:
@@ -175,12 +175,14 @@ class NIDAQBackend(DAQBackend):
 
     def write_ao(self, data: np.ndarray) -> None:
         if self.ao_task is None:
-            return
+            raise HardwareError("AO write requested without an active AO task.")
         try:
             n = self.writer.write_many_sample(np.ascontiguousarray(data, dtype=np.float64), timeout=1.0)
             self._ao_written += n
         except Exception as exc:
             raise HardwareError(f"AO write failed: {exc}") from exc
+        if n != data.shape[1]:
+            raise HardwareError(f"Partial AO write: driver accepted {n} of {data.shape[1]} samples per channel.")
 
     def ao_backlog(self) -> int:
         if self.ao_task is None:
@@ -197,18 +199,22 @@ class NIDAQBackend(DAQBackend):
         return _safe(lambda: int(self.ai_task.in_stream.input_buf_size), 0) if self.ai_task else 0
 
     def stop(self) -> None:
+        close_errors = []
         for name in ("ao_task", "ai_task"):
             task = getattr(self, name, None)
             if task is not None:
                 try:
                     task.stop()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.warning("NI %s stop reported %s; closing task", name, exc)
                 try:
                     task.close()
-                except Exception:
-                    pass
-                setattr(self, name, None)
+                except Exception as exc:
+                    close_errors.append(f"{name}: {exc}")
+                else:
+                    setattr(self, name, None)
+        if close_errors:
+            raise HardwareError("Could not release NI tasks: " + ", ".join(close_errors))
 
     def emergency_safe(self, values: dict[str, float]) -> bool:
         """Static (software-timed) write of safe raw voltages after all tasks are stopped."""

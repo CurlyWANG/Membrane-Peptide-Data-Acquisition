@@ -5,13 +5,15 @@ import json
 import math
 import os
 import sqlite3
+import shutil
 import struct
 import tempfile
+import threading
 from base64 import b64encode
 from hashlib import sha256
 from contextlib import closing
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import quote
 
 import numpy as np
@@ -26,6 +28,9 @@ from .legacy import inspect_legacy, tiff_photo
 from .file_action import report_json
 from .language import Phrase, h, ui
 from .layout import render_page
+
+
+_publish_lock = threading.Lock()
 
 
 def link(path, output, label=None):
@@ -289,20 +294,33 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
     md = read_object(root / "experiment.json", issues) if (root / "experiment.json").exists() else {}
     name = str(experiment_name or md.get("experiment", {}).get("id") or root.name)
     canonical = root / REPORTS / (safe_name(name) + " Report.html")
+    normal_export = output is None
     output = Path(output).resolve() if output else canonical
     if output.suffix.lower() != ".html":
         raise ValueError("报告输出需要 .html 扩展名")
     inherited, photo_indices, embedded = [], {}, {}
+    notebook_root = root.as_posix()
     for previous in dict.fromkeys((canonical, root / REPORTS / "experiment.html", output)):
         if not previous.is_file():
             continue
         prior = report_json(previous)
-        owner = str(prior.get("report-root", "")).replace("\\", "/").rsplit("/", 1)[-1]
-        if owner != root.name:
+        prior_root = str(prior.get("report-root") or "").replace("\\", "/").rstrip("/")
+        if prior_root.rsplit("/", 1)[-1] != root.name:
             continue
+        # Keep Notebook's registered archive identity when re-exporting a carried
+        # report on the other platform. File launch still resolves the local source.
+        if previous.parent == canonical.parent and notebook_root == root.as_posix():
+            if bool(PureWindowsPath(prior_root).drive) != bool(PureWindowsPath(notebook_root).drive):
+                notebook_root = prior_root
         embedded = embedded or prior.get("curation-seed", {})
         photo_indices = photo_indices or prior.get("photo-index", {})
-        inherited = inherited or prior.get("inherited-trace", prior.get("trace-seed", []) if prior.get("trial") else [])
+        inherited = inherited or prior.get("inherited-trace", [])
+        if not inherited:
+            seed = prior.get("trace-seed", [])
+            if prior.get("trial"):
+                inherited = seed
+            elif not (root / REPORTS / "Processing" / "results.json").is_file():
+                inherited = [e for e in seed if isinstance(e, dict) and e.get("outputs")]
     correction, zone = read_curation(root, name, embedded)
     issues.extend(Phrase(*pair) for pair in correction.get("issues", []))
     indices = {Path(media_index).resolve()} if media_index and Path(media_index).is_file() else set()
@@ -448,16 +466,36 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
     projection = root / REPORTS / "Processing" / "results.js"
     page = render_page(name, md, pips, events, processing, media, issues, logs, proto_table, psd_table,
                        projection.relative_to(canonical.parent).as_posix(), correction=correction, root=root, canonical=canonical,
-                       inherited=inherited, projection_uri=projection.as_uri(), photo_indices=photo_indices)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False, suffix=".tmp") as tmp:
-        temporary = Path(tmp.name)
-    try:
-        temporary.write_text(page, encoding="utf-8")
-        temporary.replace(output)
-    finally:
-        temporary.unlink(missing_ok=True)
+                       inherited=inherited, projection_uri=projection.as_uri(), photo_indices=photo_indices,
+                       notebook_root=correction.get("notebook_root") or notebook_root)
+    publish_html(output, page, root / REPORTS / "experiment.html" if normal_export else None)
     return output
+
+
+def publish_html(output, page, compatibility):
+    """Replace complete HTML files. Roll back the old URL if the named file is locked."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".lda-report-") as directory:
+        staged = Path(directory) / "new.html"
+        staged.write_text(page, encoding="utf-8")
+        if compatibility is None:
+            staged.replace(output)
+            return
+        second = Path(directory) / "compat.html"
+        shutil.copyfile(staged, second)
+        with _publish_lock:
+            backup = Path(directory) / "previous.html"
+            if compatibility.exists():
+                shutil.copyfile(compatibility, backup)
+            second.replace(compatibility)
+            try:
+                staged.replace(output)
+            except OSError:
+                if backup.exists():
+                    backup.replace(compatibility)
+                else:
+                    compatibility.unlink()
+                raise
 
 
 def timestamp(value):

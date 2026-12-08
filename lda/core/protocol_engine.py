@@ -175,10 +175,16 @@ class ProtocolEngine:
             self.output.abort_program(reason)
             self.bus.publish("protocol.state", run)
 
-    def fail(self, message: str) -> None:
+    def fail(self, message: str, sample: int) -> None:
         run = self.run
         if run and run.state.active:
             self.output.abort_program("error")
+            if run.start_sample is None or sample < run.start_sample:
+                run.start_sample = run.end_sample = None
+            else:
+                run.end_sample = min(sample, run.end_sample) if run.end_sample is not None else sample
+                self.recording.add_marker(run.end_sample, "protocol_aborted", run.protocol.name,
+                                          {"run_id": run.run_id, "reason": message})
             run.state = ProtocolState.ERROR
             run.message = message
             self.finished_runs.append(run)

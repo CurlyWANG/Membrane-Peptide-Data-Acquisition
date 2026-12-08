@@ -2,7 +2,7 @@
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath, PurePosixPath
 import subprocess
 import sys
 from urllib.parse import parse_qs, urlsplit
@@ -78,9 +78,10 @@ def report_action(uri):
     identity = payload.get("report-location")
     root = report.parent.parent.resolve()
     if identity:
-        original = Path(payload.get("report-root") or "")
         if report.parent.name != "Reports" or not experiment_at(root, identity):
-            if not experiment_at(original, identity):
+            candidates = (identity.get("export_root"), payload.get("report-root"))
+            original = next((Path(p) for p in candidates if p and experiment_at(Path(p), identity)), None)
+            if original is None:
                 raise ValueError("未找到此报告的实验数据，请挂载原数据卷或从实验目录重新导出")
             root = original.resolve()
     elif report.name != "experiment.html" or report.parent.name != "Reports":
@@ -113,10 +114,18 @@ def report_action(uri):
             else:
                 raise ValueError("文件类型无效")
             if not filename and not relative and raw:
-                try:
-                    relative = Path(raw).relative_to(payload.get("report-root") or root)
-                except ValueError:
-                    raise ValueError("历史输出在实验目录之外，请从原始处理日志定位")
+                # Historical saves may use the path syntax of the other platform.
+                path_type = PureWindowsPath if PureWindowsPath(raw).drive else PurePosixPath
+                stored = path_type(raw)
+                if not stored.is_absolute():
+                    relative = stored.as_posix()
+                else:
+                    for base in (payload.get("report-root"), (identity or {}).get("export_root")):
+                        if base and stored.is_relative_to(path_type(base)):
+                            relative = stored.relative_to(path_type(base)).as_posix()
+                            break
+                    if relative is None:
+                        raise ValueError("历史输出在实验目录之外，请从原始处理日志定位")
             if relative:
                 path = (root / relative).resolve()
                 if not path.is_relative_to(root) and not any(path.is_relative_to(p) for p in sibling_pipettes(root)):

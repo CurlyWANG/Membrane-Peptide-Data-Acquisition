@@ -434,3 +434,29 @@ def test_file_browser_groups_pipettes_and_reads_other_experiment(tmp_path):
         assert {row.path for rows in groups.values() for row in rows} == {first, second}
     finally:
         catalog.shutdown()
+
+
+def test_status_bar_uses_worker_buffer_snapshot(tmp_path, monkeypatch):
+    import threading
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.ui.main_window import MainWindow
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), tmp_path / "data", tmp_path / "lib")
+    w = MainWindow(ws, QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    w.toggle_monitoring(True)
+    def backlog():
+        assert threading.current_thread() is not threading.main_thread(), "GUI entered DAQ"
+        return 321
+    monkeypatch.setattr(ws.backend, "input_backlog", backlog)
+    try:
+        deadline = time.monotonic() + 1
+        while ws.acquisition.stats.get("input_backlog") != 321 and time.monotonic() < deadline:
+            time.sleep(.01)
+        w._update_ui()
+        assert "321 samples" in w.st["buf"].text()
+    finally:
+        ws.stop_monitoring()
+        w.close()

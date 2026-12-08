@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -25,7 +27,7 @@ def main(argv=None) -> int:
     log_path = paths.setup_logging()
     log = logging.getLogger("lda")
 
-    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtCore import QSettings, Qt, QTimer
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     import pyqtgraph as pg
@@ -94,7 +96,29 @@ def main(argv=None) -> int:
     b = build_info()
     log.info("%s %s started (commit %s from %s, modified: %s, describe: %s; log: %s)", APP_NAME, b["version"],
              b["commit"], b["source"], "unknown" if b["dirty"] is None else b["dirty"], b["describe"] or "-", log_path)
-    return app.exec()
+    from lda.hang_watchdog import HangWatchdog
+
+    def progress():
+        acq = ws.acquisition
+        stats = acq.stats
+        session = ws.recording.last_session
+        writer = session.writer if session else None
+        return (f"AI={acq.next_index} AO_submitted={stats.get('ao_submitted')} "
+                f"AO_generated={stats.get('ao_generated')} monitoring={ws.monitoring} "
+                f"TDMS={writer.path.name if writer else '-'} TDMS_samples={writer.samples if writer else 0}")
+
+    with ExitStack() as stack:
+        path = log_path.with_name(f"{log_path.stem}-hang-{os.getpid()}.log")
+        try:
+            watcher = stack.enter_context(HangWatchdog(path, progress))
+        except OSError:
+            log.exception("Could not open hang diagnostics %s", path)
+        else:
+            heartbeat = QTimer(app, interval=250, timeout=watcher.heartbeat)
+            heartbeat.start()
+            stack.callback(heartbeat.stop)
+            log.info("UI hang diagnostics: %s", path)
+        return app.exec()
 
 
 if __name__ == "__main__":

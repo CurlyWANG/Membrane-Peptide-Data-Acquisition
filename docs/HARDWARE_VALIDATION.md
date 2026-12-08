@@ -20,4 +20,6 @@ Use this checklist to qualify the acquisition setup on the lab PC. For routine s
 10. **Error handling.** Unplug nothing; instead use a bad configuration (e.g. wrong device name) and confirm an
     explicit error. Fill a small USB disk during recording to confirm the disk-error path.
 
+For the 4.1.0-alpha.6 stop/restart check, repeat steps 3 and 4 across monitoring sessions. Confirm each new session starts disarmed, the measured output reaches the configured safe level after stopping, and the new file's command steps match its input edges. If a hang recurs, retain the matching `lda-YYYYMMDD.log`, `lda-YYYYMMDD-hang-PID.log` and the affected recording. The progress counters in the hang log are software observations. Verify the output voltage independently.
+
 Simulation mode never counts as validation of steps 3–10.

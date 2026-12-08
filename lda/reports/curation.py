@@ -2,7 +2,7 @@
 from datetime import date
 import json
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -42,6 +42,12 @@ def read_curation(root, name, embedded=None):
             data = overlay(data, overrides)
         if data["experiment"] != name:
             raise ValueError("experiment must match the selected experiment")
+        if "notebook_root" in data:
+            value = data["notebook_root"].replace("\\", "/")
+            archive = PureWindowsPath(value) if PureWindowsPath(value).drive else PurePosixPath(value)
+            if not archive.is_absolute() or archive.name != root.name:
+                raise ValueError("notebook_root must be the absolute path of this experiment")
+            data["notebook_root"] = archive.as_posix()
         zone = ZoneInfo(data["timezone"]) if data.get("timezone") else None
         if data.get("date"):
             date.fromisoformat(data["date"])

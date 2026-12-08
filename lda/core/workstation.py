@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from .. import APP_NAME, __version__
-from ..hardware import HardwareError, backend_class
+from ..hardware import backend_class
 from ..hardware.xe_stage import StageBuffer
 from ..hardware.config import HardwareProfile, default_profile
 from ..protocols.library import ProtocolLibrary
@@ -36,6 +36,7 @@ from .protocol_engine import ProtocolEngine, ProtocolError
 from .recording import RecordingEngine, RecordingSeries
 
 log = logging.getLogger(__name__)
+STOP_PENDING = "DAQ cleanup is still pending. Output is unconfirmed. Restart is blocked until cleanup finishes."
 
 
 class WorkstationError(RuntimeError):
@@ -89,7 +90,8 @@ class Workstation:
         self._sweep_runs: dict = {}
         self.device_simulated = False
 
-        self.bus.subscribe("acquisition.error", self._on_acquisition_error)
+        self.bus.subscribe("acquisition.fault", self._on_acquisition_error)
+        self.bus.subscribe("acquisition.stopped", self._on_acquisition_stopped)
         self.bus.subscribe("recording.error", self._on_recording_error)
         self.bus.subscribe("recording.data_lost", self._on_recording_error)
         self.bus.subscribe("output.changed", self._on_output_changed)
@@ -104,7 +106,7 @@ class Workstation:
         return self.profile.simulated
 
     def set_profile(self, profile: HardwareProfile) -> None:
-        if self.monitoring:
+        if self.monitoring or self.acquisition.worker_alive:
             raise WorkstationError("Stop monitoring before changing the hardware configuration.")
         errs = profile.validate()
         if errs:
@@ -143,6 +145,17 @@ class Workstation:
     def start_monitoring(self) -> None:
         if self.monitoring:
             return
+        if self.acquisition.worker_alive:
+            raise WorkstationError("Previous DAQ session is still stopping. Wait for hardware cleanup.")
+        if self.acquisition.release_error:
+            # Retry releasing the old task before touching the new session's configuration.
+            try:
+                self.backend.stop()
+            except Exception as exc:
+                raise WorkstationError(f"Previous DAQ tasks could not be released: {exc}") from exc
+            if self.output.outputs and not self.backend.emergency_safe(self.output.safe_raw()):
+                raise WorkstationError("Previous DAQ session released, but its static safe output write failed.")
+            self.acquisition.release_error = ""
         p = self.profile
         devices = self.discover()
         dev = next((d for d in devices if d.name == p.device), None)
@@ -166,13 +179,15 @@ class Workstation:
         self.output.configure(p)
         self.recording.configure(p, self.acquisition, self._root_props())
         self.protocols.configure(p)
+        self.last_error = ""
+        self.monitoring = True
         try:
             self.acquisition.start(self.backend, p, self.output)
-        except HardwareError as exc:
+        except Exception as exc:
+            self.monitoring = False
             raise WorkstationError(str(exc)) from exc
-        self.monitoring = True
-        self.last_error = ""
-        self.bus.publish("monitoring", True)
+        if self.monitoring:
+            self.bus.publish("monitoring", True)
 
     def stop_monitoring(self, reason: str = "monitoring stopped") -> None:
         if not self.monitoring:
@@ -184,26 +199,19 @@ class Workstation:
         if self.output.outputs and self.acquisition.running:
             self.output.disarm(reason)
             time.sleep(min(1.0, self.profile.ao_lead_ms / 1000.0 + 0.06))  # let safe values play out
-        self.acquisition.stop()
+        stopped = self.acquisition.stop()
         self.recording.force_finish(reason)
-        if self.backend is not None and self.output.outputs:
-            ok = False
-            try:
-                ok = bool(self.backend.emergency_safe(self.output.safe_raw()))
-            except Exception as exc:
-                log.error("Safe output after stop failed: %s", exc)
-            if not ok:
-                msg = ("Could not confirm that the analog outputs were set to their safe values after stopping. "
-                       "Check the outputs with a meter before touching the sample.")
-                self.last_error = msg
-                self.add_event("Safe output not confirmed", msg, internal=True)
-                self.bus.publish("safety.unconfirmed", msg)
         if self.protocols.run and self.protocols.run.state.active:
             self.protocols.run.state = ProtocolState.ABORTED
             self.protocols.run.message = reason
             self.bus.publish("protocol.state", self.protocols.run)
         self.monitoring = False
         self.bus.publish("monitoring", False)
+        if not stopped:
+            self.last_error = STOP_PENDING
+            log.error(STOP_PENDING)
+            self.add_event("DAQ stop pending", STOP_PENDING, self.sample_index, internal=True)
+            self.bus.publish("safety.unconfirmed", STOP_PENDING)
 
     @property
     def sample_index(self) -> int:
@@ -222,7 +230,7 @@ class Workstation:
             self._sweep_auto = None
             if self.monitoring:
                 self.output.disarm("disarm")
-            self.add_event("Output disarmed", "Outputs returned to safe values", internal=True)
+            self.add_event("Output disarmed", "Safe output requested", internal=True)
 
     def set_output(self, channel_id: str, value: float) -> None:
         try:
@@ -233,7 +241,7 @@ class Workstation:
     def zero_outputs(self) -> list[str]:
         """Set every output not driven by a protocol to 0 (requires arming). Returns problems."""
         if not self.monitoring or not self.output.armed:
-            return ["Output is not armed; outputs are already at their safe values."]
+            return ["Output is not armed. No new zero command was submitted."]
         problems = []
         for c in self.output.outputs:
             try:
@@ -443,14 +451,23 @@ class Workstation:
         self.recording.stop("stop all")
         if self.monitoring:
             self.output.disarm("stop all")
-        self.add_event("Stop all", "Protocol stopped, recording ended, outputs set to safe values", internal=True)
+        self.add_event("Stop all", "Protocol and recording stop requested; safe output requested", internal=True)
+
+    def _on_acquisition_stopped(self, _topic, payload) -> None:
+        if self.acquisition.cleanup_warning:
+            msg = self.acquisition.cleanup_warning
+            self.last_error = f"{self.acquisition.error or ''} {msg}".strip()
+            log.error(self.last_error)
+            self.add_event("Safe output not confirmed", msg, self.sample_index, internal=True)
+            if not payload["error"]:
+                self.bus.publish("safety.unconfirmed", msg)
 
     def _on_acquisition_error(self, _topic, payload) -> None:
         msg = payload.get("message", "Acquisition error")
         self.last_error = msg
         self._sweep_auto = None
         self._repeat = None
-        self.protocols.fail(msg)
+        self.protocols.fail(msg, payload["sample"])
         self.recording.force_finish("hardware error")
         self.output.armed = False
         self.monitoring = False
@@ -568,6 +585,9 @@ class Workstation:
 
     def poll(self) -> None:
         """Housekeeping on the UI thread (~10 Hz). Nothing time-critical happens here."""
+        if self.last_error == STOP_PENDING and not self.acquisition.worker_alive:
+            self.last_error = self.acquisition.cleanup_warning or self.acquisition.error or ""
+            self.add_event("DAQ cleanup finished", self.last_error or "DAQ tasks released", internal=True)
         self.flush_stage_events()
         self._check_disk()
         while self._deferred:

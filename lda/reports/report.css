@@ -144,7 +144,10 @@ aside.rail{flex:0 0 330px;position:sticky;top:64px;height:calc(100vh - 84px);dis
 #processing-log .process-line::before{content:"";grid-area:1/2;width:8px;height:8px;margin-top:4px;border-radius:50%;background:var(--event-ink)}
 #processing-log .process-line time,#experiment-panel .experiment-line time{grid-area:1/1;white-space:nowrap;color:var(--mu);font:inherit;font-family:ui-monospace,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
 #processing-log .lnb-event-body{grid-area:1/3;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#processing-log .lnb-event-body strong,#processing-log .lnb-event-action{font:inherit;color:inherit;margin:0}
+#processing-log .native-event-body{display:flex;align-items:baseline;gap:4px}
+#processing-log .event-subject{min-width:0;font-weight:650;overflow:hidden;text-overflow:ellipsis}
+#processing-log .lnb-event-action{flex:none;font-size:11px;font-weight:600;color:var(--event-ink)}
+#processing-log .native-event-body small{flex:0 3 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 #processing-log .process-event .process-line time{color:var(--event-ink)}
 #processing-log .lnb-event-body small{display:inline;font-size:inherit;color:var(--mu);margin-left:.4em}
 .log-empty{padding:7px;color:var(--mu)}

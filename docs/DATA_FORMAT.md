@@ -21,7 +21,8 @@ Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored 
 | schema | `LDA-Studio/1` |
 | app | `LDA` from 4.0.0 onward, `LDA Studio` in earlier Python releases |
 | file_status | `incomplete` while writing (stays so after a crash); `completed` or `completed_with_issues` |
-| integrity | `ok`, `incomplete`, `data_lost`, `write_error` |
+| integrity | `ok`, `incomplete`, `data_lost`, `write_error`, `command_missing` |
+| command_missing_start_sample, command_missing_end_sample | Present on a file affected by an AO stall. Absolute half-open interval in which AI was read beyond the submitted command. Raw inputs are retained and Command contains NaN. Each file in a timed series reports its own overlap. |
 | sample_rate, start_sample, end_sample, sample_count | sample bookkeeping (indices of the acquisition stream) |
 | recording_owner / recording_mode | Owner is `manual` or `protocol`. Modes include `continuous`, `timed`, `repeated`, `segmented` (timed series), and `protocol`. |
 | simulated | true for Simulation data (also for NI MAX simulated devices) |

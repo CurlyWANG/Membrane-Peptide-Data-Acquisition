@@ -8,11 +8,9 @@ Because the engine decides which AO sample index each protocol sample lands on,
 protocol start/end sample indices are exact by construction (relative to the AO
 stream; see hardware/base.py for how that maps to AI samples).
 
-Consequences of the lead time (default 250 ms, configurable):
-  * a manual bias change or a Stop takes effect up to `lead` later;
-  * samples already handed to the device always play out.
-Stop All / hardware errors additionally abort the device tasks and attempt a
-static write of safe values (see Workstation.stop_all).
+During healthy streaming, queued samples introduce up to one lead interval
+of latency for a manual change, Disarm or Stop All. Stopping monitoring or
+ending acquisition on error releases the tasks before a static safe write.
 """
 from __future__ import annotations
 
@@ -153,10 +151,12 @@ class OutputEngine:
     def initial_block(self) -> np.ndarray:
         return self._generate(self.lead)
 
-    def service(self, backend) -> None:
+    def service(self, backend, backlog: int | None = None) -> None:
         if not self.outputs:
             return
-        need = self.lead - backend.ao_backlog()
+        if backlog is None:
+            backlog = backend.ao_backlog()
+        need = self.lead - backlog
         if need >= self.min_chunk:
             backend.write_ao(self._generate(need))
 

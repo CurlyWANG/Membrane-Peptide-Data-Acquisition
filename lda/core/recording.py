@@ -83,6 +83,7 @@ class RecordingSession:
     queued_samples: int = 0
     first_wall: Optional[float] = None
     stop_reason: str = ""
+    command_missing_from: Optional[int] = None
     created: float = field(default_factory=time.time)
     calib: list = field(default_factory=list)      # [[abs_sample or None, {channel_id: [scale, offset]}], ...]
     series: Optional[RecordingSeries] = None
@@ -229,7 +230,10 @@ class RecordingEngine:
             if not s:
                 return
             s.stop_reason = s.stop_reason or reason
-            if s.next_expected is not None and s.end_sample is not None and s.next_expected < s.end_sample:
+            if reason == "hardware error" and s.integrity == "ok":
+                s.integrity = "incomplete"
+            if (s.command_missing_from is None and s.next_expected is not None
+                    and s.end_sample is not None and s.next_expected < s.end_sample):
                 s.issues.append(f"Ended early at sample {s.next_expected} ({reason}).")
                 if reason != "user":
                     s.integrity = "incomplete"
@@ -274,6 +278,10 @@ class RecordingEngine:
                     return
             lo, hi = max(block.start, s.next_expected), min(block.end, end)
             if hi > lo:
+                if block.command_missing_from is not None and block.command_missing_from < hi:
+                    s.command_missing_from = max(lo, block.command_missing_from)
+                    if s.integrity == "ok":
+                        s.integrity = "command_missing"
                 a, b = lo - block.start, hi - block.start
                 rows = [block.ai[i, a:b] for i in self.ai_rows] + [block.ao[j, a:b] for j in range(block.ao.shape[0])]
                 if s.first_wall is None:
@@ -481,6 +489,14 @@ class RecordingEngine:
                          series_count=series.count, markers_json=json.dumps(markers, ensure_ascii=False),
                          start_time_estimate=_dt.datetime.fromtimestamp(wall).astimezone().isoformat(
                              timespec="microseconds") if wall is not None else "")
+        if s.command_missing_from is not None and end is not None:
+            first_missing = max(s.command_missing_from, props["start_sample"])
+            if first_missing < end:
+                if props["integrity"] == "ok":
+                    props["integrity"] = "command_missing"
+                detail = f"AO command missing for samples [{first_missing}, {end})."
+                props.update(file_status="completed_with_issues", command_missing_start_sample=first_missing,
+                             command_missing_end_sample=end, issues=(props["issues"] + " " + detail).strip())
         if s.stage_trace:
             rows = []
             error = ""
@@ -496,10 +512,12 @@ class RecordingEngine:
         s.writer.finalize(props)
 
     def _final_props(self, s: RecordingSession) -> dict:
-        status = "completed" if s.integrity == "ok" else f"completed_with_issues"
+        # _finalize_file adds the missing AO interval only to files it intersects.
+        integrity = "ok" if s.integrity == "command_missing" else s.integrity
+        status = "completed" if integrity == "ok" else "completed_with_issues"
         return {
             "file_status": status,
-            "integrity": s.integrity,
+            "integrity": integrity,
             "start_sample": s.start_sample if s.start_sample is not None else 0,
             "end_sample": s.end_sample if s.end_sample is not None else 0,
             "sample_count": s.writer.samples,

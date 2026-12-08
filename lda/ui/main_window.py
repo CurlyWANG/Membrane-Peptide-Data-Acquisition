@@ -911,7 +911,7 @@ class MainWindow(QMainWindow):
             details.append(f"Protocol ({run.state.value}): {run.protocol.name}")
         if details:
             logging.getLogger(__name__).info("Stop requested at AI sample %d, AO written %d, armed=%s: %s",
-                                             ws.sample_index, ws.output.write_index, ws.output.armed,
+                                             ws.sample_index, ws.acquisition.stats.get("ao_submitted", 0), ws.output.armed,
                                              " | ".join(details))
         return "\n".join(details)
 
@@ -1147,11 +1147,11 @@ class MainWindow(QMainWindow):
             if payload.get("source") == "user" or payload.get("type") in MARKED_EVENTS:
                 self.plots.add_marker(payload.get("sample_index"), payload.get("type", ""))
         elif topic == "acquisition.error":
-            safe = "Outputs were set to their safe values." if payload.get("safe_output") else \
+            safe = "The static safe output write was accepted by the driver." if payload.get("safe_output") else \
                 "Could not confirm that outputs returned to safe values. Check the hardware."
             QMessageBox.critical(self, "Hardware error",
-                                 f"Acquisition stopped: {payload.get('message', '')}\n\n{safe}\nAny recording was "
-                                 f"closed and marked; data saved before the error is kept.")
+                                 f"Acquisition stopped: {payload.get('message', '')}\n\n{safe}\n"
+                                 "Recording stopped. Check the TDMS file status and integrity details.")
         elif topic in ("recording.data_lost", "recording.error"):
             msg = payload.get("message", "")
             if msg != self._error_shown:
@@ -1308,7 +1308,7 @@ class MainWindow(QMainWindow):
             self.camera_archive.setText(str(ws.experiment.media_index().parent))
         self.st["camera"].setText(f"NIS · {self.microscope.status.text()}")
         self.st["rate"].setText(f"{p.sample_rate/1000:g} kS/s")
-        backlog = ws.backend.input_backlog() if (mon and ws.backend) else 0
+        backlog = ws.acquisition.stats.get("input_backlog", 0) if mon else 0
         self.st["buf"].setText(f"Buffer: {backlog / p.sample_rate:.2f} s ({backlog:,} samples)")
         self.st["drop"].setText(f"Dropped: {ws.recording.dropped_samples:,}")
         if st["disk_free"] is not None and ws.disk_total:
@@ -1348,9 +1348,13 @@ class MainWindow(QMainWindow):
                     != QMessageBox.Yes:
                 e.ignore()
                 return
+        ws.shutdown()
+        if ws.acquisition.worker_alive:
+            self._error("DAQ still stopping", "Waiting for DAQ cleanup. Check the output independently before closing.")
+            e.ignore()
+            return
         for tm in (self.plot_timer, self.ui_timer, self.poll_timer):
             tm.stop()
-        ws.shutdown()
         ws.poll()
         # Wait until every queued sample is on disk (no fixed timeout); only a dead writer ends the wait.
         t0, shown = time.time(), False

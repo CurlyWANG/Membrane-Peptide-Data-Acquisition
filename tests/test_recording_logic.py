@@ -210,6 +210,7 @@ def test_hardware_error_finalizes_recording_and_reports(ws):
     with RecordingFile(ws.recording.last_session.path) as f:
         assert f.channels[0].length > 0
         assert "hardware error" in f.props.get("stop_reason", "")
+        assert f.status == "completed_with_issues"
 
 
 def test_pipette_recording_names(tmp_path):
@@ -350,3 +351,110 @@ def test_psd_group_exports_match_recorded_plateaus(ws):
             data = np.loadtxt(folder / row["file"], delimiter=",", skiprows=1)
             assert data.shape == (row["samples"] // 2 + 1, 2)
     assert ws.output_value("ao_cmd") == 0 or wait(lambda: ws.output_value("ao_cmd") == 0)
+
+
+def test_ai_overtakes_frozen_output_keeps_last_block_and_flags_tdms(ws, monkeypatch):
+    ws.arm_output(True)
+    ws.start_recording("DT")
+    ws.run_protocol(step_trial("ao_cmd", 180, 8, 0, record=False))
+    wait(lambda: ws.output_value("ao_cmd") == 180)
+    session = ws.recording.active
+    backend = ws.backend
+    safe_calls = []
+    monkeypatch.setattr(backend, "emergency_safe", lambda values: safe_calls.append(values) or True)
+
+    # Model a silent AO stop. AI keeps delivering new blocks from the shared clock.
+    def read_ai(timeout):
+        time.sleep(0.01)
+        return np.full((2, 200), 1.7971)
+    monkeypatch.setattr(backend, "read", read_ai)
+    monkeypatch.setattr(backend, "ao_backlog", lambda: ws.output.lead)
+    wait(lambda: not ws.monitoring and finished(ws), timeout=2)
+    assert ws.protocols.run.state == ProtocolState.ERROR
+    assert not ws.output.armed and safe_calls == [{"ao_cmd": 0.0}]
+    with RecordingFile(session.path) as f:
+        cmd = f.read(f.channel("Command/Voltage Command"), physical=False)
+        missing = np.flatnonzero(np.isnan(cmd))
+        assert missing.size and missing.size <= 200
+        assert np.isnan(cmd[missing[0]:]).all()
+        assert f.status == "completed_with_issues"
+        assert f.props["command_missing_start_sample"] == f.start_sample + missing[0]
+        assert ws.protocols.run.end_sample == f.props["command_missing_start_sample"]
+        assert f.props["command_missing_end_sample"] == f.start_sample + len(cmd)
+        assert f.read(f.channel("Raw/Membrane Voltage"), physical=False)[-1] == 1.7971
+    ws.start_monitoring()
+    wait(lambda: ws.sample_index > 0)
+    assert not ws.output.armed
+
+
+def test_stop_timeout_does_not_release_or_reuse_a_live_session(ws, monkeypatch):
+    import threading
+    backend = ws.backend
+    worker = ws.acquisition._thread
+    released = threading.Event()
+    entered = threading.Event()
+    calls = []
+    real_stop = backend.stop
+    def delayed_close():
+        entered.set()
+        released.wait(6)
+        real_stop()
+        calls.append("closed")
+    monkeypatch.setattr(backend, "stop", delayed_close)
+    monkeypatch.setattr(backend, "emergency_safe", lambda values: calls.append("safe") or True)
+    try:
+        ws.stop_monitoring()
+        assert entered.is_set() and worker.is_alive()
+        assert calls == []
+        with pytest.raises(WorkstationError):
+            ws.start_monitoring()
+        assert ws.backend is backend
+    finally:
+        released.set()
+        worker.join(2)
+    assert calls == ["closed", "safe"]
+    ws.start_monitoring()
+    wait(lambda: ws.sample_index > 0)
+
+
+def test_partial_ni_write_reports_error():
+    from types import SimpleNamespace
+    from lda.hardware.base import HardwareError
+    from lda.hardware.ni_daq import NIDAQBackend
+    backend = NIDAQBackend(default_profile())
+    backend.ao_task = object()
+    backend.writer = SimpleNamespace(write_many_sample=lambda data, timeout: 7)
+    with pytest.raises(HardwareError):
+        backend.write_ao(np.ones((1, 10)))
+    assert backend._ao_written == 7
+
+
+def test_segmented_output_fault_marks_only_overlapping_files(ws, monkeypatch):
+    ws.record_options.mode = "segmented"
+    ws.record_options.duration_s = .03
+    ws.record_options.repeat_count = 20
+    ws.start_recording("DT")
+    s = ws.recording.active
+
+    # Force the last AI block to span multiple file boundaries beyond the AO tail.
+    def read_ai(timeout):
+        time.sleep(.01)
+        return np.ones((2, 7200))
+    monkeypatch.setattr(ws.backend, "ao_backlog", lambda: ws.output.lead)
+    monkeypatch.setattr(ws.backend, "read", read_ai)
+    wait(lambda: not ws.monitoring and finished(ws), timeout=2)
+    assert s.integrity == "command_missing"
+    covered = []
+    for path in s.series.paths:
+        with RecordingFile(path) as f:
+            cmd = f.read(f.channel("Command/Voltage Command"), physical=False)
+            missing = np.flatnonzero(np.isnan(cmd))
+            if missing.size:
+                interval = (f.props["command_missing_start_sample"], f.props["command_missing_end_sample"])
+                assert interval == (f.start_sample + missing[0], f.start_sample + len(cmd))
+                covered.append(interval)
+            else:
+                assert f.status == "completed"
+                assert "command_missing_start_sample" not in f.props
+    assert len(covered) >= 2
+    assert all(left[1] == right[0] for left, right in zip(covered, covered[1:]))

@@ -353,3 +353,56 @@ def test_formed_membrane_resistance_stops_at_cell_or_rupture():
               [(5, "Membrane formed"), (18, "Membrane breakdown"), (30, "Membrane formed")]]
     link_formation_markers([dict(label="P01", files=files)], events)
     assert [bool(f["observations"].get("after_formation")) for f in files] == [False, True, False, False, False]
+
+
+def test_cross_platform_reexport_keeps_notebook_root_saves_and_old_url(tmp_path):
+    from urllib.parse import urlencode
+    from lda.reports.file_action import report_action, report_json
+
+    exp = ExperimentManager(tmp_path)
+    exp.metadata["experiment"]["id"] = "Archive"
+    exp.save()
+    root = exp.report_root()
+    old = root / "Reports/experiment.html"
+    old.parent.mkdir(exist_ok=True)
+    # An earlier formal report may be the last remaining copy of the saved-output journal.
+    event = {"id": "prior-save", "kind": "save", "outputs": ["a.h5", "b.h5"],
+             "origin": "P1/Data/raw.tdms", "time": "2025-07-15T20:14:22-04:00"}
+    archive = "/Volumes/T7/Archive" if root.drive else "D:/Experiment/Archive"
+    old.write_text('<html data-lda-report="1.0"><script type="application/json" id="report-root">'
+                   + json.dumps(archive) + '</script><script type="application/json" id="trace-seed">'
+                   + json.dumps([event]) + '</script></html>', encoding="utf-8")
+    for _ in range(2):
+        formal = generate_report(root)
+        assert formal.read_bytes() == old.read_bytes()
+        data = report_json(old)
+        assert data["report-root"] == archive and data["trace-seed"] == [event]
+    copy = tmp_path / "Detached.html"
+    copy.write_bytes(old.read_bytes())
+    uri = "lda-report-v1://open?" + urlencode({"report": copy.as_uri()})
+    assert report_action(uri) == ("open", root)
+    (root / "b.h5").touch()
+    reveal = "lda-report-v1://reveal?" + urlencode(dict(report=copy.as_uri(), event="prior-save", role="output", index=1))
+    assert report_action(reveal) == ("reveal", root / "b.h5")
+
+
+def test_locked_named_report_keeps_both_previous_files(tmp_path, monkeypatch):
+    import pytest
+    from lda.reports.experiment import publish_html
+
+    named = tmp_path / "Experiment Report.html"
+    legacy = tmp_path / "experiment.html"
+    named.write_bytes(b"previous named")
+    legacy.write_bytes(b"previous archive")
+    replace = Path.replace
+
+    def fail_on_named(path, target):
+        if target == named:
+            raise PermissionError("report locked")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail_on_named)
+    with pytest.raises(PermissionError):
+        publish_html(named, "new", legacy)
+    assert named.read_bytes() == b"previous named"
+    assert legacy.read_bytes() == b"previous archive"

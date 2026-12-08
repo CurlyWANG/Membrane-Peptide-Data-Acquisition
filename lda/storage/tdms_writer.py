@@ -116,10 +116,10 @@ class TdmsSessionWriter:
                     phys[col:stop] = data[i, col:stop] * scale + offset
                 objs.append(ChannelObject("Calibrated", c.name, phys, props))
         self._writer.write_segment(objs)
+        self._sync()
         self._first_data = False
         self.samples += data.shape[1]
         self.segments += 1
-        self._sync()
 
     def write_stage(self, rows, start_wall):
         stamps, positions, statuses, images = zip(*(row[:4] for row in rows))

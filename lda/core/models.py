@@ -22,6 +22,7 @@ class DataBlock:
     ao: np.ndarray
     rate: float
     wall_time: float
+    command_missing_from: int | None = None  # absolute start of an unsubmitted AO suffix
 
     @property
     def n(self) -> int:
