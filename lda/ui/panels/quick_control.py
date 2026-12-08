@@ -12,14 +12,15 @@ import numpy as np
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QMenu, QPushButton, QRadioButton,
-                               QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+                               QGridLayout, QHBoxLayout, QLabel, QListWidget, QMenu, QPushButton, QRadioButton,
+                               QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, cycling, function_wave, iv_sweep
 from ...protocols.waveform_generator import render_segment, segment_samples
 from ..theme import icon, shape_icon
 from ..widgets.common import Card, StateButton, ispin, mini_plot, spin
+from ..widgets.cycle_levels import CycleLevelsEditor, CycleLevelsTable
 
 
 class QuickPanel(Card):
@@ -183,6 +184,9 @@ class QuickPanel(Card):
     def apply_options(self, widgets):
         pass
 
+    def options_valid(self, widgets):
+        return True
+
     def options(self):
         dlg = QDialog(self)
         dlg.setWindowTitle(f"{self.title_text} options")
@@ -196,11 +200,16 @@ class QuickPanel(Card):
             f.addRow("Save recordings as", trial)
         widgets = self.extra_options(f)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.accepted.connect(dlg.accept)
+
+        def finish(result):
+            if self.options_valid(widgets):
+                dlg.done(result)
+
+        bb.accepted.connect(lambda: finish(QDialog.Accepted))
         bb.rejected.connect(dlg.reject)
         save_default = bb.addButton("Set as default", QDialogButtonBox.ActionRole)
         save_default.setToolTip("Use this panel’s current values at the next launch")
-        save_default.clicked.connect(lambda: dlg.done(2))
+        save_default.clicked.connect(lambda: finish(2))
         f.addRow(bb)
         result = dlg.exec()
         if result:
@@ -213,6 +222,7 @@ class QuickPanel(Card):
                 settings.sync()
                 if settings.status() != settings.Status.NoError:
                     self.flash("Could not save this panel’s default settings.")
+        dlg.deleteLater()
 
     def state(self) -> dict:
         state = {"trial_override": self.trial_override, "channel": self.channel_id}
@@ -781,25 +791,22 @@ class CyclePanel(QuickPanel):
     def __init__(self, qc):
         super().__init__(qc)
         self.end_behavior = "zero"
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Level", "Duration (s)"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.verticalHeader().setDefaultSectionSize(22)
+        self.table = CycleLevelsTable()
         self.table.setFixedHeight(90)
-        for v, d in ((0, 10), (150, 60), (-150, 60), (150, 60), (0, 10)):
-            self._add(v, d)
+        self.table.set_levels(((0, 10), (150, 60), (-150, 60), (150, 60), (0, 10)))
         self.grid.addWidget(self.table, 0, 0, 1, 3)
         b = QHBoxLayout()
         add, rem = QPushButton("Add level"), QPushButton("Remove")
-        add.clicked.connect(lambda: self._add(0, 1))
+        add.clicked.connect(self.table.add_level)
+        add.clicked.connect(self.changed)
         rem.clicked.connect(lambda: self.table.removeRow(self.table.currentRow()))
+        rem.clicked.connect(self.changed)
         b.addWidget(add)
         b.addWidget(rem)
         self.grid.addLayout(b, 1, 0, 1, 3)
         self.cycles = self.row(2, "Cycles", ispin(1, 1, 100000), "")
         self.add_preview()
         self.table.itemChanged.connect(self.changed)
-        self.table.model().rowsRemoved.connect(self.changed)
         self.cycles.valueChanged.connect(self.changed)
         self.finish()
 
@@ -809,39 +816,22 @@ class CyclePanel(QuickPanel):
             _preview(self.plot, protocol, self.ws.profile.sample_rate)
             self.plot.setToolTip(f"One cycle · {self.cycles.value()} repetitions")
             self.flash("")
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             self.plot.curve.clear()
             self.flash(str(exc))
 
     def state(self):
-        levels = [[self.table.item(r, c).text() for c in range(2)] for r in range(self.table.rowCount())]
-        return {**super().state(), "levels": levels, "end_behavior": self.end_behavior}
+        return {**super().state(), "levels": self.table.levels(), "end_behavior": self.end_behavior}
 
     def restore(self, d):
         super().restore(d)
         self.end_behavior = d.get("end_behavior", self.end_behavior)
         if "levels" in d:
-            self.table.setRowCount(0)
-            for level, duration in d["levels"]:
-                self._add(level, duration)
-
-    def _add(self, v, d):
-        r = self.table.rowCount()
-        self.table.insertRow(r)
-        for c, x in enumerate((v, d)):
-            it = QTableWidgetItem(x if isinstance(x, str) else f"{x:g}")
-            it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            self.table.setItem(r, c, it)
+            self.table.set_levels(d["levels"])
+            self.changed()
 
     def build(self, cycles=None):
-        levels = []
-        for r in range(self.table.rowCount()):
-            try:
-                levels.append((float(self.table.item(r, 0).text()), float(self.table.item(r, 1).text())))
-            except (AttributeError, ValueError):
-                raise ValueError(f"Row {r + 1}: enter numbers for level and duration.")
-        if not levels:
-            raise ValueError("Add at least one level.")
+        levels = self.table.numeric_levels()
         return cycling(self.channel_id, levels, self.cycles.value() if cycles is None else cycles, end_behavior=self.end_behavior)
 
     def extra_options(self, f):
@@ -850,10 +840,24 @@ class CyclePanel(QuickPanel):
             e.addItem(v, k)
         e.setCurrentIndex(max(0, e.findData(self.end_behavior)))
         f.addRow("Afterwards", e)
-        return {"e": e}
+        self.table.setFocus()
+        editor = CycleLevelsEditor(self.table.levels(), self.unit)
+        if self.table.currentRow() >= 0:
+            editor.table.setCurrentCell(self.table.currentRow(), self.table.currentColumn())
+        f.addRow(editor)
+        dlg = f.parentWidget()
+        dlg.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
+        dlg.setSizeGripEnabled(True)
+        screen = self.screen().availableGeometry()
+        dlg.resize(min(720, int(screen.width() * 0.90)), min(1080, int(screen.height() * 0.93)))
+        return {"e": e, "levels": editor}
+
+    def options_valid(self, widgets):
+        return widgets["levels"].valid()
 
     def apply_options(self, w):
         self.end_behavior = w["e"].currentData()
+        self.table.set_levels(w["levels"].table.levels())
 
 
 PANELS = [ManualBiasPanel, IVPanel, StepPanel, FunctionPanel, CyclePanel]

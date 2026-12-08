@@ -1,6 +1,6 @@
 # LDA 使用说明
 
-**文档 1.1 · 2026-12-05**。适用于 Windows 采集和 Mac 仿真／报告复核。正式基线为 4.0.0，示例界面为 4.1.0-alpha.5。采集栏 Note 从 4.1.0-alpha.2 起提供，报告各版的导出入口见第 4 节。实验室采集配置按[硬件验收清单](HARDWARE_VALIDATION.md)核对。
+**文档 1.2 · 2026-12-07**。适用于 Windows 采集和 Mac 仿真／报告复核。正式基线为 4.0.0，Voltage Cycling 大表格从 4.1.0-alpha.7 起提供。采集栏 Note 从 4.1.0-alpha.2 起提供，报告各版的导出入口见第 4 节。实验室采集配置按[硬件验收清单](HARDWARE_VALIDATION.md)核对。
 
 ## 1. 安装和先跑一次仿真
 
@@ -32,6 +32,12 @@
 | **Channels** 与波形 | 找到保存的 Raw 电压、电流和 Command。查看器会对有换算的通道显示物理单位。核对指令方向、返回值和可用的读回。 |
 | **Markers** | 双击 `protocol_start` 或 `protocol_end` 定位。精确样本号在 Metadata 的 `markers_json` 中。对 50 kS/s、单程 1 s、无起始停留的 I–V，两者应相差 50,000 个样本。手动文件可以在两侧多出基线。 |
 | **Metadata** 与文件状态 | 核对 `sample_rate`、`simulated`、`recording_owner`、`file_status`、`integrity`。正常完成的本例应为 `completed`、`ok`。出现异常时一并看 `issues`、`gaps_json` 和 `stop_reason`。 |
+
+### 编辑较长的 Voltage Cycling 序列
+
+打开 **Quick Control → Voltage Cycling** 卡片右上角的齿轮，可以拖大或最大化窗口。表格按执行顺序列出每一级的电压和持续时间（秒）。可直接改数值、增删行，也可在 Excel 复制两列数据（不含表头），选中起始行后点 **Paste levels**。粘贴会从该行起覆盖，超出表尾的行会自动追加。
+
+点 **OK** 将编辑结果应用到当前卡片并更新预览。点 **Set as default** 还会把这套设置保存到下次启动。点 **Cancel** 放弃本次编辑。
 
 <a id="stop-actions"></a>
 

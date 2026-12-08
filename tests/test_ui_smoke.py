@@ -306,6 +306,99 @@ def test_quick_defaults_are_explicit_and_survive_restart(tmp_path):
         w.close()
 
 
+def test_cycle_options_edit_forty_levels(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLineEdit, QPushButton
+    from lda.core.workstation import Workstation
+    from lda.ui.panels.quick_control import CyclePanel
+    from lda.ui.theme import Theme
+    from lda.ui.widgets.cycle_levels import CycleLevelsEditor
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    settings = QSettings(str(tmp_path / "cycle.ini"), QSettings.IniFormat)
+    panel = CyclePanel(SimpleNamespace(ws=ws, theme=Theme(), settings=settings))
+    panel.configure(ws.profile)
+    panel.table.item(0, 0).setText("-75")
+    original = panel.state()
+    rows = [[str(i - 20), str((i + 1) / 4)] for i in range(40)]
+
+    def open_options(interact):
+        def run(dialog):
+            dialog.show()
+            app.processEvents()
+            editor = dialog.findChild(CycleLevelsEditor)
+            buttons = dialog.findChild(QDialogButtonBox)
+            interact(dialog, editor, buttons)
+            return dialog.result()
+        monkeypatch.setattr(QDialog, "exec", run)
+        panel.options()
+
+    def paste_and_cancel(dialog, editor, buttons):
+        table = editor.table
+        assert table.levels() == original["levels"]
+        assert table.horizontalHeaderItem(0).text() == f"Level ({panel.unit})"
+        assert table.viewport().height() > 3 * panel.table.height()
+        app.clipboard().setText("\r\n".join("\t".join(row) for row in rows))
+        next(b for b in editor.findChildren(QPushButton) if b.text() == "Paste levels").click()
+        assert table.levels() == rows
+        table.setCurrentCell(37, 0)
+        app.clipboard().setText("-150\t0.5\n150\t0.75")
+        editor.paste_levels()
+        patched = rows[:37] + [["-150", "0.5"], ["150", "0.75"]] + rows[39:]
+        assert table.levels() == patched
+        app.clipboard().setText("missing duration")
+        editor.paste_levels()
+        assert editor.error.isVisible() and table.levels() == patched
+        next(b for b in editor.findChildren(QPushButton) if b.text() == "Add level").click()
+        assert table.currentRow() == 40 and table.levels()[-1] == ["0", "1"]
+        next(b for b in editor.findChildren(QPushButton) if b.text() == "Remove level").click()
+        assert table.levels() == patched
+        assert panel.state() == original
+        buttons.button(QDialogButtonBox.Cancel).click()
+
+    def paste_and_apply(dialog, editor, buttons):
+        app.clipboard().setText("\n".join("\t".join(row) for row in rows))
+        editor.paste_levels()
+        table = editor.table
+        dialog.resize(720, 960)
+        app.processEvents()
+        assert table.viewport().height() >= 30 * table.rowHeight(0)
+        table.setCurrentCell(39, 1)
+        table.item(39, 1).setText("invalid")
+        ok = buttons.button(QDialogButtonBox.Ok)
+        ok.click()
+        assert dialog.isVisible() and "Row 40" in editor.error.text()
+        table.editItem(table.currentItem())
+        entry = table.findChild(QLineEdit)
+        entry.setText("2.25")
+        ok.click()
+        assert not dialog.isVisible()
+
+    try:
+        open_options(paste_and_cancel)
+        assert panel.state() == original
+        open_options(paste_and_apply)
+        rows[-1][1] = "2.25"
+        assert panel.table.levels() == rows
+        assert [(s.p("level"), s.duration) for s in panel.build().segments] == [
+            (float(v), float(d)) for v, d in rows]
+        assert panel.plot.curve.yData[-1] == 19
+        assert not settings.contains("quick/defaults/cycle")
+
+        def save_default(dialog, editor, buttons):
+            assert editor.table.levels() == rows
+            next(b for b in buttons.buttons() if b.text() == "Set as default").click()
+        open_options(save_default)
+        assert json.loads(settings.value("quick/defaults/cycle"))["levels"] == rows
+        assert not ws.output.armed and not ws.protocols.active
+    finally:
+        panel.close()
+        ws.shutdown()
+
+
 def test_psd_tab_calibrated_input_spectra(tmp_path):
     import numpy as np
     from PySide6.QtCore import QSettings
