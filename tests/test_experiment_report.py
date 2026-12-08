@@ -78,6 +78,41 @@ def test_partial_file_and_unavailable_media_do_not_hide_other_records(tmp_path):
     assert not (folder.parent / "absent").exists()
 
 
+def test_gallery_embeds_actual_video_frame_and_distinguishes_missing_files(tmp_path):
+    from base64 import b64decode
+    from io import BytesIO
+    import re
+    from PIL import Image
+
+    manager = ExperimentManager(tmp_path)
+    manager.save()
+    root = manager.folder().parent
+    index = root / "media_index.sqlite"
+    movie = root / "clip #1.mp4"
+    movie.write_bytes((Path(__file__).parent / "fixtures/red-frame.mp4").read_bytes())
+    damaged = root / "incomplete.mp4"
+    damaged.write_bytes(b"partial recording")
+    for path, pipette, start in [(damaged, 1, 2000), (movie, 1, 1000), (root / "lost.mp4", 2, 1500)]:
+        register(index, "video", path, manager.experiment_id, pipette, "Cell1", start)
+    html = generate_report(root).read_text(encoding="utf-8")
+    # The embedded thumbnails remain usable after disconnecting the source media.
+    movie.unlink()
+    gallery = html.split('<section id="photos"', 1)[1].split('</section>', 1)[0]
+    assert re.findall(r'<h3 class="media-group">([^<]+)', gallery) == ["Cell1 · Pipette 01", "Cell1 · Pipette 02"]
+    cards = re.findall(r'<figure id="(photo-\d+)">(.*?)</figure>', gallery, re.S)
+    assert [key for key, _ in cards] == ["photo-0", "photo-2", "photo-1"]
+    playable, corrupt, missing = [body for _, body in cards]
+    assert 'href="../clip%20%231.mp4"' in playable and 'class="video-label"' in playable
+    jpeg = re.search(r'src="data:image/jpeg;base64,([^"]+)"', playable)[1]
+    with Image.open(BytesIO(b64decode(jpeg))) as image:
+        red, green, blue = image.convert("RGB").getpixel((0, 0))
+        assert red > 220 and green < 30 and blue < 30
+    assert 'href="../incomplete.mp4"' in corrupt and "Preview unavailable" in corrupt
+    assert "Video file missing" in missing and "<a " not in missing
+    for key, _ in cards:
+        assert f'href="#{key}"' in html
+
+
 def test_data_button_generates_selected_experiment(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     ws = Workstation(default_profile(), data_root=tmp_path / "Data", library_dir=tmp_path / "lib")
@@ -236,7 +271,7 @@ def test_legacy_headers_curation_and_tiff_discovery(tmp_path):
     assert new.count('data:image/jpeg;base64,') == 2
     for text in ('3.00 s', '12 shared readable samples', '4.00 s', '末段截断', '旁路索引为空',
                  '0.004 kHz', '18:22:14', '文件修改时间', 'Lab journal 3', 'corrected lipid',
-                 'confirmed peptide', 'indexed cell', 'Cell1 · TIFF', '17:00:12-05:00 · OME',
+                 'confirmed peptide', 'indexed cell', '<h3 class="media-group">Cell1</h3>', '17:00:12-05:00 · OME',
                  '150 mM KCl', 'pH 7.3', 'data-draft="file.f-' + stable_id(origin),
                  'href="#f-' + stable_id(origin), 'id="trace-seed">[]</script>'):
         assert text in new

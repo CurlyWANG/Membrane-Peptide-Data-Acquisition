@@ -18,7 +18,7 @@ COLORS = {"IV": "#1F5FC8", "EP": "#B46A00", "DT": "#8E35CF", "照片": "#2E8B47"
 LABELS = {
     "实验与结论": "Experiment & conclusions", "Pipette 总览": "Pipette overview",
     "待核实": "Items to verify", "重点数据": "Highlights", "记录与时间线": "Recordings & timeline",
-    "处理与分析": "Processing & analysis", "全部照片": "All photos", "全部": "All",
+    "处理与分析": "Processing & analysis", "全部照片与录像": "Photos & videos", "全部": "All",
     "有备注": "With notes", "已处理": "Processed", "待初筛": "Unreviewed", "优先回看": "Priority review",
     "保留": "Keep", "可跳过": "Skip", "电解液": "Electrolyte", "脂质": "Lipid",
     "肽": "Peptide", "放大器": "Amplifier", "已有处理结果": "Has processing results",
@@ -166,12 +166,47 @@ def estimate_tables(pips, measurements, correction, sources):
     return "".join(parts) or ui("尚无可用估计。", "No estimates available.")
 
 
+def media_gallery(media):
+    groups = defaultdict(list)
+    for item in media:
+        when = stamp(item["time"])
+        pipette = str(item["pipette"] or "")
+        if pipette.isdigit():
+            pipette = f"Pipette {int(pipette):02d}"
+        heading = " · ".join(filter(None, (item["cell"], pipette)))
+        filename = item["link"]
+        preview = item["preview"]
+        video = item["kind"] == "video"
+        if item.get("missing"):
+            preview = ui("录像文件缺失", "Video file missing") if video else ui("照片文件缺失", "Photo file missing")
+            filename = h(item["name"])
+        elif not preview:
+            preview = ui("无法生成预览", "Preview unavailable")
+        elif video:
+            preview += '<span class="video-label">' + ui("录像", "Video") + '</span>'
+        time = ""
+        if when:
+            detail = f'{when.isoformat(sep=" ")} · {item["source"]}'
+            time = (f'<time datetime="{h(when.isoformat())}" title="{h(detail)}">'
+                    f'{when:%Y-%m-%d %H:%M:%S}</time>')
+        card = (f'<figure id="photo-{item["index"]}"><div class="media-preview">{preview}</div>'
+                f'<figcaption><div class="media-name">{filename}</div>{time}</figcaption></figure>')
+        groups[heading].append((when.timestamp() if when else math.inf, item["name"], card))
+
+    parts = []
+    for heading, cards in groups.items():
+        label = h(heading) if heading else ui("实验媒体", "Experiment media")
+        parts.append(f'<h3 class="media-group">{label}</h3><div class="photos">'
+                     + "".join(card for _, _, card in sorted(cards)) + "</div>")
+    return "".join(parts) or ui("暂无登记的媒体。", "No media registered.")
+
+
 def render_page(name, md, pips, events, processing, media, issues, logs, protocols, psd, projection, *,
                 correction, root, canonical, inherited, projection_uri, photo_indices, notebook_root):
     exp = md.get("experiment") or {}
     files = [f for p in pips for f in p["files"]]
     media_by_pip = defaultdict(list)
-    photos, points, review, groups = [], [], [], []
+    points, review, groups = [], [], []
     valid_ids = {f["id"] for f in files}
     origins = {f["origin"] for f in files}
     cells = {m["cell"] for m in media if m["cell"]}
@@ -182,9 +217,7 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
         key = f"photo-{n}"
         target = correction.get("photo_ids", {}).get(m["origin"], f"tl-photo-{n}")
         when = stamp(m["time"])
-        time = f'<br><time datetime="{h(m["time"])}">{h(when.isoformat(sep=" "))} · {h(m["source"])}</time>' if when else ""
         location = m["cell"] or (f'P{int(m["pipette"]):02d}' if str(m["pipette"]).isdigit() else "—")
-        photos.append(f'<figure id="{key}">{m["preview"]}<figcaption>{h(location)} · {h(m["kind"])}<br>{m["link"]}{time}</figcaption></figure>')
         media_type = "VIDEO" if m["kind"] == "video" else "PH"
         row = (f'<div class="row photo" id="{h(target)}" data-type="{media_type}"><time class="time">{when.strftime("%H:%M") if when else "—"}</time>'
                f'<span class="dot photo-dot"></span><a class="photo-thumb" href="#{key}" aria-label="{h(m["name"])}"></a><div class="main">'
@@ -247,8 +280,8 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
     saves = sum(e.get("kind", "save") == "save" for e in processing)
     photo_count = sum(m["kind"] != "video" for m in media)
     nav = [('top','实验与结论'), ('pips','Pipette 总览'), ('check','待核实'), ('tl','记录与时间线'),
-           *((p["id"],p["label"]) for p in pips), ('proc','处理与分析'), ('photos','全部照片')]
-    counts = {"check":str(len(issues)), "proc":f'<span id="proc-nav-count">{saves}</span>', "photos":str(photo_count)}
+           *((p["id"],p["label"]) for p in pips), ('proc','处理与分析'), ('photos','全部照片与录像')]
+    counts = {"check":str(len(issues)), "proc":f'<span id="proc-nav-count">{saves}</span>', "photos":str(len(media))}
     nav = ''.join(f'<a href="#{h(k)}" class="{"sub" if k.startswith("pip-") else ""}">{label_text(v)}'
                   + (' · '+counts[k] if k in counts else '') + '</a>' for k,v in nav)
     warn_rows = []
@@ -321,7 +354,7 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
 <section id="tl"><div class="filters"><h2 data-en="Recordings &amp; timeline">记录与时间线</h2>{"".join(filters)}</div>{"".join(groups)}{details}</section>
 <section id="proc" class="pad" data-history-count="{hist_count}"><div class="proc-heading"><div><h2 data-en="Processing &amp; analysis">处理与分析</h2><div class="proc-sub"><span id="result-summary"></span> <span id="npa-status"></span></div></div><div class="proc-tools"><button id="show-processing-log" data-en="Processing events">处理事件</button><button id="npa-sync" data-en="Refresh records">刷新记录</button></div></div><div id="npa-results"></div>{history}
 <details id="npa-help" class="proc-help"><summary data-en="First use · Mac connector">首次使用 · Mac 连接设置</summary><p data-en="On a Mac, open the current LDA Report.app once and mount the experiment drive. New saves are recorded in Reports/Processing.">在 Mac 上打开一次新版 LDA Report.app，并连接实验数据盘。新保存的记录写入本实验的 Reports/Processing。</p></details></section>
-<div id="inline-events"></div><section id="photos" class="pad"><h2 data-en="Photos &amp; videos">全部照片与录像</h2><div class="photos">{"".join(photos) or ui("暂无登记的媒体。","No media registered.")}</div></section></main>
+<div id="inline-events"></div><section id="photos" class="pad"><h2 data-en="Photos &amp; videos">全部照片与录像</h2>{media_gallery(media)}</section></main>
 <aside class="rail"><div class="rhead"><b data-en="Acquisition timeline">采集时间线</b><span class="sub">{times}</span></div>{draw_timeline(points)}<div class="legend">{legend}</div><div id="rail-events"><div id="event-console"><div class="event-tabs" role="group" aria-label="事件日志">
 <button id="experiment-tab" aria-pressed="true">{ui("实验事件","Experiment events")} <span>{event_count}</span></button><button id="processing-tab" aria-pressed="false">{ui("处理事件","Processing events")} <span id="proc-event-count"></span></button></div>
 <div id="experiment-panel" class="event-panel"><ol class="log">{"".join(event_html)}</ol>{journals}</div><div id="processing-panel" class="event-panel" hidden><small id="no-source-events" hidden>{ui("当前录制暂无处理事件", "No processing events for this recording")}</small><ol class="log" id="processing-log"></ol></div></div></div></aside></div>

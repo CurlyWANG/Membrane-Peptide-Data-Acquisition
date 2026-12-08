@@ -7,6 +7,8 @@ import os
 import sqlite3
 import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 from base64 import b64encode
@@ -199,6 +201,24 @@ def psd_rows(folder, output, issues):
     return rows
 
 
+def embedded_preview(path, jpeg):
+    url = b64encode(jpeg).decode("ascii")
+    return f'<img class="photo" loading="lazy" alt="{h(path.name)}" src="data:image/jpeg;base64,{url}">'
+
+
+def video_preview(path):
+    # Export also runs on a pool thread or without a GUI. Isolate the multimedia
+    # event loop and bound the time spent on an incomplete recording.
+    try:
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("video_poster.py")), str(path)],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return embedded_preview(path, result.stdout) if result.stdout.startswith(b"\xff\xd8") else ""
+
+
 def photo_preview(path):
     """Embed a small preview so the report remains viewable with the media drive offline."""
     from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
@@ -216,8 +236,7 @@ def photo_preview(path):
     buffer = QBuffer(data)
     if image.isNull() or not buffer.open(QIODevice.WriteOnly) or not image.save(buffer, "JPEG", 75):
         return ""
-    url = b64encode(bytes(data)).decode("ascii")
-    return f'<img class="photo" loading="lazy" alt="{h(path.name)}" src="data:image/jpeg;base64,{url}">'
+    return embedded_preview(path, bytes(data))
 
 
 def media_rows(indices, experiment, output, issues, discovered):
@@ -239,15 +258,19 @@ def media_rows(indices, experiment, output, issues, discovered):
                         continue
                     seen.add(key)
                     preview, ome = "", None
-                    if not path.is_file():
+                    missing = not path.is_file()
+                    if missing:
                         issues.append(Phrase(f"{path.name} · 媒体文件缺失",
                                              f"{path.name} · Missing media file"))
                     elif kind == "photo" and path.suffix.lower() in (".tif", ".tiff"):
                         preview, ome = tiff_photo(path, issues)
                     elif kind == "photo":
                         preview = photo_preview(path)
+                    else:
+                        preview = video_preview(path)
                     rows.append(dict(path=path, pipette=pipette, cell=str(cell or ""), kind=kind, name=path.name,
-                                     link=link(path, output), preview=preview, time=when or ome, source="Index" if when else "OME" if ome else ""))
+                                     link=link(path, output), preview=preview, missing=missing,
+                                     time=when if when is not None else ome, source="Index" if when is not None else "OME" if ome else ""))
         except (sqlite3.Error, OSError) as exc:
             issues.append(f"{index} · {exc}")
     new_rows = []
