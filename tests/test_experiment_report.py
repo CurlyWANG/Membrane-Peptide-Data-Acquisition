@@ -343,6 +343,50 @@ def test_ep_staircase_threshold_is_distinct_from_marked_breakdown(tmp_path):
             assert ep_threshold(rec, rec.channel("Command/Cmd"), rec.channel("Raw/Current")) == expected
 
 
+def test_estimates_follow_recording_identity_and_keep_repeats():
+    from lda.reports.layout import estimate_tables
+    from lda.reports.timeline import measurement_groups
+
+    def file(key, trial="IV", filename="IV site", **facts):
+        return dict(id=key, trial=trial, filename=filename, observations=facts, estimate=key)
+
+    files = [file("bare", filename="IV bare", resistance="6 MΩ"),
+             file("formed1", after_formation=True, resistance="2 GΩ"),
+             file("formed2", membrane="有膜", resistance="2 GΩ"),
+             file("unknown", resistance="7 GΩ"),
+             file("ep", "EP", marked_bv="-210 mV", ep_threshold="-220 mV"),
+             file("below", "EP", ep_threshold="below")]
+    pips = [dict(id="p1", label="P01", info={}, files=files),
+            dict(id="p2", label="P02", info={}, files=[file("other", filename="IV bare", resistance="7 MΩ")])]
+    measurements = {p["id"]: measurement_groups(p["files"]) for p in pips}
+    summary, detail = estimate_tables(pips, measurements, {}, "").split('<details class="estimate-files">')
+    assert summary.count(">2 GΩ</a>") == 2
+    assert summary.count('href="#ep"') == 2 and 'href="#below"' in summary
+    assert 'href="#unknown"' not in summary and 'href="#unknown"' in detail
+    assert summary.index('href="#formed1"') < summary.index('href="#formed2"') < summary.index('href="#p2"')
+    assert 'href="#other"' in summary.split('href="#p2"')[1]
+    pips[0]["info"]["estimates"] = ["7.7 GΩ"]
+    mixed = estimate_tables(pips, measurements, {"estimate_columns": ["最高电阻"]}, "")
+    assert "最高电阻" in mixed and "7.7 GΩ" in mixed and 'href="#other"' in mixed
+
+
+def test_motor_bursts_keep_every_update_and_stop_at_intervening_events():
+    from datetime import datetime, timedelta
+    from lda.reports.timeline import Entry, render_event_rows
+
+    def event(second, target="f1", kind="Motor Z changed", cell="A"):
+        t = datetime(2026, 12, 7) + timedelta(seconds=second)
+        value = f"{second} → {second+1} µm"
+        return Entry(t, target, "事件", value, pip="P01", cell=cell, explicit=kind, position=value), t
+
+    entries = [event(0), event(1), event(2, kind="Membrane formed"), event(3), event(8),
+               event(14), event(15, "f2"), event(16, "f2", cell="B")]
+    rows = render_event_rows(entries, {})
+    assert len(rows) == 6 and sum('class="motor-burst"' in row for row in rows) == 2
+    assert 'Motor Z ×2 · 0 → 2 µm' in rows[0] and rows[2].count('class="experiment-line motor-line"') == 2
+    assert sum(row.count('<li class="event-row"') for row in rows) == len(entries)
+
+
 def test_formed_membrane_resistance_stops_at_cell_or_rupture():
     from lda.reports.observations import link_formation_markers
 

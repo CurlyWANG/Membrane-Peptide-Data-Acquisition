@@ -161,6 +161,14 @@ aside.rail{flex:0 0 330px;position:sticky;top:64px;height:calc(100vh - 84px);dis
 .record-metrics{max-width:200px;font-size:11px;color:var(--mu);overflow-wrap:anywhere}
 .experiment-line{display:grid;grid-template-columns:60px 10px 1fr;gap:6px;color:var(--tx)}
 #experiment-panel li{display:block}.experiment-line .ld{background:#687a8e}
+#experiment-panel .event-row[aria-current=true]{background:var(--acs)}
+#experiment-panel .motor-burst{padding:0}
+.motor-burst summary{cursor:pointer;padding:3px 5px;color:var(--mu);font-size:11px}
+.motor-burst time{font-variant-numeric:tabular-nums}
+.motor-burst ul{list-style:none;margin:0 0 4px 8px;padding:0;border-left:1px solid var(--bd)}
+#experiment-panel .motor-line{grid-template-columns:58px 8px minmax(0,1fr)}
+.event-panel>.log{overscroll-behavior:contain}
+#no-source-events{padding:4px 6px;color:var(--mu);font-size:11px}
 #tlmap text{font:9px sans-serif;fill:var(--mu)}.journal-links,.protocols{padding:8px 12px;font-size:12px;overflow-wrap:anywhere}
 .journal-links[open]{max-height:30vh;overflow:auto}.protocols{overflow:auto}.photos img{max-height:140px;object-fit:contain}
 @media(max-width:750px){.row.file{flex-wrap:wrap;gap:6px}.row.file .main{min-width:145px}.record-metrics{width:100%;max-width:none}.grid4{grid-template-columns:1fr 1fr}}
@@ -172,6 +180,8 @@ details.pip>summary::before{content:"▸";color:var(--mu)}details.pip[open]>summ
 .legacy-context{margin-top:12px;padding-top:8px;border-top:1px solid var(--bd);font-size:12px;color:var(--mu)}
 .legacy-context summary,.auto-table summary{cursor:pointer}.auto-table .overview-scroll{padding:0 18px 12px}
 .auto-table .overview-scroll p{font-size:12px;color:var(--mu)}
+.estimate-files>summary{margin:8px 0;color:var(--mu);font-size:12px}
+.auto-table td a{white-space:nowrap}
 .kpi b{white-space:normal;line-height:1.25}.kpi{min-width:0}.grid4>div,.photos figcaption,.fname,.experiment-line{overflow-wrap:anywhere}
 .row .photo-thumb{flex:none;width:150px;height:44px}.photo-thumb img{width:100%;height:100%;object-fit:contain;background:var(--alt)}
 .photo-dot{background:#2e8b47}.row>[id]:empty{position:absolute}.filters button:disabled{color:var(--mu);opacity:.65;cursor:default}

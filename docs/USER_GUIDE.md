@@ -41,6 +41,8 @@
 
 点 **OK** 将编辑结果应用到当前卡片并更新预览。点 **Set as default** 还会把这套设置保存到下次启动。点 **Cancel** 放弃本次编辑。
 
+要保留多套循环，在齿轮窗口点 **Save protocol…** 并命名。当前表格、Cycles、输出通道、After cycle、录制开关和试验类型会立即写入本机协议库。下次在 **Load protocol…** 选名称即可预览、修改，点 **OK** 应用到卡片。需要直接执行时，从顶部 **Run Protocol** 下拉菜单选择已保存的名称。跨电脑使用可在 **Protocols → Actions → Export…** 导出 JSON，再到另一台电脑的 **Protocols → Import…** 导入。
+
 <a id="stop-actions"></a>
 
 ### 选哪个停止动作

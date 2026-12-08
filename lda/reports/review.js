@@ -121,34 +121,11 @@ const phrase = (zh, en) => ({zh, en});
     reveal(target);
     const row = target?.closest('.row');
     if (row) {
-      activeEvent?.classList.remove('on');
-      activeEvent = railLinks.get(row.id);
-      activeEvent?.classList.add('on');
       row.animate([{backgroundColor:'#fff1c0'}, {backgroundColor:'transparent'}], {duration:900});
     }
     if (target?.id === 'npa-help') target.open = true;
     if (target?.id === 'experiment-conclusion') target.focus({preventScroll:true});
   });
-  const railLinks = new Map();
-  for (const link of document.querySelectorAll('.experiment-line')) {
-    const id = link.hash.slice(1);
-    if (!railLinks.has(id)) railLinks.set(id, link.parentElement);
-  }
-  let activeEvent;
-  const visibleRows = new Set();
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (entry.isIntersecting) visibleRows.add(entry.target);
-      else visibleRows.delete(entry.target);
-    }
-    const first = [...visibleRows].sort((a,b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
-    if (first && railLinks.has(first.id)) {
-      activeEvent?.classList.remove('on');
-      activeEvent = railLinks.get(first.id);
-      activeEvent.classList.add('on');
-    }
-  }, {rootMargin:'-12% 0px -55% 0px'});
-  document.querySelectorAll('.rows .row').forEach(row => observer.observe(row));
   const here = document.getElementById(location.hash.slice(1));
   if (here) {
     reveal(here);
@@ -168,8 +145,55 @@ const phrase = (zh, en) => ({zh, en});
   const list = byId('npa-results'), status = byId('npa-status'), logBox = byId('event-console');
   const logList = byId('processing-log'), sourceRows = new Map();
   const media = matchMedia('(max-width:1280px)');
+  const experimentList = byId('experiment-panel').querySelector('.log');
+  const recordingEvents = new Map([...experimentList.querySelectorAll('[data-follow-target]')]
+    .map(item => [item.dataset.followTarget, item]));
+  const latestProcessing = new Map();
+  const visibleRows = new Set();
+  let currentRow = null;
+
+  function followItem(log, item) {
+    const previous = log.querySelector('[aria-current="true"]');
+    if (previous !== item) {
+      previous?.removeAttribute('aria-current');
+      item?.setAttribute('aria-current', 'true');
+    }
+    if (!item || !log.clientHeight) return;
+    const bounds = log.getBoundingClientRect(), at = item.getBoundingClientRect();
+    if (at.top < bounds.top || at.bottom > bounds.bottom) {
+      log.scrollTop += at.top - bounds.top - log.clientHeight / 3;
+    }
+  }
+  function followCurrent() {
+    if (!currentRow) return;
+    const recordId = currentRow.dataset.recordingId || currentRow.id;
+    const eventId = currentRow.matches('.trace-save') ? 'event-'+currentRow.id.slice(5) : latestProcessing.get(recordId);
+    followItem(experimentList, recordingEvents.get(recordId));
+    followItem(logList, eventId && byId(eventId));
+    byId('no-source-events').hidden = Boolean(eventId) || !currentRow.matches('.row.file');
+  }
+  // Record links land 66–80 px below the viewport top. Ignore the sliver
+  // of the preceding row above that point when choosing the active event.
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting && entry.target.isConnected) visibleRows.add(entry.target);
+      else visibleRows.delete(entry.target);
+    }
+    const first = [...visibleRows].filter(row => row.isConnected && row.getClientRects().length
+      && !row.closest('details.pip:not([open]),details.lnb-proc-pip:not([open])'))
+      .sort((a,b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+    if (!first || first === currentRow) return;
+    const wasProcessing = currentRow?.matches('.trace-save');
+    currentRow = first;
+    const processing = first.matches('.trace-save');
+    if (processing !== Boolean(wasProcessing) && !media.matches && byId('processing-panel').contains(logList)) {
+      setLog(processing ? 'processing' : 'experiment');
+    } else followCurrent();
+  }, {rootMargin:'-84px 0px 0px 0px'});
+  document.querySelectorAll('#tl .rows .row').forEach(row => observer.observe(row));
   function positionLog() {
     (media.matches ? byId('inline-events') : byId('rail-events')).append(logBox);
+    followCurrent();
   }
   positionLog();
   media.addEventListener('change',positionLog);
@@ -203,6 +227,7 @@ const phrase = (zh, en) => ({zh, en});
       byId(key+'-panel').hidden = key !== mode;
       byId(key+'-tab').setAttribute('aria-pressed', String(key === mode));
     }
+    followCurrent();
   }
   for (const type of ['experiment','processing']) {
     byId(type+'-tab').onclick = () => setLog(type);
@@ -382,6 +407,10 @@ const phrase = (zh, en) => ({zh, en});
       if (!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(e);
     }
+    for (const item of list.querySelectorAll('.trace-save')) {
+      observer.unobserve(item);
+      visibleRows.delete(item);
+    }
     list.replaceChildren();
     document.querySelectorAll('[data-npa-badge]').forEach(link=>{
       link.closest('.row.file').classList.remove('has-analysis'); link.remove();
@@ -400,12 +429,14 @@ const phrase = (zh, en) => ({zh, en});
       article.append(head);
       for (const e of group) {
         const item=node('div','','trace-save'); item.id='save-'+e.id;
+        if (row) item.dataset.recordingId = row.id;
         const body=node('div','','trace-files');
         for (const [i,path] of e.outputs.entries()) body.append(outputFile(e,i,path));
         body.append(traceDetails(e));
         item.classList.toggle('has-note',[...body.querySelectorAll('.process-notes textarea')].some(el=>el.value.trim()));
         const stamp=timeNode(e), action=node('span',actionText(e),'trace-action');
         item.append(stamp,action,body,logButton(phrase('事件','Event'),e.id)); article.append(item);
+        observer.observe(item);
       }
       list.append(article);
       if (row) {
@@ -444,6 +475,7 @@ const phrase = (zh, en) => ({zh, en});
     const focused = document.activeElement?.closest('.process-line')?.parentElement.id;
     const scroll=logList.scrollTop;
     logList.replaceChildren();
+    latestProcessing.clear();
     const zone = document.documentElement.dataset.experimentZone;
     const options = zone ? {timeZone:zone} : {};
     const dayFormat = new Intl.DateTimeFormat('zh-CN', {...options, year:'numeric', month:'2-digit', day:'2-digit'});
@@ -458,6 +490,9 @@ const phrase = (zh, en) => ({zh, en});
       const isSave=e.kind==='save';
       const line=isSave ? anchor('','save-'+e.id,'process-line') : node('button','','process-line');
       const row=e.raw && rowFor(e.raw);
+      if (row && !latestProcessing.has(row.id) && !(inNotebook && e.kind === 'load')) {
+        latestProcessing.set(row.id, li.id);
+      }
       const source = nameOf(e.source || e.raw);
       const files = isSave ? e.outputs.map(nameOf).join('、') : source;
       const subject = e.kind === 'process' && e.note ? e.note : files;
@@ -491,6 +526,8 @@ const phrase = (zh, en) => ({zh, en});
     byId('proc-event-count').textContent=events.length;
     if (focused) byId(focused)?.querySelector('.process-line')?.focus({preventScroll:true});
     logList.scrollTop=scroll;
+    if (currentRow && !currentRow.isConnected) currentRow = byId(currentRow.id);
+    followCurrent();
   }
   function paint() {
     const revision=JSON.stringify([...indexed.values()]);

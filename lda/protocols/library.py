@@ -35,8 +35,9 @@ class ProtocolLibrary:
         hit = self._index().get(name)
         return hit[0] if hit else self.folder / f"{_slug(name)}.json"
 
-    def names(self) -> list[str]:
-        items = [(not d.get("favorite", False), n.lower(), n) for n, (_p, d) in self._index().items()]
+    def names(self, *, kind: str | None = None) -> list[str]:
+        items = [(not d.get("favorite", False), n.lower(), n) for n, (_p, d) in self._index().items()
+                 if kind is None or d.get("kind") == kind]
         return [n for _, _, n in sorted(items)]
 
     def favorites(self) -> set[str]:

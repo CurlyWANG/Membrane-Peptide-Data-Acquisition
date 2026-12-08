@@ -92,6 +92,34 @@ async function run() {
     assert.equal(new URL(page.url()).hash, '#save-qa-a');
     await page.locator('#report-language').selectOption('en');
     assert.equal(await page.locator('#event-qa-step .lnb-event-action').textContent(), 'Low-pass filter');
+
+    // Put the current acquisition's event at the far end of a scrollable log.
+    const rawId = await page.locator('.row.file').first().getAttribute('id');
+    await page.evaluate(({origin, rawId}) => {
+      const others = document.querySelectorAll('.row.file')[1]?.dataset.origin || 'other.tdms';
+      const records = Array.from({length:48}, (_,i) => ({
+        id:'follow-'+i, kind:'save', action:'Save', time:new Date(Date.UTC(2090,0,1,0,0,i)).toISOString(),
+        origin:i ? others : origin, source:i ? others : origin, outputs:['follow-'+i+'.h5'],
+      }));
+      window.npaReportResults(records, []);
+      const raw = document.getElementById(rawId);
+      raw.closest('details.pip').open = true;
+      raw.scrollIntoView({block:'start'});
+    }, {origin, rawId});
+    await page.waitForFunction(id => document.querySelector('#experiment-panel [aria-current]')?.dataset.followTarget === id, rawId);
+    await page.locator('#processing-tab').click();
+    async function checkVisibleEvent(id) {
+      await page.waitForFunction(id => {
+        const log = document.getElementById('processing-log');
+        const item = log.querySelector('[aria-current]');
+        if (item?.id !== id) return false;
+        const box = log.getBoundingClientRect(), row = item.getBoundingClientRect();
+        return log.clientHeight > 0 && row.top >= box.top-1 && row.bottom <= box.bottom+1;
+      }, id);
+    }
+    await checkVisibleEvent('event-follow-0');
+    await page.locator('#save-follow-24').evaluate(el => el.scrollIntoView({block:'start'}));
+    await checkVisibleEvent('event-follow-24');
     await page.setViewportSize({ width: 390, height: 844 });
     await toggle.click();
     assert.equal(await list.count(), 1);

@@ -101,7 +101,23 @@ def compact_record(f):
     return " · ".join([h(trial), *core])
 
 
-def pipette_facts(pip, columns, cells, conditions, events):
+def measurement_groups(files):
+    groups = {key: [] for key in ("bare", "formed", "marked", "threshold")}
+    for f in files:
+        obs = f.get("observations", {})
+        if f["trial"] == "IV" and obs.get("resistance"):
+            if is_bare(f):
+                groups["bare"].append((f, obs["resistance"]))
+            elif obs.get("membrane") == "有膜" or obs.get("after_formation"):
+                groups["formed"].append((f, obs["resistance"]))
+        if f["trial"] == "EP":
+            for key, field in (("marked", "marked_bv"), ("threshold", "ep_threshold")):
+                if obs.get(field):
+                    groups[key].append((f, obs[field]))
+    return groups
+
+
+def pipette_facts(pip, columns, cells, conditions, events, groups):
     info = pip["info"]
     context = [h(", ".join(sorted(cells))), h(" · ".join(conditions))]
     measured = [localized(k)+" "+localized(v) for k, v in zip(columns, info.get("estimates", []))
@@ -116,15 +132,11 @@ def pipette_facts(pip, columns, cells, conditions, events):
     if info.get("resistance") not in ("", None):
         measured.append(ui("登记管阻", "Registered pipette R")+" "+h(info["resistance"])+" MΩ")
     if not info.get("estimates"):
-        for name, key, match in (("裸管电阻", "resistance", is_bare),
-                                 ("成膜后电阻", "resistance", lambda f: not is_bare(f) and (f.get("observations", {}).get("membrane") == "有膜" or f.get("observations", {}).get("after_formation"))),
-                                 ("EP 击穿", "marked_bv", lambda f: f["trial"] == "EP")):
-            vals = list(dict.fromkeys(str(f["observations"][key]) for f in pip["files"]
-                                      if f.get("observations", {}).get(key) and match(f)))
+        for key, name in (("bare", "裸管电阻"), ("formed", "成膜后电阻"), ("marked", "EP 击穿")):
+            vals = list(dict.fromkeys(value for _, value in groups[key]))
             if vals:
                 measured.append(localized(name)+" "+h(" / ".join(vals)))
-        crossings = list(dict.fromkeys(f["observations"]["ep_threshold"] for f in pip["files"]
-                                       if f.get("observations", {}).get("ep_threshold") not in (None, "below")))
+        crossings = list(dict.fromkeys(value for _, value in groups["threshold"] if value != "below"))
         if crossings:
             measured.append(ui("EP 1 nA 阈值", "EP 1 nA crossing")+" "+h(" / ".join(crossings)))
     return [v for v in context if v], measured
@@ -142,6 +154,48 @@ class Entry:
     cell: str = ""
     explicit: str = ""
     inferred: bool = False
+    recording_row: bool = False
+    position: str = ""
+
+
+def render_event_rows(entries, colors):
+    def line(entry, when):
+        color = {"间隔": "#adb8c4", "更换": "#5d6977", "膜": "#c24138"}.get(entry.kind, colors.get(entry.kind, "#637185"))
+        motor = entry.explicit == "Motor Z changed"
+        clock_text = when.strftime("%H:%M:%S" if motor else "%H:%M") if when else "—"
+        chip = '<i class="chip">'+ui("推断", "Inferred")+'</i>' if entry.inferred else ""
+        tip = f' title="{h(entry.tip)}"' if entry.tip else ""
+        follow = f' data-follow-target="{h(entry.target)}"' if entry.recording_row else ""
+        return (f'<li class="event-row"{follow}><a class="experiment-line{" motor-line" if motor else ""}" href="#{h(entry.target)}"{tip}>'
+                f'<time class="lt" title="{h(when.isoformat() if when else "")}">{clock_text}</time>'
+                f'<span class="ld" style="background:{color}"></span><span>{entry.body}{chip}</span></a></li>')
+
+    result = []
+    start = 0
+    while start < len(entries):
+        first, when = entries[start]
+        end = start + 1
+        if first.explicit == "Motor Z changed" and when:
+            last_time = when
+            while end < len(entries):
+                row, t = entries[end]
+                if (row.explicit != first.explicit or (row.target, row.pip, row.cell) != (first.target, first.pip, first.cell)
+                        or not t or t.date() != when.date() or t.timestamp() - last_time.timestamp() > 5):
+                    break
+                last_time = t
+                end += 1
+        if end == start + 1:
+            result.append(line(first, when))
+        else:
+            last, until = entries[end - 1]
+            positions = ""
+            if " → " in first.position and " → " in last.position:
+                positions = " · "+h(first.position.split(" → ")[0]+" → "+last.position.split(" → ")[-1])
+            result.append(f'<li class="motor-burst"><details><summary><time>{when:%H:%M:%S}–{until:%H:%M:%S}</time> '
+                          f'Motor Z ×{end-start}{positions}</summary><ul>'
+                          + "".join(line(row, t) for row, t in entries[start:end]) + "</ul></details></li>")
+        start = end
+    return result
 
 
 def timeline(pips, media, events, correction, colors):
@@ -156,7 +210,7 @@ def timeline(pips, media, events, correction, colors):
         target = correction.get("photo_ids", {}).get(m["origin"], f'tl-photo-{m.get("index", i)}')
         label = ui("视频", "Video") if m["kind"] == "video" else ui("照片", "Photo")
         rows.append(Entry(m["time"], target, "照片", label+" · "+h(Path(m["name"]).stem),
-                          m["name"], pip=by_number.get(str(m["pipette"]), ""), cell=m["cell"]))
+                          m["name"], pip=by_number.get(str(m["pipette"]), ""), cell=m["cell"], recording_row=True))
     journal_ids, samples, positions = set(), set(), set()
     for e in events:
         target = aliases.get(e["target"], pip_targets[e["pip"]])
@@ -177,7 +231,7 @@ def timeline(pips, media, events, correction, colors):
         label = ui(KINDS[kind], kind) if kind in KINDS else h(kind)
         body = " · ".join(v for v in (label, h(detail)) if v)
         rows.append(Entry(e["stamp"], target, "事件", body, pip=e["pip"], cell=str(e.get("cell") or ""),
-                          explicit=kind))
+                          explicit=kind, position=detail if kind == "Motor Z changed" else ""))
     for p in pips:
         for f in p["files"]:
             trial = f["trial"] or "TDMS"
@@ -186,7 +240,7 @@ def timeline(pips, media, events, correction, colors):
             if not clock(f["stamp"]):
                 body = h(p["label"])+" · "+body
             rows.append(Entry(f["stamp"], f["id"], trial, body, f["filename"],
-                              f.get("duration", 0), p["label"], cell))
+                              f.get("duration", 0), p["label"], cell, recording_row=True))
             obs = f.get("observations", {})
             if obs.get("transition"):
                 rows.append(Entry(f["stamp"], f["id"], "膜", localized(obs["transition"])+" · "+h(obs.get("resistance", "")),
@@ -202,23 +256,16 @@ def timeline(pips, media, events, correction, colors):
                         continue
                 body = ui(KINDS.get(kind, kind), kind)+(" · "+h(m["text"]) if m["text"] else "")
                 rows.append(Entry(m["stamp"], f["id"], "事件", body, f["filename"], pip=p["label"],
-                                  cell=m["text"] if kind == "Cell changed" else "", explicit=kind))
+                                  cell=m["text"] if kind == "Cell changed" else "", explicit=kind,
+                                  position=m["text"] if kind == "Motor Z changed" else ""))
 
     def sort_key(row):
         when = clock(row.time)
         return (when.timestamp() if when else math.inf, 0 if row.explicit in ("New pipette", "Cell changed") else 1)
     rows.sort(key=sort_key)
-    result = []
+    ordered = []
     latest = None
     pip = cell = ""
-    def line(entry, when):
-        color = {"间隔": "#adb8c4", "更换": "#5d6977", "膜": "#c24138"}.get(entry.kind, colors.get(entry.kind, "#637185"))
-        clock_text = when.strftime("%H:%M") if when else "—"
-        chip = '<i class="chip">'+ui("推断", "Inferred")+'</i>' if entry.inferred else ""
-        tip = f' title="{h(entry.tip)}"' if entry.tip else ""
-        return (f'<li class="event-row"><a class="experiment-line" href="#{h(entry.target)}"{tip}>'
-                f'<time class="lt" title="{h(when.isoformat() if when else "")}">{clock_text}</time>'
-                f'<span class="ld" style="background:{color}"></span><span>{entry.body}{chip}</span></a></li>')
     for row in rows:
         t = clock(row.time)
         if t and zone and t.tzinfo:
@@ -229,16 +276,16 @@ def timeline(pips, media, events, correction, colors):
                 end = datetime.fromtimestamp(latest, t.tzinfo)
                 mins, secs = divmod(round(ts-latest), 60)
                 span = f"{mins} min"+(f" {secs} s" if secs else "")
-                result.append(line(Entry(end, row.target, "间隔", ui("记录间隔", "Gap in records")+" · "+span,
+                ordered.append((Entry(end, row.target, "间隔", ui("记录间隔", "Gap in records")+" · "+span,
                                          f"{end.isoformat()} → {t.isoformat()}"), end))
             latest = max(latest if latest is not None else ts, ts + row.duration)
             if row.pip and row.pip != pip and row.explicit != "New pipette":
                 label = ui("换用", "Switched to") if pip else ui("首次记录", "First seen")
-                result.append(line(Entry(t, row.target, "更换", label+" "+h(row.pip), inferred=True), t))
+                ordered.append((Entry(t, row.target, "更换", label+" "+h(row.pip), inferred=True), t))
             if row.cell and row.cell != cell and row.explicit != "Cell changed":
                 label = ui("更换 Cell", "Cell change") if cell else ui("首次记录", "First seen")
                 value = h(cell+" → "+row.cell) if cell else h(row.cell)
-                result.append(line(Entry(t, row.target, "更换", label+" · "+value, inferred=True), t))
+                ordered.append((Entry(t, row.target, "更换", label+" · "+value, inferred=True), t))
             pip, cell = row.pip or pip, row.cell or cell
-        result.append(line(row, t))
-    return result
+        ordered.append((row, t))
+    return render_event_rows(ordered, colors), len(ordered)

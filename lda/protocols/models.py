@@ -181,6 +181,27 @@ def cycling(channel: str, levels: list[tuple[float, float]], cycles: int, record
                     record=record, end_behavior=end_behavior, end_value=end_value, trial_type=trial_type)
 
 
+def cycle_sequence(protocol: Protocol) -> tuple[list[tuple[float, float]], int]:
+    """Read a cycling table without expanding repeats or dropping Builder segments."""
+    holds = protocol.segments
+    count = 1
+    if holds and holds[-1].type == "repeat":
+        repeat = holds[-1]
+        holds = holds[:-1]
+        repetitions = repeat.p("count")
+        if repeat.p("span") != len(holds) or not repetitions.is_integer() or repetitions < 1:
+            raise ValueError("This repeat does not cover one complete cycle. Open it in Protocol Builder.")
+        count = int(repetitions)
+    if protocol.kind != "cycle" or not holds or any(s.type != "hold" for s in holds):
+        raise ValueError("This protocol cannot be shown as a cycling table. Open it in Protocol Builder.")
+    levels = [(s.p("level"), s.duration) for s in holds]
+    if any(not math.isfinite(v) or not math.isfinite(d) or d < 0 for v, d in levels):
+        raise ValueError("The saved levels or durations are invalid.")
+    if protocol.end_behavior not in END_BEHAVIORS or not math.isfinite(protocol.end_value):
+        raise ValueError("The saved end behavior or end value is invalid.")
+    return levels, count
+
+
 def function_wave(channel: str, shape: str, frequency: float, amplitude: float, offset: float,
                   phase: float, duty: float, duration: float, record: bool = True,
                   trial_type: str = "EP") -> Protocol:

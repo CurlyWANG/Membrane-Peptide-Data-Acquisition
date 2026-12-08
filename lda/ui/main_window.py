@@ -408,6 +408,7 @@ class MainWindow(QMainWindow):
         self.library_tab.open_in_builder.connect(self._open_in_builder)
         self.library_tab.run_protocol.connect(self._run_saved)
         self.builder.stored.connect(self.library_tab.refresh)
+        self.quick.by_key["cycle"].stored.connect(self.library_tab.refresh)
         self.library_tab.refreshed.connect(self.builder.refresh_names)
         self.recording_tab = RecordingTab(ws, t)
         self.recording_tab.open_file.connect(self.open_in_viewer)

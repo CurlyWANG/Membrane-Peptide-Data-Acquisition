@@ -203,6 +203,8 @@ class QuickPanel(Card):
         trial.addItem("Same as session (Trial Type)", "")
         for t in self.ws.experiment.trial_types:
             trial.addItem(t, t)
+        if self.trial_override and trial.findData(self.trial_override) < 0:
+            trial.addItem(self.trial_override, self.trial_override)
         trial.setCurrentIndex(max(0, trial.findData(self.trial_override)))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         save_default = QPushButton("Set as default")
@@ -791,12 +793,15 @@ class FunctionPanel(QuickPanel):
 
 # ---------------------------------------------------------------------------
 class CyclePanel(QuickPanel):
+    stored = Signal(str)
     numeric_fields = ("cycles",)
     key, title_text = "cycle", "Voltage Cycling"
 
     def __init__(self, qc):
         super().__init__(qc)
         self.end_behavior = "zero"
+        self.end_value = 0.0
+        self.source_protocol = None
         self.table = CycleLevelsTable()
         self.table.setFixedHeight(90)
         self.table.set_levels(((0, 10), (150, 60), (-150, 60), (150, 60), (0, 10)))
@@ -825,29 +830,39 @@ class CyclePanel(QuickPanel):
             self.flash(str(exc))
 
     def state(self):
-        return {**super().state(), "levels": self.table.levels(), "end_behavior": self.end_behavior}
+        return {**super().state(), "levels": self.table.levels(), "end_behavior": self.end_behavior,
+                "end_value": self.end_value}
 
     def restore(self, d):
         super().restore(d)
         self.end_behavior = d.get("end_behavior", self.end_behavior)
+        self.end_value = d.get("end_value", 0.0)
         if "levels" in d:
             self.table.set_levels(d["levels"])
 
     def build(self, cycles=None):
         levels = self.table.numeric_levels()
-        return cycling(self.channel_id, levels, self.cycles.value() if cycles is None else cycles, end_behavior=self.end_behavior)
+        protocol = cycling(self.channel_id, levels, self.cycles.value() if cycles is None else cycles,
+                           record=self.record.isChecked(), trial_type=self.trial_override,
+                           end_behavior=self.end_behavior, end_value=self.end_value)
+        saved = self.source_protocol
+        if cycles is None and saved is not None and all(
+                getattr(protocol, key) == getattr(saved, key)
+                for key in ("segments", "output_channel", "record", "trial_type", "end_behavior", "end_value")):
+            return saved.copy()
+        return protocol
 
     def layout_options(self, dlg, trial, buttons, save_default):
         self.table.setFocus()
-        editor = CycleLevelsEditor(self.table.levels(), self.unit, self.channel.currentText(), self.theme)
+        editor = CycleLevelsEditor(self)
         if self.table.currentRow() >= 0:
             editor.table.setCurrentCell(self.table.currentRow(), self.table.currentColumn())
 
         def update_preview():
-            summary = self.channel.currentText()
+            summary = self.channel.itemText(self.channel.findData(editor.channel_id))
             try:
                 levels = editor.table.numeric_levels()
-                protocol = cycling(self.channel_id, levels, 1)
+                protocol = cycling(editor.channel_id, levels, 1)
                 seconds = _preview(editor.plot, protocol, self.ws.profile.sample_rate)
                 summary += f"   ·   {seconds:g} s per cycle"
             except (ValueError, OverflowError):
@@ -873,14 +888,20 @@ class CyclePanel(QuickPanel):
         row_height = editor.table.verticalHeader().defaultSectionSize()
         height = max(610, 280 + row_height * editor.table.rowCount())
         dlg.resize(min(740, int(screen.width() * 0.90)), min(height, int(screen.height() * 0.93)))
-        return {"e": end, "levels": editor}
+        return {"levels": editor}
 
     def options_valid(self, widgets):
         return widgets["levels"].valid()
 
     def apply_options(self, w):
-        self.end_behavior = w["e"].currentData()
-        self.table.set_levels(w["levels"].table.levels())
+        editor = w["levels"]
+        self.end_behavior = editor.end.currentData()
+        self.end_value = editor.end_value
+        self.source_protocol = editor.source_protocol
+        self.channel.setCurrentIndex(self.channel.findData(editor.channel_id))
+        self.cycles.setValue(editor.cycles.value())
+        self.record.setChecked(editor.record.isChecked())
+        self.table.set_levels(editor.table.levels())
 
 
 PANELS = [ManualBiasPanel, IVPanel, StepPanel, FunctionPanel, CyclePanel]

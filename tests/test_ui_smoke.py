@@ -405,6 +405,102 @@ def test_cycle_options_edit_forty_levels(tmp_path, monkeypatch):
         ws.shutdown()
 
 
+def test_named_cycling_protocol_survives_restart(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QInputDialog, QMessageBox, QPushButton
+    from lda.core.workstation import Workstation
+    from lda.protocols.models import Protocol, Segment
+    from lda.ui.main_window import MainWindow
+    from lda.ui.widgets.cycle_levels import CycleLevelsEditor
+
+    app = QApplication.instance() or QApplication([])
+    name = "±150 mV long cycle"
+    pairs = [(i - 20, 0.25 * (i + 1)) for i in range(40)]
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: (name, True))
+    messages = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, message: messages.append(message))
+
+    def window():
+        ws = Workstation(data_root=tmp_path / "data", library_dir=tmp_path / "protocols")
+        return MainWindow(ws, QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+
+    def interact(panel, action):
+        def run(dialog):
+            dialog.show()
+            app.processEvents()
+            action(dialog, dialog.findChild(CycleLevelsEditor))
+            return dialog.result()
+        monkeypatch.setattr(QDialog, "exec", run)
+        panel.options()
+
+    def save_draft(dialog, editor):
+        editor.table.set_levels(pairs)
+        editor.cycles.setValue(7)
+        editor.end.setCurrentIndex(editor.end.findData("previous"))
+        editor.record.setChecked(False)
+        save = next(b for b in editor.findChildren(QPushButton) if b.text() == "Save protocol…")
+        save.click()
+        assert editor.saved.currentText() == name
+        original = editor.library.load(name)
+        assert original.trial_type == ""  # Follow the session's trial type when run.
+        editor.table.item(0, 0).setText("-150")
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.No)
+        save.click()
+        assert editor.library.load(name) == original
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+        save.click()
+        updated = editor.library.load(name)
+        assert updated.id == original.id and updated.version == original.version + 1
+        assert updated.segments[0].p("level") == -150
+        dialog.reject()
+
+    w = window()
+    try:
+        panel = w.quick.by_key["cycle"]
+        initial = panel.state()
+        interact(panel, save_draft)
+        assert panel.state() == initial
+        assert w.library_tab._name() == name and w.builder.name.findData(name) >= 0
+        assert not w.ws.monitoring and not w.ws.protocols.active
+    finally:
+        w.close()
+
+    w = window()
+    try:
+        panel = w.quick.by_key["cycle"]
+        original = w.ws.library.load(name)
+        assert original.record is False and original.end_behavior == "previous"
+        assert len(original.segments) == 41 and original.segments[-1].p("count") == 7
+        w.ws.library.save(Protocol(name="Not a cycle", kind="custom"))
+        w.ws.library.save(Protocol(name="Builder cycle", kind="cycle", segments=[Segment("ramp")]))
+        initial = panel.state()
+
+        def recall(dialog, editor):
+            assert editor.saved.findText("Not a cycle") == -1
+            for protocol_name in ("Builder cycle", name):
+                i = editor.saved.findText(protocol_name)
+                editor.saved.setCurrentIndex(i)
+                editor.saved.activated.emit(i)
+            assert len(messages) == 1 and "Builder" in messages[0]
+            assert editor.cycles.value() == 7 and not editor.record.isChecked()
+            assert editor.table.numeric_levels() == [(-150.0, pairs[0][1]), *pairs[1:]]
+            assert panel.state() == initial
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+
+        interact(panel, recall)
+        assert panel.build() == original
+        assert not w.ws.monitoring and not w.ws.protocols.active
+        captured = []
+        monkeypatch.setattr(w.ws, "run_protocol", captured.append)
+        w._fill_run_menu()
+        next(a for a in w.run_menu.actions() if a.text() == name).trigger()
+        panel.run()
+        assert len(captured) == 2 and captured[0] == captured[1]
+        assert captured[0].name == name and captured[0].trial_type == w.ws.trial_type
+    finally:
+        w.close()
+
+
 def test_psd_tab_calibrated_input_spectra(tmp_path):
     import numpy as np
     from PySide6.QtCore import QSettings

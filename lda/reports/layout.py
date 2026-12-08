@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .language import Phrase, h, ui
 from .observations import clock as stamp
-from .timeline import pipette_facts, result_parts, timeline
+from .timeline import localized, measurement_groups, pipette_facts, result_parts, timeline
 from .curation import evidence_link, historical_table
 
 VERSION = "1.0"
@@ -117,6 +117,55 @@ def script_json(key, data):
     return f'<script type="application/json" id="{key}">{value}</script>'
 
 
+def estimate_tables(pips, measurements, correction, sources):
+    columns = correction.get("estimate_columns", [])
+    curated, automatic, details = [], [], []
+
+    def table(headers, rows):
+        head = "".join(f'<th scope="col">{label}</th>' for label in headers)
+        return f'<table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table>'
+
+    def linked(f, value):
+        return f'<a href="#{h(f["id"])}" title="{h(f["filename"])}">{value}</a>'
+
+    for p in pips:
+        info = p["info"]
+        header = f'<th scope="row"><a href="#{h(p["id"])}">{h(p["label"])}</a></th>'
+        if columns and info.get("estimates"):
+            values = info["estimates"]
+            cells = [localized(values[i]) if i < len(values) and values[i] else "—" for i in range(len(columns))]
+            curated.append("<tr>"+header+"".join(f"<td>{v}</td>" for v in cells)+"</tr>")
+        else:
+            cells = []
+            for key, entries in measurements[p["id"]].items():
+                values = [linked(f, ui("未达", "Below") if v == "below" else h(v)) for f, v in entries]
+                if key == "bare" and info.get("bare_resistance_mohm") not in (None, ""):
+                    values.append(h(info["bare_resistance_mohm"])+" MΩ "+ui("（登记）", "(registered)"))
+                cells.append("<td>"+(" / ".join(values) or "—")+"</td>")
+            automatic.append("<tr>"+header+"".join(cells)+"</tr>")
+        for f in p["files"]:
+            estimate = h(f["estimate"])
+            if not estimate and f.get("observations", {}).get("ep_threshold") == "below":
+                estimate = ui("稳态电流未达 1 nA", "Steady current below 1 nA")
+            if estimate:
+                details.append("<tr>"+header+"<td>"+linked(f, h(f["filename"]))+"</td><td>"+estimate+"</td></tr>")
+
+    parts = []
+    if curated:
+        parts.append(f'<p>{h(correction.get("estimate_method", ""))} {sources}</p>')
+        parts.append(table(["Pipette", *map(localized, columns)], curated))
+    if automatic:
+        parts.append('<p>'+ui("成膜后电阻按成膜标记或已有膜状态判读归类。EP 1 nA 阈值为阶梯中稳态电流绝对值首次超过 1 nA 时的指令电压。",
+                              "Post-formation resistance uses formation markers or reviewed membrane status. The EP threshold is the first staircase command voltage at which the absolute steady current exceeds 1 nA.")+'</p>')
+        parts.append(table(["Pipette", localized("裸管电阻"), localized("成膜后电阻"),
+                            ui("EP 击穿（标记）", "EP breakdown (marked)"),
+                            ui("EP 1 nA 阈值（估计）", "EP 1 nA crossing (estimated)")], automatic))
+    if details:
+        parts.append('<details class="estimate-files"><summary>'+ui("逐文件估计", "Estimates by file")
+                     +f' · {len(details)}</summary>'+table(["Pipette", ui("文件", "File"), ui("估计", "Estimate")], details)+'</details>')
+    return "".join(parts) or ui("尚无可用估计。", "No estimates available.")
+
+
 def render_page(name, md, pips, events, processing, media, issues, logs, protocols, psd, projection, *,
                 correction, root, canonical, inherited, projection_uri, photo_indices, notebook_root):
     exp = md.get("experiment") or {}
@@ -153,6 +202,7 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
 
     if media_by_pip[None]:
         groups.append(group("media-unassigned", ui("实验照片", "Experiment photos"), "", media_by_pip[None]))
+    measurements = {p["id"]: measurement_groups(p["files"]) for p in pips}
     for p in pips:
         label, key, info = h(p["label"]), p["id"], p["info"]
         pcs = {x for f in p["files"] for x in f["cells"]}
@@ -171,7 +221,7 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
         mark = legacy_id.replace("pip", "p") if legacy_id else key
         mark_key = f"{mark}.flag" if legacy_id else f"{key}.mark"
         times = clock_range(f["stamp"] for f in p["files"])
-        context, measured = pipette_facts(p, correction.get("estimate_columns", []), pcs, conditions, events)
+        context, measured = pipette_facts(p, correction.get("estimate_columns", []), pcs, conditions, events, measurements[key])
         key_facts = " · ".join(measured)
         review.append(f'<tr><th scope="row"><a class="pip-link" href="#{key}">{label} ↗</a><small>{times or "—"}</small></th>'
                       f'<td>{h(", ".join(sorted(pcs))) or "—"}<small>{h(" · ".join(conditions)) or "—"}</small></td>'
@@ -190,7 +240,7 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
         target = aliases.get(e["target"], e["target"] if e["target"] in valid_ids else pips_by_label[e["pip"]])
         title = " · ".join(str(x) for x in (e["kind"],e["text"]) if x)
         points.append((e["stamp"], 0, "事件", target, title))
-    event_html = timeline(pips, media, events, correction, COLORS)
+    event_html, event_count = timeline(pips, media, events, correction, COLORS)
     journals = ('<details class="journal-links"><summary data-en="Raw logs">原始日志</summary>'+''.join(f'<div>{a}</div>' for a in logs)+'</details>') if logs else ""
     history = historical_table(correction, pips, issues)
     hist_count = sum(c["origin"] in origins for c in correction.get("classifications", []))
@@ -236,13 +286,8 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
         context += f'<p>{h(correction["summary"])}</p>'
     if context or sources:
         context = f'<details class="legacy-context"><summary>{ui("实验条件与来源","Experiment conditions and sources")}</summary>{context}<small>{sources}</small></details>'
-    estimates = [f'<tr><td><a href="#{f["id"]}">{h(f["filename"])}</a></td><td>{h(f["estimate"])}</td></tr>' for f in files if f["estimate"]]
-    table = '<table>'+''.join(estimates)+'</table>' if estimates else ""
-    if correction.get("estimate_columns"):
-        headers = ''.join(f'<th>{h(x)}</th>' for x in ['Pipette', *correction["estimate_columns"]])
-        rows = ''.join(f'<tr><th><a href="#{p["id"]}">{h(p["label"])}</a></th>'+''.join(f'<td>{h(v)}</td>' for v in p["info"]["estimates"])+'</tr>' for p in pips if p["info"].get("estimates"))
-        table += f'<p>{h(correction.get("estimate_method",""))} {sources}</p><table><thead><tr>{headers}</tr></thead><tbody>{rows}</tbody></table>'
-    estimates_html = f'<details class="auto-table"><summary>{ui("查看 I–V 电阻和 EP 击穿估计","View I–V resistance and EP breakdown estimates")}</summary><div class="overview-scroll">{table or ui("尚无可用估计。","No estimates available.")}</div></details>'
+    table = estimate_tables(pips, measurements, correction, sources)
+    estimates_html = f'<details class="auto-table"><summary>{ui("查看 I–V 电阻和 EP 击穿估计","View I–V resistance and EP breakdown estimates")}</summary><div class="overview-scroll">{table}</div></details>'
     details = (f'<details class="protocols"><summary data-en="Protocols &amp; PSD">协议与 PSD</summary>{protocols}{psd}</details>' if protocols or psd else '')
     filters = []
     for code, zh, en in [('全部','全部','All'),('HL','只看重点','Highlights'),('IV','IV','IV'),('EP','EP','EP'),('DT','检测','Detection'),('PH','照片','Photos'),('FLAG','有待核实','To verify'),('有备注','有备注','With notes'),('已处理','已处理','Processed')]:
@@ -278,6 +323,6 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
 <details id="npa-help" class="proc-help"><summary data-en="First use · Mac connector">首次使用 · Mac 连接设置</summary><p data-en="On a Mac, open the current LDA Report.app once and mount the experiment drive. New saves are recorded in Reports/Processing.">在 Mac 上打开一次新版 LDA Report.app，并连接实验数据盘。新保存的记录写入本实验的 Reports/Processing。</p></details></section>
 <div id="inline-events"></div><section id="photos" class="pad"><h2 data-en="Photos &amp; videos">全部照片与录像</h2><div class="photos">{"".join(photos) or ui("暂无登记的媒体。","No media registered.")}</div></section></main>
 <aside class="rail"><div class="rhead"><b data-en="Acquisition timeline">采集时间线</b><span class="sub">{times}</span></div>{draw_timeline(points)}<div class="legend">{legend}</div><div id="rail-events"><div id="event-console"><div class="event-tabs" role="group" aria-label="事件日志">
-<button id="experiment-tab" aria-pressed="true">{ui("实验事件","Experiment events")} <span>{len(event_html)}</span></button><button id="processing-tab" aria-pressed="false">{ui("处理事件","Processing events")} <span id="proc-event-count"></span></button></div>
-<div id="experiment-panel" class="event-panel"><ol class="log">{"".join(event_html)}</ol>{journals}</div><div id="processing-panel" class="event-panel" hidden><ol class="log" id="processing-log"></ol></div></div></div></aside></div>
+<button id="experiment-tab" aria-pressed="true">{ui("实验事件","Experiment events")} <span>{event_count}</span></button><button id="processing-tab" aria-pressed="false">{ui("处理事件","Processing events")} <span id="proc-event-count"></span></button></div>
+<div id="experiment-panel" class="event-panel"><ol class="log">{"".join(event_html)}</ol>{journals}</div><div id="processing-panel" class="event-panel" hidden><small id="no-source-events" hidden>{ui("当前录制暂无处理事件", "No processing events for this recording")}</small><ol class="log" id="processing-log"></ol></div></div></div></aside></div>
 <span id="processing-records-url" hidden data-src="{h(projection)}" data-detached-file="{h(projection_uri)}"></span>{scripts}<script>{js}</script></body></html>'''
