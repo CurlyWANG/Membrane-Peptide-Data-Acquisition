@@ -130,6 +130,9 @@ def test_clock_corrected_recording_and_position_events(tmp_path, monkeypatch):
     assert [(e["axis"],e["previous_um"],e["position_um"],e["reader_sequence"]) for e in events] == [
         ("Motor Z",18398.5,18398.6,3), ("Piezo Z",5,-1.25,4)]
     assert datetime.fromisoformat(events[0]["wall_time"]).timestamp() == pytest.approx(100.21, abs=.001)
+    # Same local-time notation as every other event (alpha.11 wrote stage events in UTC).
+    local = datetime.fromtimestamp(100.21).astimezone().utcoffset()
+    assert datetime.fromisoformat(events[0]["wall_time"]).utcoffset() == local
     assert events[0]["sicm_minus_daq_s"] == pytest.approx(1)
 
 

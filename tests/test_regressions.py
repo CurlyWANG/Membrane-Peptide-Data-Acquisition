@@ -146,9 +146,9 @@ def test_scale_change_never_rescales_earlier_samples(tmp_path):
     eng.stop()
     wait(lambda: s.status == "completed")
     with RecordingFile(s.path) as f:
-        x = f.read(f.channel("Raw/Membrane Current"))
+        x = f.read(f.channel("Raw/Current"))
         assert np.allclose(x[:100], 1000.0) and np.allclose(x[100:], 100.0)
-        assert f.channel("Raw/Membrane Current").props["scale"] == 1000.0
+        assert f.channel("Raw/Current").props["scale"] == 1000.0
 
 
 # 5 -------------------------------------------------------------------------------------

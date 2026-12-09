@@ -19,6 +19,7 @@ class NisPreview(QObject):
         self.capture = QWindowCapture(self)
         self.sink = QVideoSink(self)
         self.last_frame_time = time.monotonic()
+        self._last_copy = 0.0
         self.sink.videoFrameChanged.connect(self._received_frame)
         self.session.setWindowCapture(self.capture)
         self.session.setVideoSink(self.sink)
@@ -52,6 +53,13 @@ class NisPreview(QObject):
 
         @capture.event
         def on_frame_arrived(frame, capture_control):
+            now = time.monotonic()
+            self.last_frame_time = now
+            # The preview and video use at most 12.5 frames/s. Copying every captured frame of a large
+            # NIS window wastes time under the interpreter lock that the DAQ thread also needs.
+            if now - self._last_copy < 0.06:
+                return
+            self._last_copy = now
             # The driver owns the BGRA buffer only for the duration of this callback.
             pixels = frame.frame_buffer.copy(order="C")
             height, width = pixels.shape[:2]

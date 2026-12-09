@@ -93,7 +93,7 @@ def test_protocol_with_record_is_sample_exact(ws):
     expected = render(proto, RATE)
     with RecordingFile(s.path) as f:
         cmd = f.read(f.channel("Command/Voltage Command"))
-        vm = f.read(f.channel("Raw/Membrane Voltage"))
+        vm = f.read(f.channel("Raw/Voltage"))
         assert cmd.size == expected.size == 5000
         np.testing.assert_allclose(cmd, expected, atol=1e-9)
         # simulated voltage monitor follows the command sample-for-sample (+ noise)
@@ -381,7 +381,7 @@ def test_ai_overtakes_frozen_output_keeps_last_block_and_flags_tdms(ws, monkeypa
         assert f.props["command_missing_start_sample"] == f.start_sample + missing[0]
         assert ws.protocols.run.end_sample == f.props["command_missing_start_sample"]
         assert f.props["command_missing_end_sample"] == f.start_sample + len(cmd)
-        assert f.read(f.channel("Raw/Membrane Voltage"), physical=False)[-1] == 1.7971
+        assert f.read(f.channel("Raw/Voltage"), physical=False)[-1] == 1.7971
     ws.start_monitoring()
     wait(lambda: ws.sample_index > 0)
     assert not ws.output.armed

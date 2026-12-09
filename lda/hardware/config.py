@@ -310,9 +310,9 @@ class HardwareProfile:
 # Defaults
 # ---------------------------------------------------------------------------
 def default_profile(backend: str = "simulated", device: str = "SimDev1") -> HardwareProfile:
-    vm = ChannelConfig(id="ai_vm", name="Membrane Voltage", direction="input", physical="ai0",
+    vm = ChannelConfig(id="ai_vm", name="Voltage", direction="input", physical="ai0",
                        role="Voltage", unit="mV", scale=100.0, color="#1F5FC8", plot=0)
-    im = ChannelConfig(id="ai_im", name="Membrane Current", direction="input", physical="ai1",
+    im = ChannelConfig(id="ai_im", name="Current", direction="input", physical="ai1",
                        role="Current", unit="pA", scale=1000.0, color="#8E35CF", plot=1)
     cmd = ChannelConfig(id="ao_cmd", name="Voltage Command", direction="output", physical="ao0",
                         role="Command", unit="mV", scale=100.0, color="#8A94A0", plot=0,
@@ -324,3 +324,15 @@ def default_profile(backend: str = "simulated", device: str = "SimDev1") -> Hard
                         backend=backend, device=device, channels=[vm, im, cmd], amplifier=amp)
     amp.apply_to(p.channels)
     return p
+
+
+def migrate_channel_names(profile: HardwareProfile) -> bool:
+    """4.1.0-alpha.13 renamed the default inputs "Membrane Voltage" / "Membrane Current" to
+    "Voltage" / "Current". Rename saved profiles that still use the old defaults; names the user
+    chose are kept. Returns True if anything changed."""
+    renamed = {"Membrane Voltage": "Voltage", "Membrane Current": "Current"}
+    changed = False
+    for c in profile.channels:
+        if c.direction == "input" and renamed.get(c.name) == c.role:
+            c.name, changed = c.role, True
+    return changed

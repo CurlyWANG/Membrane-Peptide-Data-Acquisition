@@ -632,6 +632,20 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.stage_label)
         self.file_version = QLabel()
         sb.addPermanentWidget(self.file_version)
+        # Always visible while a microscope video is recording (a forgotten video once ran for an hour).
+        self.video_label = QLabel(objectName="videoRecording")
+        self.video_label.setStyleSheet(f"QLabel#videoRecording {{ color: white; background: {self.theme['rec']};"
+                                       " border-radius: 4px; padding: 1px 8px; font-weight: 600; }")
+        self.video_label.setToolTip("A microscope video is recording. Stop it from the Microscope panel.")
+        self.video_label.hide()
+        sb.insertPermanentWidget(0, self.video_label)
+
+    def _update_video_label(self):
+        elapsed = self.microscope.video_elapsed
+        self.video_label.setVisible(elapsed is not None)
+        if elapsed is not None:
+            m, sec = divmod(int(elapsed), 60)
+            self.video_label.setText(f"● Video {m:02d}:{sec:02d}")
 
     def _build_menus(self):
         mb = self.main_menu
@@ -934,6 +948,12 @@ class MainWindow(QMainWindow):
                     self.ws.stop_monitoring("user")
                 finally:
                     QApplication.restoreOverrideCursor()
+                elapsed = self.microscope.video_elapsed
+                if elapsed is not None and QMessageBox.question(
+                        self, "Microscope video",
+                        f"The microscope video {self.microscope.movie.path.name} is still recording "
+                        f"({int(elapsed) // 60:02d}:{int(elapsed) % 60:02d}).\n\nStop and save it now?") == QMessageBox.Yes:
+                    self.microscope.finish_movie("Monitoring stopped")
         except WorkstationError as exc:
             self._error("Monitoring", str(exc))
         self._update_ui()
@@ -1181,6 +1201,7 @@ class MainWindow(QMainWindow):
 
     def _update_ui(self):
         self._finish_report()
+        self._update_video_label()
         recorder = self.ws.recording
         trace = recorder.stage_trace
         can_change = not recorder.active and recorder.idle
@@ -1344,6 +1365,9 @@ class MainWindow(QMainWindow):
             return
         ws = self.ws
         details = self._active_acquisition_details()
+        if self.microscope.movie is not None:
+            details = "\n".join(filter(None, [details, f"Microscope video: {self.microscope.movie.path.name} "
+                                                        "(it will be saved before LDA closes)"]))
         if details:
             if QMessageBox.question(self, "Quit", f"{details}\n\nStop and quit?") \
                     != QMessageBox.Yes:
@@ -1374,7 +1398,8 @@ class MainWindow(QMainWindow):
         s.setValue("recording/options", json.dumps(ws.record_options.__dict__))
         if ws.recording.stage_trace:
             ws.recording.stage_trace.close()
-        self.microscope.detach_live()
+        self.statusBar().showMessage("Saving the microscope video…")
+        self.microscope.shutdown()
         self.file_catalog.shutdown()
         self.report_worker.shutdown(wait=False, cancel_futures=True)
         self.viewer.close()

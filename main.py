@@ -48,7 +48,7 @@ def main(argv=None) -> int:
     pg.setConfigOptions(antialias=False, useOpenGL=False)
 
     from lda.core.workstation import RecordOptions, Workstation
-    from lda.hardware.config import HardwareProfile, default_profile
+    from lda.hardware.config import HardwareProfile, default_profile, migrate_channel_names
     from lda.ui.main_window import MainWindow
 
     settings = QSettings(str(paths.config_dir() / "settings.ini"), QSettings.IniFormat)
@@ -63,6 +63,7 @@ def main(argv=None) -> int:
             log.error("Could not load hardware profile %s: %s", source, exc)
     if profile is None:
         profile = default_profile("simulated")
+    migrate_channel_names(profile)
     # alpha.3 colours: blue voltage, purple current (only if the user never changed them)
     for c in profile.channels:
         new = {"#2563A8": "#1F5FC8", "#C2410C": "#8E35CF"}.get(c.color.upper()) if c.role in ("Voltage", "Current") else None
@@ -118,7 +119,10 @@ def main(argv=None) -> int:
             heartbeat.start()
             stack.callback(heartbeat.stop)
             log.info("UI hang diagnostics: %s", path)
-        return app.exec()
+        code = app.exec()
+    # A "started" line without this line means LDA was killed or crashed (see the hang log for stacks).
+    log.info("%s exited normally (code %s)", APP_NAME, code)
+    return code
 
 
 if __name__ == "__main__":

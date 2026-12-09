@@ -42,8 +42,11 @@ Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored 
 - **Command**: every analog output, DAQ volts actually written for the same samples (same scaling properties).
 - **Calibrated** (optional): physical units.
 
-Reading in Python: `from nptdms import TdmsFile; f = TdmsFile.read(path); f["Raw"]["Membrane Current"][:]`
+Reading in Python: `from nptdms import TdmsFile; f = TdmsFile.read(path); f["Raw"]["Current"][:]`
 or `lda.storage.tdms_reader.RecordingFile`.
+Channel names can change between versions (before 4.1.0-alpha.13 the default inputs were named
+"Membrane Voltage" and "Membrane Current"; now "Voltage" and "Current"). Scripts should select channels by
+the `role` property (`Voltage`, `Current`, `Command`) rather than by name.
 
 ### Acquisition file notes
 

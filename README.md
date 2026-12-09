@@ -75,7 +75,7 @@ Stop monitoring and open **Devices → Hardware profile and channels…** to con
   command, and α / β / command scale (mV per V) / Vm gain. "Apply scaling to channels" writes the scales.
 - **Check**, then **Apply**. "Save profile as…" keeps a named profile (e.g. one per rig).
 
-Default profile: AI0 Membrane Voltage (Voltage, mV, 100 mV/V), AI1 Membrane Current (Current, pA,
+Default profile: AI0 Voltage (Voltage, mV, 100 mV/V), AI1 Current (Current, pA,
 1000 pA/V at α=1, β=1), AO0 Voltage Command (Command, mV, 100 mV/V, limits ±1000 mV, safe 0 mV).
 
 ## Architecture

@@ -558,7 +558,7 @@ class Workstation:
             if sample is None and self.monitoring and stamp >= self.acquisition.start_wall:
                 sample = round((stamp - self.acquisition.start_wall) * self.profile.sample_rate)
             extra = {"source": "system", "axis": axis, "previous_um": previous, "position_um": value,
-                     "wall_time": datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="milliseconds")}
+                     "wall_time": datetime.fromtimestamp(stamp, timezone.utc).astimezone().isoformat(timespec="milliseconds")}
             if len(row) >= 7:
                 extra.update(reader_session=row[5], reader_sequence=row[6])
             if len(row) == 8:

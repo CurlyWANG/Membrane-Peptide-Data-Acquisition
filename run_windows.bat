@@ -16,4 +16,9 @@ if errorlevel 1 (
   .venv\Scripts\python -m pip install -r requirements.txt || exit /b 1
 )
 .venv\Scripts\python main.py %*
-if errorlevel 1 pause
+rem Any non-zero code, including a negative crash code such as -1073741819, keeps this window open.
+if %errorlevel% neq 0 (
+  echo.
+  echo LDA stopped with exit code %errorlevel%. Help ^> About shows the log folder.
+  pause
+)

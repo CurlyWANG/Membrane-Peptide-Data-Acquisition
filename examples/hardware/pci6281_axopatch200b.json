@@ -10,7 +10,7 @@
   "channels": [
     {
       "id": "ai_vm",
-      "name": "Membrane Voltage",
+      "name": "Voltage",
       "direction": "input",
       "physical": "ai0",
       "role": "Voltage",
@@ -30,7 +30,7 @@
     },
     {
       "id": "ai_im",
-      "name": "Membrane Current",
+      "name": "Current",
       "direction": "input",
       "physical": "ai1",
       "role": "Current",

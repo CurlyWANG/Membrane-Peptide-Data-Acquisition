@@ -35,6 +35,8 @@ class MicroscopePanel(Card):
         self.region_size = settings.value("camera/nisWindowSize")
         self.full_frame = None
         self.movie = None
+        self.finishing = []             # (movie, context, ended, reason) whose MP4 the encoder is still writing
+        self.finish_timer = QTimer(self, interval=250, timeout=self._poll_finishing)
         self.preview = None
         self.preview_timer = QTimer(self, interval=80, timeout=self._preview_frame)
         self.contexts = []
@@ -189,6 +191,11 @@ class MicroscopePanel(Card):
         self.view.setText("Waiting for the NIS live image…")
         self._set_status("Starting…")
         self.preview_timer.start()
+        try:        # start the separate encoder process now, so Record is ready when needed
+            from ...hardware.cameras.movie_worker import shared_worker
+            shared_worker().ensure()
+        except Exception as exc:
+            self.notice.emit(f"Video encoder unavailable: {exc}")
 
     def toggle_movie(self):
         if self.movie is not None:
@@ -212,7 +219,6 @@ class MicroscopePanel(Card):
             from ...hardware.cameras.preview_movie import PreviewMovie, movie_path
             self.movie = PreviewMovie(movie_path(directory, name))
             self.movie_context = context
-            self.movie_started = time.time()
         except ImportError as exc:
             self.notice.emit(f"Video needs PySide6 6.8+ with Qt Multimedia: {exc}")
             return
@@ -226,26 +232,61 @@ class MicroscopePanel(Card):
         self.video_button.setText("Stop")
         self.video_button.setIcon(self.stop_icon)
         self.video_button.setToolTip("Stop recording and save the video")
-        self._set_status("Recording", self.movie.path.name)
+        self._set_status("Starting video…", self.movie.path.name)
+
+    @property
+    def video_elapsed(self):
+        """Seconds since the current video started recording, or None when no video is recording."""
+        movie = self.movie
+        if movie is None:
+            return None
+        return max(0.0, time.time() - (movie.started or movie.requested))
 
     def finish_movie(self, reason=""):
         if self.movie is None:
             return
         movie, self.movie = self.movie, None
-        self._set_status("Live")
+        self._set_status("Live" if self.preview is not None else "Idle")
         self.recent_photos.setEnabled(True)
         self.video_button.setText("Record")
         self.video_button.setIcon(self.record_icon)
         self.video_button.setToolTip("Record the displayed NIS region to a named MP4")
-        try:
-            movie.stop()
-            context = self.movie_context
-            self.ws.media_event("video", movie.path, context[:3], f"Cell{context[3]}", context[5],
-                                self.movie_started, time.time(), {"video_file": str(movie.path)})
-            self.remember_media_folder(movie.path)
-            self.notice.emit(f"Saved {movie.path.name}" + (f" · {reason}" if reason else ""))
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
-            self.notice.emit(f"Video {movie.path.name}: {exc}")
+        movie.stop()                      # returns at once; the encoder process writes the MP4
+        self.finishing.append((movie, self.movie_context, time.time(), reason))
+        self.finish_timer.start()
+        self.notice.emit(f"Saving {movie.path.name}…")
+
+    def _poll_finishing(self):
+        still = []
+        for movie, context, ended, reason in self.finishing:
+            try:
+                if movie.poll() is None:
+                    still.append((movie, context, ended, reason))
+                    continue
+                self.ws.media_event("video", movie.path, context[:3], f"Cell{context[3]}", context[5],
+                                    movie.started or movie.requested, ended, {"video_file": str(movie.path)})
+                self.remember_media_folder(movie.path)
+                self.notice.emit(f"Saved {movie.path.name}" + (f" · {reason}" if reason else ""))
+            except (OSError, RuntimeError, sqlite3.Error) as exc:
+                self.notice.emit(f"Video {movie.path.name}: {exc}")
+        self.finishing = still
+        if not still:
+            self.finish_timer.stop()
+
+    def shutdown(self, timeout: float = 60.0):
+        """Stop the preview, wait for videos to be written and close the encoder process."""
+        from PySide6.QtWidgets import QApplication
+        self.detach_live()
+        end = time.monotonic() + timeout
+        while self.finishing and time.monotonic() < end:
+            self._poll_finishing()
+            QApplication.processEvents()
+            time.sleep(0.05)
+        for movie, *_ in self.finishing:
+            self.notice.emit(f"Video {movie.path.name} was not finished; the MP4 may be incomplete.")
+        self.finishing = []
+        from ...hardware.cameras.movie_worker import shared_worker
+        shared_worker().shutdown()
 
     def choose_region(self):
         if self.movie is not None or self.full_frame is None:
@@ -304,6 +345,8 @@ class MicroscopePanel(Card):
             if self.movie is not None:
                 try:
                     self.movie.append(image)
+                    if self.movie.state == "recording" and self.status.text() != "Recording":
+                        self._set_status("Recording", self.movie.path.name)
                 except (OSError, RuntimeError) as exc:
                     self.finish_movie(str(exc))
             self.view.setPixmap(QPixmap.fromImage(image).scaled(

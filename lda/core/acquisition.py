@@ -20,6 +20,7 @@ from typing import Callable
 
 import numpy as np
 
+from ..hang_watchdog import StallWatch
 from .event_bus import EventBus
 from .models import DataBlock
 from .ring_buffer import RingBuffer
@@ -99,11 +100,17 @@ class AcquisitionEngine:
         last = last_data = time.perf_counter()
         stall_limit = max(5.0, 3.0 / self.rate)
         fault_sample = None
+        # Record what every thread was doing when an iteration runs well into the AO lead time.
+        watch = StallWatch(min(0.15, 0.6 * self.profile.ao_lead_ms / 1000))
+        st = self.stats
+        context = lambda: (f"AI={self.next_index} AO_submitted={st.get('ao_submitted')} "
+                           f"AO_generated={st.get('ao_generated')} lead={self.profile.ao_lead_ms:g} ms")
         try:
             while not self._stop.is_set():
                 t0 = time.perf_counter()
-                st = self.stats
                 st["max_gap_ms"] = max(st["max_gap_ms"], (t0 - last) * 1000)
+                watch.check(t0 - last, context)
+                watch.arm()
                 last = t0
                 if self.output.outputs:
                     backlog = b.ao_backlog()
@@ -150,11 +157,13 @@ class AcquisitionEngine:
                 st["input_fill"] = st["input_backlog"] / size if size else 0.0
                 st["loop_ms"] = (time.perf_counter() - t0) * 1000
         except Exception as exc:  # HardwareError or anything unexpected
+            watch.close()
             self.error = str(exc)
             log.exception("Acquisition stopped by error")
             self.bus.publish("acquisition.fault", {"message": self.error,
                                                    "sample": self.next_index if fault_sample is None else fault_sample})
         finally:
+            watch.close()
             safe_ok = False
             try:
                 b.stop()
