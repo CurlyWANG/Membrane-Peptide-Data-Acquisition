@@ -144,7 +144,10 @@ class RecordingFile:
         if not physical:
             return data
         cid = ref.props.get("channel_id")
-        pieces = [(fs, p[cid]) for fs, p in self._calib if cid in p] if (self.is_lda and cid) else []
+        # calibration_json converts DAQ volts. Only Raw and Command hold DAQ volts; the optional
+        # Calibrated group is already in physical units and must not be scaled again.
+        scaled = self.is_lda and cid and ref.group in ("Raw", "Command")
+        pieces = [(fs, p[cid]) for fs, p in self._calib if cid in p] if scaled else []
         if not pieces:
             return data * ref.scale + ref.offset
         out = np.empty_like(data)

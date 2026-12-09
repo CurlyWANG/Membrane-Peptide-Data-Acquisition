@@ -492,3 +492,31 @@ def test_continuous_monitor_detects_stalled_clock(ws, monkeypatch):
     ws.start_monitoring()
     wait(lambda: ws.sample_index > 0)
     assert ws.output_value(ws.profile.amplifier.command_channel) is not None
+
+
+def test_calibrated_group_is_not_scaled_twice_on_read(tmp_path):
+    # Calibrated holds physical units; calibration_json applies only to DAQ volts (Raw/Command).
+    from lda.storage.tdms_writer import TdmsSessionWriter
+    p = default_profile()
+    ai, ao = p.inputs(), p.outputs()
+    cur = next(c for c in ai if c.role == "Current")
+    first = {c.id: [c.scale, c.offset] for c in ai + ao}
+    later = dict(first, **{cur.id: [cur.scale / 10, cur.offset]})   # alpha 1 -> 10 at sample 50
+    calib = [[None, first], [50, later]]
+    w = TdmsSessionWriter(tmp_path / "a.tdms", {"sample_rate": 1000.0, "start_sample": 0,
+                                                "calibration_json": json.dumps(calib)},
+                          ai, ao, 1000.0, store_calibrated=True)
+    w.open()
+    w.write(np.full((len(ai) + len(ao), 100), 0.02), None, [(0, first), (50, later)])
+    w.finalize({"file_status": "completed"})
+    with RecordingFile(tmp_path / "a.tdms") as r:
+        raw, cal = r.channel(f"Raw/{cur.name}"), r.channel(f"Calibrated/{cur.name}")
+        expected = np.r_[np.full(50, 0.02 * cur.scale), np.full(50, 0.02 * cur.scale / 10)]
+        assert np.allclose(r.read(raw), expected)
+        assert np.allclose(r.read(cal), expected)
+        assert np.allclose(r.read(cal, 40, 60), expected[40:60])
+        _, values = r.envelope(cal, 0, 100, 1000)
+        assert np.allclose(values, expected)
+        r.export_csv(tmp_path / "a.csv", [raw, cal], 0, 100)
+    rows = np.loadtxt(tmp_path / "a.csv", delimiter=",", skiprows=1)
+    assert np.allclose(rows[:, 1], rows[:, 2])
