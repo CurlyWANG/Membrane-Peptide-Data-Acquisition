@@ -27,8 +27,8 @@ Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored 
 | recording_owner / recording_mode | Owner is `manual` or `protocol`. Modes include `continuous`, `timed`, `repeated`, `segmented` (timed series), and `protocol`. |
 | simulated | true for Simulation data (also for NI MAX simulated devices) |
 | app_version, app_commit, app_commit_dirty, app_describe, app_commit_source | code that wrote the file (see docs/VERSIONING.md) |
-| calibration_json | `[[abs_sample or null, {channel_id: [scale, offset]}], ...]`: scaling in force from each sample on |
-| metadata_json | experiment, pipette, solutions, custom fields, full amplifier profile (amplifier) and acquisition settings at recording creation |
+| calibration_json | `[[abs_sample or null, {channel_id: [scale, offset]}], ...]`: scaling in force from each sample on. Use this, not the channel `scale` property, when a gain change falls inside the file. From 4.1.0-alpha.14 every file of a timed series holds the whole history from the moment it is created |
+| metadata_json | experiment, pipette, solutions, custom fields, full amplifier profile (amplifier) and acquisition settings at recording creation (from 4.1.0-alpha.14, later files of a timed series: at that file's first sample) |
 | protocols_json | snapshots of every protocol run that touched this file |
 | markers_json | protocol start/end/abort, output changes, amplifier changes, user events (absolute `sample` and `file_sample`) |
 | hardware_json | full hardware profile (channels, scaling, amplifier) |

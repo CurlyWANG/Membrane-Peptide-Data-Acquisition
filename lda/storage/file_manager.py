@@ -14,17 +14,21 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import json
+import logging
 import os
 import re
 import sqlite3
 from contextlib import closing
 import threading
+import time
 import uuid
 from pathlib import Path
 
 from .report_files import experiment_root, journal_dir, journal_lock, safe_name as _safe_name
 from .metadata import empty_metadata, inherit_for_new_pipette, merge_metadata
 from .file_notes import ACQUISITION_NOTE, NoteTarget, is_legacy_file_note, read_file_notes
+
+log = logging.getLogger(__name__)
 
 DEFAULT_TRIAL_TYPES = ["IV", "AP", "EP", "LT", "DT"]
 TRIAL_NAMES = {"AP": "Approach", "LT": "Lift", "DT": "Detection"}
@@ -66,6 +70,12 @@ class ExperimentManager:
         self.events: list[dict] = []
         self._file_notes = {}
         self._lock = threading.Lock()
+        # Journal lines (events, protocol runs) that could not be written yet, oldest first. They are
+        # written as soon as their folder is reachable again; a copy goes to the program log folder.
+        self._unsaved: list[tuple[Path, bytes]] = []
+        self.journal_error = ""
+        self._journal_retry_at = 0.0          # an unreachable disk is tried at most every few seconds
+        self.journal_fallback: Path | None = None
 
     # ---- state persistence (across program restarts) -------------------
     def state(self) -> dict:
@@ -362,24 +372,91 @@ class ExperimentManager:
             self._append_jsonl("protocol_runs.jsonl", record)
 
     def _append_jsonl(self, name: str, obj: dict, folder: Path | None = None, *, require_saved=False) -> None:
+        """Append one journal line. Callers hold self._lock.
+
+        With require_saved a failure raises. Otherwise the entry is kept in memory (and in the
+        fallback file) and written, in order, once the folder can be written again: a data disk
+        that drops out during an experiment must not lose the event log without anyone noticing.
+        """
+        folder = folder or self.folder()
+        line = (json.dumps(obj, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+        path = journal_dir(folder, self.report_root(folder, obj.get("experiment"))) / name
+        if self._unsaved and time.monotonic() >= self._journal_retry_at:
+            self._retry_unsaved()
+        if not require_saved and any(held == path for held, _ in self._unsaved):
+            self._hold(path, line, None)            # earlier entries of this journal are still waiting
+            return
         try:
-            folder = folder or self.folder()
             folder.mkdir(parents=True, exist_ok=True)
-            line = (json.dumps(obj, ensure_ascii=False, default=str) + "\n").encode("utf-8")
-            root = self.report_root(folder, obj.get("experiment"))
-            directory = journal_dir(folder, root)
-            with journal_lock:
-                directory.mkdir(parents=True, exist_ok=True)
-                with (directory / name).open("a+b" if require_saved else "ab") as fh:
-                    if require_saved and fh.tell():
-                        # Separate a partial entry left by an interrupted write from the new note.
-                        fh.seek(-1, os.SEEK_END)
-                        if fh.read(1) != b"\n":
-                            line = b"\n" + line
-                    fh.write(line)
-                    if require_saved:
-                        fh.flush()
-                        os.fsync(fh.fileno())
-        except OSError:
+            self._write_journal(path, line, require_saved)
+        except OSError as exc:
             if require_saved:
                 raise
+            self._hold(path, line, exc)
+
+    @staticmethod
+    def _write_journal(path: Path, line: bytes, durable: bool) -> None:
+        with journal_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a+b" if durable else "ab") as fh:
+                if durable and fh.tell():
+                    # Separate a partial entry left by an interrupted write from the new one.
+                    fh.seek(-1, os.SEEK_END)
+                    if fh.read(1) != b"\n":
+                        line = b"\n" + line
+                fh.write(line)
+                if durable:
+                    fh.flush()
+                    os.fsync(fh.fileno())
+
+    @property
+    def unsaved_entries(self) -> int:
+        return len(self._unsaved)
+
+    def retry_unsaved(self, force: bool = False) -> int:
+        """Try again to write journal entries that failed earlier. Returns how many are still waiting."""
+        with self._lock:
+            if self._unsaved and (force or time.monotonic() >= self._journal_retry_at):
+                self._retry_unsaved()
+            return len(self._unsaved)
+
+    def _hold(self, path: Path, line: bytes, exc: OSError | None) -> None:
+        self._unsaved.append((path, line))
+        if exc is not None:
+            self._journal_retry_at = time.monotonic() + 5.0
+            self.journal_error = f"{path}: {exc}"
+            log.error("Could not write %s (%s). The entry is kept in memory and will be written when the "
+                      "folder is available again; %d waiting.", path, exc, len(self._unsaved))
+        self._fallback({"unsaved": str(path), "entry": line.decode("utf-8").rstrip("\n")})
+
+    def _retry_unsaved(self) -> None:
+        failed, kept, saved = set(), [], 0
+        for path, line in self._unsaved:
+            if path not in failed:
+                try:
+                    self._write_journal(path, line, True)
+                    saved += 1
+                    continue
+                except OSError as exc:
+                    failed.add(path)
+                    self.journal_error = f"{path}: {exc}"
+            kept.append((path, line))
+        self._unsaved = kept
+        self._journal_retry_at = time.monotonic() + 5.0
+        if saved:
+            log.warning("Wrote %d journal entries that could not be saved earlier; %d still waiting.", saved, len(kept))
+            self._fallback({"recovered": saved, "still_waiting": len(kept)})
+        if not kept:
+            self.journal_error = ""
+
+    def _fallback(self, record: dict) -> None:
+        """Copy of unsaved entries beside the program log, in case LDA closes before the disk returns."""
+        try:
+            if self.journal_fallback is None:
+                from ..paths import logs_dir
+                self.journal_fallback = logs_dir() / "unsaved-journal-entries.jsonl"
+            record = dict(record, time=_dt.datetime.now().astimezone().isoformat(timespec="milliseconds"))
+            with self.journal_fallback.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            log.exception("Could not write the journal fallback file")

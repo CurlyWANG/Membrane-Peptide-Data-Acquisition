@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
@@ -45,6 +45,7 @@ from .widgets.plot_area import ABBR, PlotArea
 
 RATES = [10_000, 20_000, 25_000, 50_000, 100_000]
 WINDOWS = [1, 2, 5, 10, 20, 30]
+RECORD_WIDTH = (145, 260)       # Next file / Record button: width at the lab resolution, and in a wider window
 MARKED_EVENTS = {"Protocol started", "Protocol completed", "Protocol aborted", "Recording started",
                  "Recording stopped", "Hardware error", "Stop all", "Image captured"}
 
@@ -225,12 +226,12 @@ class MainWindow(QMainWindow):
         group.setSpacing(0)
         tiles = []
 
-        def segment(label, control):
+        def segment(label, control, tint):
             if tiles:
                 line = QFrame(objectName="segDivider")
                 line.setFixedWidth(1)
                 group.addWidget(line)
-            tile = ControlTile(control)
+            tile = ControlTile(control, tint)     # pointer feedback in the button's own colour
             tile.setAttribute(Qt.WA_StyledBackground, True)
             column = QVBoxLayout(tile)
             column.setContentsMargins(4, 4, 4, 4)
@@ -248,27 +249,26 @@ class MainWindow(QMainWindow):
         for b in (self.monitor_b, self.arm_b, self.zero_b):
             # Each button keeps its reserved width; a changing caption above it must not resize it.
             b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.input_tile = segment(self.pill_mon, self.monitor_b)
-        self.output_tile = segment(self.ao_caption, self.arm_b)
+        self.input_tile = segment(self.pill_mon, self.monitor_b, t["ok"])
+        self.output_tile = segment(self.ao_caption, self.arm_b, t["armed"])
         self.zero_b.setText("Zero")
         self.zero_b._labels = ("Zero",)
         self.zero_b.setObjectName("zero")
         self.zero_b.setIcon(QIcon())
         self.zero_b.setMinimumHeight(0)
-        self.zero_tile = segment(None, self.zero_b)
+        self.zero_tile = segment(None, self.zero_b, t["armed"])
         self.zero_tile.layout().setContentsMargins(4, 4, 6, 4)
         self.ao_value.setParent(self.arm_b)
         self.ao_value.hide()
         self.protocol_actions = QStackedWidget()
         self.protocol_actions.addWidget(self.run_b)
         self.protocol_actions.addWidget(self.stopp_b)
-        self.protocol_tile = segment(self.pill_proto, self.protocol_actions)
-        self.record_tile = segment(self.pill_rec, self.record_b)
+        self.protocol_tile = segment(self.pill_proto, self.protocol_actions, t["accent"])
+        self.record_tile = segment(self.pill_rec, self.record_b, t["rec"])
         tiles[0].setProperty("edge", "first")
         tiles[-1].setProperty("edge", "last")
         lay.addWidget(self.seg_group)
-        self.record_b.setMinimumWidth(145)
-        self.record_b.setMaximumWidth(145)
+        self.record_b.setFixedWidth(RECORD_WIDTH[0])
         self.record_b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.rate_combo = QComboBox()
         self.win_combo = QComboBox()
@@ -355,6 +355,7 @@ class MainWindow(QMainWindow):
         bar.ensurePolished()      # style sheet paddings decide the tile heights
         self.control_scroll.setFixedHeight(bar.sizeHint().height() + 6)
         self.control_scroll.setStyleSheet("QScrollBar:horizontal { height: 6px; }")
+        self.control_scroll.viewport().installEventFilter(self)     # refit the Next file button on resize
         controls.addWidget(self.control_scroll, 1)
         self.stop_b.setMinimumHeight(42)
         self.stop_b.setIconSize(QSize(12, 12))
@@ -639,6 +640,12 @@ class MainWindow(QMainWindow):
         self.video_label.setToolTip("A microscope video is recording. Stop it from the Microscope panel.")
         self.video_label.hide()
         sb.insertPermanentWidget(0, self.video_label)
+        # Always visible while event-log entries are waiting for an unreachable data folder.
+        self.journal_label = QLabel(objectName="journalUnsaved")
+        self.journal_label.setStyleSheet(f"QLabel#journalUnsaved {{ color: white; background: {self.theme['rec']};"
+                                         " border-radius: 4px; padding: 1px 8px; font-weight: 600; }")
+        self.journal_label.hide()
+        sb.insertPermanentWidget(0, self.journal_label)
 
     def _update_video_label(self):
         elapsed = self.microscope.video_elapsed
@@ -1180,6 +1187,19 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Recording problem", msg)
         elif topic == "safety.unconfirmed":
             QMessageBox.critical(self, "Safe output not confirmed", str(payload))
+        elif topic == "journal.unsaved":
+            count = payload["count"]
+            self.journal_label.setVisible(bool(count))
+            if count:
+                self.journal_label.setText(f"● Event log not saved ({count})")
+                self.journal_label.setToolTip(
+                    f"{count} event or protocol log entries could not be written:\n{payload['message']}\n\n"
+                    "They are kept in memory and written when the data folder is available again. "
+                    "Do not close LDA before then; a copy is in the program log folder "
+                    "(unsaved-journal-entries.jsonl).")
+                self.statusBar().showMessage("The event log could not be written. Check the data disk.", 15000)
+            elif payload["recovered"]:
+                self.statusBar().showMessage(f"Event log saved: {payload['recovered']} waiting entries written.", 15000)
         elif topic == "ui.error":
             self._error("Automation stopped", str(payload))
         elif topic == "acquisition.saturation":
@@ -1198,6 +1218,29 @@ class MainWindow(QMainWindow):
             self.quick.file_names.clear()
             self.session.update_next()
             self.recording_tab.refresh_files()
+
+    def _fit_record_width(self):
+        """Lengthen the Next file button into top-bar space that would otherwise stay empty.
+
+        At 1536 px (the lab screen) everything just fits, so the button keeps its base width there.
+        In a wider window the Note field grows first; what is left after that goes to this button,
+        so more of the file name is readable. No other control changes its width.
+        """
+        bar = self.control_scroll.widget()
+        low, high = RECORD_WIDTH
+        current = self.record_b.minimumWidth()
+        needed = bar.minimumSizeHint().width() - (current - low)        # top bar with the button at `low`
+        note_room = self.session.maximumWidth() - self.session.minimumSizeHint().width()
+        spare = self.control_scroll.viewport().width() - needed - note_room
+        width = max(low, min(high, low + spare))
+        if width != current:
+            self.record_b.setFixedWidth(width)
+
+    def eventFilter(self, watched, event):
+        scroll = getattr(self, "control_scroll", None)
+        if scroll is not None and watched is scroll.viewport() and event.type() == QEvent.Resize:
+            self._fit_record_width()
+        return super().eventFilter(watched, event)
 
     def _update_ui(self):
         self._finish_report()
@@ -1345,6 +1388,7 @@ class MainWindow(QMainWindow):
         self.builder.update_state(armed and mon, active)
         self.recording_tab.update_state()
         name = rec.name if rec else self.recording_tab._next_name
+        self._fit_record_width()
         self.record_b.setText(self.record_b.fontMetrics().elidedText(name, Qt.ElideMiddle, self.record_b.minimumWidth() - 48))
         self.record_b.setToolTip(name)
         self.record_tile.setToolTip(name)

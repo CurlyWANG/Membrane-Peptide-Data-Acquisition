@@ -458,3 +458,98 @@ def test_segmented_output_fault_marks_only_overlapping_files(ws, monkeypatch):
                 assert "command_missing_start_sample" not in f.props
     assert len(covered) >= 2
     assert all(left[1] == right[0] for left, right in zip(covered, covered[1:]))
+
+
+def test_creating_the_file_does_not_hold_the_acquisition_thread(ws, monkeypatch):
+    """A slow disk while the TDMS file is created must not stall the DAQ loop past the AO lead."""
+    from lda.storage.tdms_writer import TdmsSessionWriter
+    slow_open = TdmsSessionWriter.open
+
+    def open_slowly(self):
+        time.sleep(0.4)                       # four times the 100 ms AO lead of this fixture
+        slow_open(self)
+
+    monkeypatch.setattr(TdmsSessionWriter, "open", open_slowly)
+    wait(lambda: ws.sample_index > 2000)
+    ws.acquisition.stats["max_gap_ms"] = 0.0
+    ws.start_recording("IV")
+    wait(lambda: ws.recording.active and ws.recording.active.queued_samples > RATE * 0.1)
+    assert ws.acquisition.stats["max_gap_ms"] < 200
+    assert ws.acquisition.error is None
+    ws.stop_recording()
+    wait(lambda: finished(ws), ws=ws)
+    with RecordingFile(ws.recording.last_session.path) as r:
+        assert r.status == "completed" and r.props["integrity"] == "ok"
+
+
+def test_later_series_files_carry_the_gain_in_effect_at_their_start(ws, tmp_path):
+    """After a gain change, every following file of a series must convert correctly: from its channel
+    properties alone (external readers), and even when it was never finalized (crash, power loss)."""
+    import shutil
+    ws.record_options.mode = "segmented"
+    ws.record_options.duration_s = 0.5
+    ws.record_options.repeat_count = 3
+    wait(lambda: ws.sample_index > 2000)
+    ws.start_recording("IV")
+    s = ws.recording.last_session
+    wait(lambda: s.queued_samples > RATE * 0.15)
+    ws.set_amplifier(alpha=10.0)                                   # 1000 -> 100 pA/V during file 1
+    wait(lambda: s.series.writer_index == 1 and s.writer.samples > 0)
+    crashed = tmp_path / "second-file-as-left-by-a-crash.tdms"
+    shutil.copy(s.series.paths[1], crashed)
+    wait(lambda: finished(ws), ws=ws)
+
+    def current(r):
+        return next(c for c in r.channels if c.group == "Raw" and c.props.get("role") == "Current")
+
+    with RecordingFile(crashed) as r:
+        assert r.status == "incomplete"
+        cur = current(r)
+        assert len(r.json_prop("calibration_json")) == 2           # the change is already in the open file
+        assert r.read(cur, 0, 1)[0] == pytest.approx(100 * r.read(cur, 0, 1, physical=False)[0])
+    scales, alphas = [], []
+    for path in s.series.paths:
+        with RecordingFile(path) as r:
+            cur = current(r)
+            scales.append(cur.props["scale"])
+            md = r.json_prop("metadata_json")
+            alphas.append((md["acquisition"]["alpha"], md["amplifier"]["alpha"]))
+            channel = next(c for c in md["acquisition"]["channels"] if c["id"] == cur.props["channel_id"])
+            assert channel["scale"] == cur.props["scale"]
+            n = cur.length
+            assert r.read(cur, n - 1, n)[0] == pytest.approx(100 * r.read(cur, n - 1, n, physical=False)[0])
+    assert scales == [1000.0, 100.0, 100.0]
+    assert alphas == [(1.0, 1.0), (10.0, 10.0), (10.0, 10.0)]
+
+
+def test_unwritable_event_log_is_reported_kept_and_written_later(tmp_path, caplog):
+    """A data folder that cannot be written must not lose events or protocol runs silently."""
+    p = default_profile()
+    w = Workstation(p, data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    w.experiment.metadata["experiment"]["id"] = "TestExp"
+    w.experiment.journal_fallback = tmp_path / "fallback.jsonl"
+    seen = []
+    w.bus.subscribe("journal.unsaved", lambda _t, payload: seen.append(payload))
+    (tmp_path / "data").write_text("not a folder")                 # the data root is unavailable
+    with caplog.at_level("ERROR"):
+        w.add_event("Membrane formed", "first")
+        w.add_event("Peptide added", "second")
+        w.experiment.log_protocol_run({"run_id": "r1"})
+    w.poll()
+    assert w.experiment.unsaved_entries == 3
+    assert any("Could not write" in rec.getMessage() for rec in caplog.records)
+    assert seen[-1]["count"] == 3 and seen[-1]["message"]
+    held = [json.loads(line) for line in (tmp_path / "fallback.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [json.loads(h["entry"]).get("type") for h in held] == ["Membrane formed", "Peptide added", None]
+
+    (tmp_path / "data").unlink()                                   # the disk is back
+    assert w.experiment.retry_unsaved(force=True) == 0
+    w.add_event("Note", "third")
+    w.poll()
+    assert seen[-1] == {"count": 0, "message": "", "recovered": 3}
+    events = next((tmp_path / "data").rglob("events.jsonl"))
+    assert [json.loads(line)["description"] for line in events.read_text(encoding="utf-8").splitlines()] == \
+        ["first", "second", "third"]
+    runs = next((tmp_path / "data").rglob("protocol_runs.jsonl"))
+    assert json.loads(runs.read_text(encoding="utf-8"))["run_id"] == "r1"
+    w.shutdown()

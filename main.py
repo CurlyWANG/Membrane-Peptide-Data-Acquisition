@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -26,6 +27,22 @@ def main(argv=None) -> int:
 
     log_path = paths.setup_logging()
     log = logging.getLogger("lda")
+
+    # Errors nobody caught (in a Qt slot, a timer or a worker thread) go to the log file, not only
+    # to a console window that may already be closed.
+    def uncaught(exc_type, exc, tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc, tb)
+        else:
+            log.critical("Uncaught exception", exc_info=(exc_type, exc, tb))
+
+    def uncaught_in_thread(args):
+        if args.exc_type is not SystemExit:
+            log.critical("Uncaught exception in thread %s", args.thread.name if args.thread else "?",
+                         exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+    sys.excepthook = uncaught
+    threading.excepthook = uncaught_in_thread
 
     from PySide6.QtCore import QSettings, Qt, QTimer
     from PySide6.QtGui import QIcon

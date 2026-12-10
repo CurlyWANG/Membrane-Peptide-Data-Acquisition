@@ -3,27 +3,122 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QRect, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette
 from PySide6.QtWidgets import (QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox, QStackedWidget,
                                QWidget)
 
 
 class ControlTile(QFrame):
-    """Give a strip button the surrounding caption and padding as additional hit area."""
-    def __init__(self, control):
+    """Give a strip button the surrounding caption and padding as additional hit area.
+
+    The whole tile answers the pointer: while its button can be pressed the tile fades to a
+    tint under the mouse, deepens while held down and shows the hand cursor. A disabled
+    button leaves the tile inert, so the feedback always means "a click here does something".
+    The tint is the button's own colour (green Monitor, red Record, ...), so the feedback also
+    says which action is under the pointer.
+    """
+    HOVER, PRESSED = 0.10, 0.22     # opacity of the tint laid over the tile
+    FADE_MS = 130
+
+    def __init__(self, control, tint=None):
         super().__init__(objectName="controlTile")
         self.control = control
+        self.tint = QColor(tint) if tint else None      # None: the text colour of the current theme
         self._pressed_button = None
+        self._hovered = False
+        self._level = 0.0
+        self._target = 0.0
+        self._fade = QVariantAnimation(self)
+        self._fade.setDuration(self.FADE_MS)
+        self._fade.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade.valueChanged.connect(self._set_level)
+        stacked = isinstance(control, QStackedWidget)
+        for button in ([control.widget(i) for i in range(control.count())] if stacked else [control]):
+            button.installEventFilter(self)             # enabled / disabled
+            button.pressed.connect(self._refresh)
+            button.released.connect(self._refresh)
+        if stacked:
+            control.currentChanged.connect(self._refresh)
+        self._refresh()
 
     def _button(self):
         if isinstance(self.control, QStackedWidget):
             return self.control.currentWidget()
         return self.control
 
+    # ---- pointer feedback --------------------------------------------------
+    @property
+    def feedback(self) -> float:
+        """Opacity the tile is fading to: 0 idle or disabled, HOVER under the pointer, PRESSED held down."""
+        return self._target
+
+    def _set_level(self, value):
+        self._level = float(value)
+        self.update()
+
+    def _refresh(self, *_):
+        button = self._button()
+        active = button is not None and button.isEnabled()
+        if active:
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        if not active or not self._hovered:
+            target = 0.0
+        elif button.isDown() or self._pressed_button is button:
+            target = self.PRESSED
+        else:
+            target = self.HOVER
+        if target == self._target:
+            return
+        self._target = target
+        self._fade.stop()
+        self._fade.setStartValue(self._level)
+        self._fade.setEndValue(target)
+        self._fade.start()
+
+    def event(self, event):
+        if event.type() == QEvent.Enter:
+            self._hovered = True
+            self._refresh()
+        elif event.type() == QEvent.Leave:
+            self._hovered = False
+            self._refresh()
+        return super().event(event)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.EnabledChange:
+            self._refresh()
+        return False
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._level <= 0.001:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = QColor(self.tint or self.palette().color(QPalette.WindowText))
+        color.setAlphaF(self._level)
+        rect = QRectF(self.rect())
+        path = QPainterPath()
+        path.setFillRule(Qt.WindingFill)
+        edge = self.property("edge")
+        if edge in ("first", "last"):
+            # Follow the rounded outer corners of the segmented group.
+            path.addRoundedRect(rect, 7, 7)
+            half = rect.width() / 2
+            path.addRect(rect.adjusted(half, 0, 0, 0) if edge == "first" else rect.adjusted(0, 0, -half, 0))
+        else:
+            path.addRect(rect)
+        painter.fillPath(path, color)
+
+    # ---- clicks on the padding and caption -----------------------------------
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             button = self._button()
             self._pressed_button = button if button.isEnabled() else None
+            self._refresh()
             event.accept()
         else:
             super().mousePressEvent(event)
@@ -33,6 +128,7 @@ class ControlTile(QFrame):
             super().mouseReleaseEvent(event)
             return
         button, self._pressed_button = self._pressed_button, None
+        self._refresh()
         if (button is self._button() and button.isEnabled()
                 and self.rect().contains(event.position().toPoint())):
             button.click()

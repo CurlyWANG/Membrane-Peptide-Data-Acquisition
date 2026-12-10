@@ -20,6 +20,7 @@ raised; data is never dropped silently.
 """
 from __future__ import annotations
 
+import copy
 import datetime as _dt
 import json
 import logging
@@ -86,6 +87,7 @@ class RecordingSession:
     command_missing_from: Optional[int] = None
     created: float = field(default_factory=time.time)
     calib: list = field(default_factory=list)      # [[abs_sample or None, {channel_id: [scale, offset]}], ...]
+    amplifier: list = field(default_factory=list)  # [[abs_sample, amplifier settings], ...] changes after the start
     series: Optional[RecordingSeries] = None
     stage_trace: Optional[StageTrace] = None
     _buffer: list = field(default_factory=list)
@@ -112,6 +114,7 @@ class RecordingEngine:
         self.dropped_samples = 0
         self._lock = threading.RLock()
         self._active: Optional[RecordingSession] = None
+        self._creating = False
         self._q: "queue.Queue" = queue.Queue()
         self._queued_bytes = 0
         self.flush_seconds = 0.5
@@ -139,8 +142,10 @@ class RecordingEngine:
     def create(self, path: Path, owner: str, mode: str, metadata: dict, root_props: dict) -> RecordingSession:
         """Create and open the file now (so failures surface before any output starts)."""
         with self._lock:
-            if self.active:
+            if self.active or self._creating:
                 raise RuntimeError("A recording is already active.")
+            self._creating = True
+        try:
             calib0 = [[None, {c.id: [c.scale, c.offset] for c in self.ai + self.ao}]]
             props = dict(self.extra_root)
             props.update(root_props)
@@ -150,17 +155,24 @@ class RecordingEngine:
                 "metadata_json": json.dumps(metadata, ensure_ascii=False, default=str),
                 "created": _dt.datetime.now().astimezone().isoformat(timespec="milliseconds"),
             })
-            if self.stage_trace:
-                props["xe_stage_source"] = str(self.stage_trace.path)
-                props["xe_stage_alignment"] = getattr(self.stage_trace, "alignment",
+            stage_trace = self.stage_trace
+            if stage_trace:
+                props["xe_stage_source"] = str(stage_trace.path)
+                props["xe_stage_alignment"] = getattr(stage_trace, "alignment",
                                                       "Host wall clock relative to estimated first DAQ sample")
+            # The file is created outside the lock. consume() takes the same lock for every block,
+            # so a slow disk here (network share, sleeping USB drive, virus scan of the new file)
+            # would otherwise hold the DAQ thread until the AO buffer runs dry.
             w = TdmsSessionWriter(path, props, self.ai, self.ao, self.rate, self.profile.store_calibrated)
             w.open()                                     # FileExistsError / OSError propagate
             s = RecordingSession(Path(path), owner, mode, w, self.rate)
-            s.stage_trace = self.stage_trace
+            s.stage_trace = stage_trace
             s.calib = calib0
-            self._active = s
-            self.last_session = s
+            with self._lock:
+                self._active = s
+                self.last_session = s
+        finally:
+            self._creating = False
         self.bus.publish("recording.created", s)
         return s
 
@@ -188,13 +200,19 @@ class RecordingEngine:
                 s.end_sample = int(end)
         self._maybe_finish_idle(s)
 
-    def add_calibration(self, sample: Optional[int], params: dict) -> None:
-        """Scale/offset change from sample index `sample` on (e.g. amplifier gain changed)."""
+    def add_calibration(self, sample: Optional[int], params: dict, amplifier: Optional[dict] = None) -> None:
+        """Scale/offset change from sample index `sample` on (e.g. amplifier gain changed).
+
+        `amplifier` is the amplifier settings from that sample on; later files of a segmented
+        recording describe themselves with it.
+        """
         with self._lock:
             s = self.active
             if not s:
                 return
             s.calib.append([sample, {k: list(v) for k, v in params.items()}])
+            if amplifier is not None:
+                s.amplifier.append([sample, dict(amplifier)])
             self._q.put(("calib", s, None, None))
 
     def transfer_to_manual(self) -> Optional[RecordingSession]:
@@ -436,10 +454,8 @@ class RecordingEngine:
             first = s.start_sample + index * series.samples
             if index != series.writer_index:
                 self._finalize_file(s, s.start_sample + (series.writer_index + 1) * series.samples)
-                prev = s.writer
                 path = series.path_at(index)
-                s.writer = TdmsSessionWriter(path, prev.root_props, prev.ai_channels, prev.ao_channels,
-                                             s.rate, prev.store_calibrated)
+                s.writer = self._series_writer(s, path, first)
                 s.writer.open()
                 s.path = path
                 series.writer_index = index
@@ -447,6 +463,47 @@ class RecordingEngine:
             n = min(data.shape[1] - col, first + series.samples - pos)
             self._write_piece(s, pos, data[:, col:col + n], first)
             col += n
+
+    def _series_writer(self, s: RecordingSession, path: Path, first: int) -> TdmsSessionWriter:
+        """Writer for the next file of a series, described by the settings in effect at its first sample.
+
+        The file carries the whole calibration history from the moment it is created, so it converts
+        correctly even if it is never finalized (crash or power loss), and its channel `scale` and
+        `offset` properties are the values at its own first sample, not those of the first file.
+        """
+        prev = s.writer
+        calib = list(s.calib)
+        params = {}
+        for sample, entry in calib:
+            if sample is None or sample <= first:
+                params = entry
+        ai, ao = copy.deepcopy(prev.ai_channels), copy.deepcopy(prev.ao_channels)
+        for c in ai + ao:
+            if c.id in params:
+                c.scale, c.offset = (float(v) for v in params[c.id])
+        props = dict(prev.root_props)
+        props["calibration_json"] = json.dumps(calib)
+        props["created"] = _dt.datetime.now().astimezone().isoformat(timespec="milliseconds")
+        amplifier = None
+        for sample, entry in list(s.amplifier):
+            if sample is None or sample <= first:
+                amplifier = entry
+        try:
+            md = json.loads(props.get("metadata_json") or "{}")
+            acq = md.get("acquisition")
+            if isinstance(acq, dict):
+                for ch in acq.get("channels", []):
+                    if ch.get("id") in params:
+                        ch["scale"], ch["offset"] = (float(v) for v in params[ch["id"]])
+                if amplifier:
+                    acq.update({k: amplifier[k] for k in ("alpha", "beta", "filter_khz", "command_mv_per_v")
+                                if k in amplifier})
+            if amplifier and isinstance(md.get("amplifier"), dict):
+                md["amplifier"] = amplifier
+            props["metadata_json"] = json.dumps(md, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            log.exception("Could not update the metadata of %s; it keeps the first file's settings", path.name)
+        return TdmsSessionWriter(path, props, ai, ao, s.rate, prev.store_calibrated)
 
     def _write_piece(self, s, start, data, first_sample):
         start_time = None

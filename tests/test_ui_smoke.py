@@ -655,3 +655,31 @@ def test_status_bar_uses_worker_buffer_snapshot(tmp_path, monkeypatch):
     finally:
         ws.stop_monitoring()
         w.close()
+
+
+def test_unsaved_event_log_indicator_stays_until_the_entries_are_written(tmp_path):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), data_root=tmp_path / "d", library_dir=tmp_path / "lib")
+    ws.experiment.journal_fallback = tmp_path / "fallback.jsonl"
+    w = MainWindow(ws, QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    w.show()
+    app.processEvents()
+    assert not w.journal_label.isVisible()
+    (tmp_path / "d").write_text("not a folder")
+    ws.add_event("Membrane formed", "")
+    ws.poll()
+    app.processEvents()
+    assert w.journal_label.isVisible() and w.journal_label.text() == "● Event log not saved (1)"
+    (tmp_path / "d").unlink()
+    assert ws.experiment.retry_unsaved(force=True) == 0
+    ws.poll()
+    app.processEvents()
+    assert not w.journal_label.isVisible()
+    w.close()

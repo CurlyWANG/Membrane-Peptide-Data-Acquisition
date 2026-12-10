@@ -1,4 +1,6 @@
 """Real Qt layouts must not move controls during acquisition state changes."""
+import time
+
 import pytest
 
 pytest.importorskip('PySide6')
@@ -245,24 +247,85 @@ def test_run_protocol_label_fits_before_menu_arrow(window):
 
 
 def test_top_bar_keeps_control_widths_and_stop_at_the_right_edge(window):
+    from lda.ui.main_window import RECORD_WIDTH
     app, w = window
-    left = (w.input_tile, w.output_tile, w.zero_tile, w.protocol_tile, w.record_tile,
-            w.session.exp, w.session.pip, w.session.trial, w.session.trial_no, w.session.trial_label)
-    layouts = []
+    tiles = (w.input_tile, w.output_tile, w.zero_tile, w.protocol_tile, w.record_tile)
+    fields = (w.session.exp, w.session.pip, w.session.trial, w.session.trial_no, w.session.trial_label)
+    layouts, record_widths = [], {}
     for width in (1024, 1536, 1920):
         w.resize(width, 900)
         for action in (w.run_b, w.stopp_b):
             w.protocol_actions.setCurrentWidget(action)
             settle(app)
+            w._update_ui()
+            settle(app)
             preferred = max(w.run_b.sizeHint().width(), w.stopp_b.sizeHint().width())
             margins = w.protocol_tile.layout().contentsMargins()
             assert action.width() == preferred
             assert w.protocol_tile.width() == preferred + margins.left() + margins.right()
-            left_controls = tuple((widget.mapTo(w, QPoint()).x(), widget.width()) for widget in left)
+            # Every tile starts at the same place; only the Next file button may be longer.
+            left = tuple(tile.mapTo(w, QPoint()).x() for tile in tiles)
+            widths = tuple(widget.width() for widget in tiles[:-1] + fields)
+            # The session fields follow the Next file button as one block.
+            block = tuple(field.mapTo(w, QPoint()).x() - w.record_b.width() for field in fields)
             stop_margin = w.width() - w.stop_b.mapTo(w, QPoint()).x() - w.stop_b.width()
-            layouts.append((left_controls, stop_margin, w.stop_b.width()))
+            layouts.append((left, widths, block, stop_margin, w.stop_b.width()))
+            record_widths[width] = w.record_b.width()
             assert w.stop_b.visibleRegion().contains(w.stop_b.rect().center())
     assert all(layout == layouts[0] for layout in layouts)
+    # Base width up to the lab resolution, where the bar is full; longer only into space that is free.
+    assert record_widths[1024] == record_widths[1536] == RECORD_WIDTH[0]
+    assert RECORD_WIDTH[0] < record_widths[1920] <= RECORD_WIDTH[1]
+    w.resize(1920, 900)
+    settle(app)
+    assert w.session.file_note.width() == w.session.file_note.maximumWidth()   # the note field grew first
+    assert w.control_scroll.horizontalScrollBar().maximum() == 0
+
+
+def test_strip_tiles_respond_to_the_pointer_only_when_clickable(window):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+    app, w = window
+
+    def hover(tile, inside):
+        QApplication.sendEvent(tile, QEvent(QEvent.Enter if inside else QEvent.Leave))
+        deadline = time.time() + 1.0
+        while tile._level != tile.feedback and time.time() < deadline:      # let the fade finish
+            settle(app)
+
+    # Each tile is tinted with its own button's colour.
+    theme = w.theme
+    tints = [tile.tint.name().lower() for tile in
+             (w.input_tile, w.output_tile, w.zero_tile, w.protocol_tile, w.record_tile)]
+    assert tints == [theme[key].lower() for key in ("ok", "armed", "armed", "accent", "rec")]
+    w.toggle_monitoring(False)
+    w._update_ui()
+    settle(app)
+    before = snapshot(w)
+    tile = w.input_tile
+    assert tile.feedback == 0 and tile.cursor().shape() == Qt.PointingHandCursor
+    hover(tile, True)
+    assert tile.feedback == tile.HOVER and tile._level == tile.HOVER
+    hover(tile, False)
+    assert tile.feedback == 0 and tile._level == 0
+    # Record, Zero and Run Protocol cannot be used yet: no tint, ordinary cursor.
+    for tile in (w.record_tile, w.zero_tile, w.protocol_tile):
+        hover(tile, True)
+        assert tile.feedback == 0 and tile.cursor().shape() == Qt.ArrowCursor
+        hover(tile, False)
+    # Becoming available while the pointer rests on the tile lights it up; holding it down darkens it.
+    hover(w.record_tile, True)
+    w.toggle_monitoring(True)
+    w._update_ui()
+    settle(app)
+    assert w.record_tile.feedback == w.record_tile.HOVER
+    assert w.record_tile.cursor().shape() == Qt.PointingHandCursor
+    QTest.mousePress(w.record_b, Qt.LeftButton)
+    assert w.record_tile.feedback == w.record_tile.PRESSED
+    QTest.mouseRelease(w.record_b, Qt.LeftButton, pos=w.record_b.rect().topLeft() - w.record_b.rect().bottomRight())
+    assert w.record_tile.feedback == w.record_tile.HOVER and w.ws.recording.active is None
+    hover(w.record_tile, False)
+    assert snapshot(w) == before                                         # feedback never moves anything
 
 
 def test_custom_fields_button_saves_and_reopens(window):

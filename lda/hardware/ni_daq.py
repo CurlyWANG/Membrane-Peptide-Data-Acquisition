@@ -1,7 +1,8 @@
 """NI-DAQmx backend (PCI-6281 and other devices with hardware-timed AI/AO).
 
-STATUS: written against the nidaqmx-python API but NOT yet run on real hardware.
-Validate with docs/HARDWARE_VALIDATION.md (loopback first, never on a sample).
+STATUS: has run on the lab PC's NI card (see CHANGELOG 4.1.0-alpha.13), but no completed
+docs/HARDWARE_VALIDATION.md acceptance run is recorded in this repository. Until one is, treat
+AI/AO alignment and the safe-output behaviour as unverified (loopback first, never on a sample).
 
 Synchronization scheme:
     * AI task: continuous, hardware sample clock at the profile rate.

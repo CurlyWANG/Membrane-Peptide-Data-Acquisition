@@ -82,6 +82,7 @@ class Workstation:
         self.disk_free: Optional[int] = None
         self.disk_total: Optional[int] = None
         self._disk_checked = 0.0
+        self._journal_unsaved = 0
         self._deferred: collections.deque = collections.deque()
         self._last_note_targets = {}
         self._sweep_auto: Optional[dict] = None
@@ -131,7 +132,8 @@ class Workstation:
         if diff:
             scales = {c.id: c.scale for c in self.profile.channels}
             sample = self.acquisition.next_index if self.monitoring else None
-            self.recording.add_calibration(sample, {c.id: (c.scale, c.offset) for c in self.profile.channels})
+            self.recording.add_calibration(sample, {c.id: (c.scale, c.offset) for c in self.profile.channels},
+                                           asdict(amp))
             self.recording.add_marker(sample, "amplifier_change", diff, {"scales": scales})
             self.add_event("Amplifier changed", diff, sample, internal=True)
         return changed
@@ -583,6 +585,16 @@ class Workstation:
         except OSError:
             self.disk_free = self.disk_total = None
 
+    def _check_journal(self) -> None:
+        """Retry event-log entries that could not be written, and tell the UI when the count changes."""
+        exp = self.experiment
+        waiting = exp.retry_unsaved() if exp.unsaved_entries else 0
+        if waiting != self._journal_unsaved:
+            recovered = self._journal_unsaved if not waiting else 0
+            self._journal_unsaved = waiting
+            self.bus.publish("journal.unsaved", {"count": waiting, "message": exp.journal_error,
+                                                 "recovered": recovered})
+
     def poll(self) -> None:
         """Housekeeping on the UI thread (~10 Hz). Nothing time-critical happens here."""
         if self.last_error == STOP_PENDING and not self.acquisition.worker_alive:
@@ -590,6 +602,7 @@ class Workstation:
             self.add_event("DAQ cleanup finished", self.last_error or "DAQ tasks released", internal=True)
         self.flush_stage_events()
         self._check_disk()
+        self._check_journal()
         while self._deferred:
             item = self._deferred.popleft()
             if item[0] == "event":
@@ -673,3 +686,8 @@ class Workstation:
             self.stop_monitoring("application closed")
         except Exception:
             log.exception("Shutdown failed")
+        waiting = self.experiment.retry_unsaved(force=True)
+        if waiting:
+            log.error("%d event or protocol log entries were never written to the data folder (%s). "
+                      "They are in unsaved-journal-entries.jsonl in the program log folder.",
+                      waiting, self.experiment.journal_error)

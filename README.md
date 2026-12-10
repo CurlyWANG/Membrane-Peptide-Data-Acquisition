@@ -129,7 +129,7 @@ are exact by construction and recordings can be cut to exactly those samples. Co
   validation on the lab Windows workstation. The folder import also works with NIS in a separate window.
 - Amplifier telegraphs are not read; α/β/filter are entered manually. A gain change during a recording is stored
   by sample index in `calibration_json` and applied piecewise by the Data Viewer; the channel `scale` property is
-  the value at the start of the file.
+  the value at the start of the file (from 4.1.0-alpha.14 also for the later files of a timed series).
 - Automatic EP-step and repeated-recording intervals are software-timed (each trial/file itself is sample-exact).
 - The output stream must be refilled within the lead time. Long operating-system stalls cause an underflow error,
   which stops acquisition, closes the recording and sets outputs safe. The status bar warns when margin is low.
