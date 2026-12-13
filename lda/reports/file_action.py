@@ -155,7 +155,7 @@ if __name__ == "__main__":
     try:
         action, target = report_action(sys.argv[1])
         if action != "reveal":
-            raise ValueError("请在 Mac 上启动 NPA3")
+            raise ValueError("请在 Mac 上启动 NPA")
         explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
         subprocess.Popen(f'"{explorer}" /select,"{target}"', executable=str(explorer))
     except (OSError, ValueError, IndexError, KeyError, TypeError) as error:
