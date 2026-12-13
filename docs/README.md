@@ -14,6 +14,7 @@ LDA 4.0.0 是 Python / Qt 第四代首个正式版。当前工作树核对基线
 | 安装指定版本、升级、发布和回退 | [版本管理](VERSIONING.md) |
 | 了解后续归档、跨实验检索与论文追溯方案（待实施） | [数据追溯设计](DATA_TRACEABILITY_DESIGN.md) |
 | 查每版变更及其验证记录 | [CHANGELOG](../CHANGELOG.md) |
+| 当前状态、路线图、重要决策；开发环境与 Agent 规范 | [项目交接](HANDOFF.md) · [AGENTS.md](../AGENTS.md) |
 | 查本机旧稿和原位置 | [legacy 归档索引](../legacy/README.md) |
 
 规范边界：数据格式以《数据格式》为准，报告版式及保存行为以《实验报告 1.0》为准；这两份不在总说明里复制维护。实验报告的“1.0”是文档格式版本，与 LDA 软件版本分开。

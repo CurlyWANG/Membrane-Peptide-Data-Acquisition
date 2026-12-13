@@ -1,0 +1,8 @@
+# Orca project configuration (read by Orca 1.4.x when it creates a workspace).
+# New worktrees build their own .venv and .lda-home/ before the agent starts.
+# Orca asks once to approve this setup hook, and again whenever it changes.
+# No worktree.include / sharedDirectories: nothing gitignored should follow a
+# worktree (private legacy material, report tools, .venv are machine-local).
+scripts:
+  setup: bash tools/dev/setup_worktree.sh
+setupAgentStartupPolicy: wait-for-setup

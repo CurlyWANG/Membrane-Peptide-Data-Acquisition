@@ -1,5 +1,7 @@
 # Python environment (machine specific: created by run_mac.command / run_windows.bat)
 .venv/
+# Per-checkout development settings (tools/dev/run_simulation.sh)
+.lda-home/
 venv/
 __pycache__/
 *.py[cod]
