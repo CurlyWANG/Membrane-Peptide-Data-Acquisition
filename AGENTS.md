@@ -11,6 +11,14 @@
 - 测试：`tools/dev/run_tests.sh`（参数传给 pytest，例如 `-k calibration -q`）。macOS 上全量约 9 分钟，开发中先跑相关测试，提交前跑全量。
 - 仿真运行：`tools/dev/run_simulation.sh`，设置、协议、硬件配置和日志写入本目录 `.lda-home/`，不碰本机真实 LDA 设置。
 
+## 角色与模型
+
+| 角色 | Agent 与模型 |
+|---|---|
+| Project Manager（主管本人） | Claude：Opus 5.5（`claude-opus-5-5`）或 Fable 5.2（`claude-fable-5-2`） |
+| Developer（写代码） | `--agent codex --model gpt-6.3-astra` |
+| Reviewer / Tester（检查和审查） | `--agent antigravity --model gemini-4-hydrogen` |
+
 ## 不能碰的东西
 
 - **真实硬件**：Agent 不运行硬件模式（不带 `--simulation` 的启动、`run_windows.bat`、NI/放大器/相机/SICM 连接）。真机验证只由用户在实验室 Windows 电脑上按 [docs/HARDWARE_VALIDATION.md](docs/HARDWARE_VALIDATION.md) 进行。
