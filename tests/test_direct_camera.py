@@ -1,0 +1,215 @@
+import json
+import subprocess
+import sys
+import time
+from multiprocessing.shared_memory import SharedMemory
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from lda.hardware.cameras.direct_camera import DirectCameraClient, guard
+from lda.hardware.cameras.direct_camera.nikon_backend import (
+    decode_buffer, milliseconds, modules, nearest,
+)
+
+
+def wait_for(get, seconds=2):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = get()
+        if value:
+            return value
+        time.sleep(.01)
+    pytest.fail("timeout")
+
+
+def test_live(monkeypatch):
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    camera = DirectCameraClient("simulated", diagnostics=True)
+    try:
+        assert camera.connect()["utf8_mode"] == 1
+        process = camera._process
+        name = camera._ring.memory.name
+        camera.start_live()
+        first = wait_for(camera.latest_frame)
+        assert first.pixels.shape == (1024, 1280)
+        assert first.pixels.dtype == np.uint8
+        first.pixels.fill(0)
+        assert camera.latest_frame().pixels.any()
+        wait_for(lambda: camera.latest_frame().number > first.number+3)
+        fast = camera.stop_live()["records"]
+        assert camera.set_gain(2)["gain"] == 2
+        assert camera.set_auto(True)["mode"] == "Auto"
+        assert camera.set_exposure_ms(250)["mode"] == "Manual"
+        camera.start_live()
+        wait_for(lambda: camera.latest_frame().number >= fast[-1][0]+3)
+        slow = camera.stop_live()["records"]
+        assert np.median(np.diff([r[1] for r in slow])) > 1.5*np.median(
+            np.diff([r[1] for r in fast]))
+    finally:
+        camera.release()
+    assert not process.is_alive()
+    assert camera.state == "closed"
+    with pytest.raises(FileNotFoundError):
+        SharedMemory(name).close()
+
+
+@pytest.mark.parametrize("watch", [True, False])
+def test_hang(watch):
+    fake = Mock()
+    camera = DirectCameraClient("simulated", guard=fake, fault="hang", heartbeat_timeout=.45)
+    try:
+        camera.connect()
+        camera.timeout = .4
+        process = camera._process
+        camera.start_live()
+        if watch:
+            wait_for(lambda: camera.state == "error")
+        else:
+            with pytest.raises(TimeoutError):
+                camera.stop_live()
+        assert camera.state == "error" and "timeout" in camera.last_error
+        assert not process.is_alive()
+        fake.cleanup.assert_called_once_with(forced=True)
+    finally:
+        camera.release()
+
+
+def test_failure():
+    camera = DirectCameraClient("simulated", fault="connect")
+    with pytest.raises(RuntimeError, match="connection failure"):
+        camera.connect()
+    assert camera._process is None and camera.state == "error"
+
+
+def test_nis(monkeypatch):
+    names = {1: "NisSrv.exe", 2: "nisds.exe", 3: "nisvcloc.exe"}
+    monkeypatch.setattr(guard, "processes", lambda: names)
+    monkeypatch.setattr(guard, "titles", lambda: [])
+    assert not guard.nis_running()
+    for name in ("nis_f.exe", "NIS_ar.EXE"):
+        names[4] = name
+        assert guard.nis_running()
+    del names[4]
+    monkeypatch.setattr(guard, "titles", lambda: ["Live NIS-Elements AR"])
+    camera = DirectCameraClient("simulated", guard=guard.Guard())
+    with pytest.raises(RuntimeError, match="NIS-Elements"):
+        camera.connect()
+    assert camera._process is camera._ring is None
+
+
+@pytest.mark.parametrize("nis,forced,kill", [(False, False, True), (True, False, False),
+                                             (True, True, True)])
+def test_guard(monkeypatch, nis, forced, kill):
+    names = {42: "DSU2.exe"}
+    monkeypatch.setattr(guard, "processes", lambda: names)
+    monkeypatch.setattr(guard, "titles", lambda: [])
+    killed = []
+    monkeypatch.setattr(guard, "terminate", killed.append)
+    check = guard.Guard()
+    check.prepare()
+    names[43] = "DsU2.exe"
+    if nis:
+        names[44] = "nis_f.exe"
+    report = check.cleanup(forced, wait=0)
+    assert report["baseline"] == [42]
+    assert killed == ([43] if kill else [])
+
+
+def test_nearest():
+    assert milliseconds("1/25 s") == milliseconds("40") == 40
+    assert milliseconds("0,06 s") == milliseconds("60 ms") == 60
+    assert milliseconds("500 µs") == .5
+    assert nearest([("?", 1), ("40", 30), ("60 ms", 31)], 55) == (60, 31)
+
+
+def test_buffer():
+    data = np.random.default_rng(3).bytes(10000) + b"\x00\xd8"
+    value = (data+b"tail").decode("utf-16-le", "surrogatepass")
+    assert decode_buffer((len(data), value), len(data)) == data
+    assert decode_buffer((value, len(data)+4), len(data)) == data
+    with pytest.raises(ValueError):
+        decode_buffer((value, 1), len(data))
+
+
+def test_cache(tmp_path):
+    cache = tmp_path / "comtypes" / "gen"
+    cache.mkdir(parents=True)
+    partial = cache / "wrapper.py"
+    partial.touch()
+    client = Mock(gen_dir=str(cache))
+    modules(client, tmp_path, tmp_path / "other")
+    assert partial.exists()
+    client.GetModule.side_effect = [None, RuntimeError()]
+    with pytest.raises(RuntimeError):
+        modules(client, tmp_path, tmp_path)
+    assert not partial.exists()
+    partial.touch()
+    client.GetModule.side_effect = None
+    modules(client, tmp_path, tmp_path)
+    assert not partial.exists()
+    partial.touch()
+    modules(client, tmp_path, tmp_path)
+    assert partial.exists()
+
+
+def test_cli(tmp_path):
+    subprocess.run([sys.executable, "-m", "lda.hardware.cameras.direct_camera", "--check",
+                    "--backend", "simulated", "--seconds", "2", "--out", str(tmp_path)],
+                   check=True, timeout=20)
+    summary = json.loads((tmp_path/"summary.json").read_text(encoding="utf8"))
+    assert summary["live"]["frames"] >= 5
+    assert summary["live"]["gaps"] == 0
+    assert (tmp_path/"intervals.csv").exists() and (tmp_path/"log.txt").exists()
+    with Image.open(tmp_path/"Y8.tiff") as image:
+        assert image.mode == "L"
+    with Image.open(tmp_path/"Y16.tiff") as image:
+        data = np.asarray(image)
+        assert data.dtype == np.uint16
+        # The moving spot cannot reach the bottom row.
+        np.testing.assert_array_equal(data[-1], (20+np.arange(1280)/12).astype(np.uint16) << 8)
+
+
+def test_invalid_frames():
+    camera = DirectCameraClient("simulated", fault="invalid", diagnostics=True)
+    try:
+        camera.connect()
+        camera.start_live()
+        wait_for(lambda: (frame := camera.latest_frame()) and frame.number >= 3)
+        stats = camera.stop_live()
+        assert stats["invalid"] >= 1
+        assert [r[0] for r in stats["records"]][:2] == [1, 3]
+    finally:
+        camera.release()
+
+
+def test_nikon_stub():
+    from types import SimpleNamespace as Obj
+    from lda.hardware.cameras.direct_camera.nikon_backend import Nikon
+
+    # Bypass constructor to avoid any COM import or registration.
+    camera = Nikon.__new__(Nikon)
+    camera.ctrl = Mock()
+    camera.ctrl.Devices.Count = 1
+    camera.ctrl.Devices.Item.return_value.Address = "U2 Demo"
+    camera.client = Mock()
+    camera.client.CreateObject.return_value = camera.ctrl
+    with pytest.raises(RuntimeError, match="未连接"):
+        camera.connect()
+    camera.ctrl.Device.Connect.assert_not_called()
+    gain = Obj(RawValue=2, RangeLowerLimit=0, RangeHigherLimit=10)
+    camera.exposure = Obj(Gain=gain)
+    camera.info = camera.gain_info
+    assert camera.set_gain(12)["gain"] == 10
+    choices = [Obj(DisplayString="1 dB", RawValue=4), Obj(DisplayString="5 dB", RawValue=7)]
+    gain.EnumSet = Obj(Count=2, Item=lambda i: choices[i-1])
+    gain.DisplayString = "5 dB"
+    assert camera.set_gain(4.5)["gain"] == 7
+    del camera.exposure.Gain
+    assert camera.set_gain(1)["gain"] is None
+    with pytest.raises(ValueError):
+        with camera.edit():
+            raise ValueError()
+    assert camera.ctrl.LockDevice.call_count == camera.ctrl.UnlockDevice.call_count == 3

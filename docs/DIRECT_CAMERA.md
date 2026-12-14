@@ -1,0 +1,47 @@
+# Nikon DS-U2 相机直连（2a）
+
+本阶段提供独立诊断和 Python 客户端。LDA 界面仍沿用 NIS 窗口抓取。相机直连需要 Windows、已安装并注册的 Nikon DS-U2 SDK、64 位 Python 和项目的 Windows 依赖。一次只运行一个客户端。**先退出 NIS，直至释放完成都不要重新打开。**
+
+## 诊断
+
+从仓库根目录使用当前虚拟环境。无硬件时必须显式选仿真。
+
+```sh
+python -m lda.hardware.cameras.direct_camera --check --backend simulated --seconds 2
+```
+
+仅限实验电脑由操作者运行以下命令。省略后端默认选 Nikon，省略时长默认 60 秒。可用 `--out DIR` 指定空目录，同名文件会覆盖。
+
+```sh
+python -m lda.hardware.cameras.direct_camera --check --seconds 60
+python -m lda.hardware.cameras.direct_camera --check --exposure-ms 100
+python -m lda.hardware.cameras.direct_camera --check --gain 2
+python -m lda.hardware.cameras.direct_camera --check --auto
+```
+
+先查看第一次的参数回读，再按实际增益范围或枚举替换示例值。曝光切到 Manual，按显示文字找最近档位，支持毫秒数、ms、s、分数秒和微秒。增益范围值会限制在上下限内，枚举按最近数值选择。组合使用时依次设置曝光、增益、Auto，最后的 Auto 可能改变前两项。没有指定的参数沿用设备设置。退出不恢复原曝光和增益。
+
+默认目录为 `direct_camera_check/<时间>/`，请勿提交诊断输出。检查以下文件。
+
+- `log.txt` 与 `summary.json` 记录参数回读、统计、错误及清理结果。检查 `live.frames`、`fps`、`invalid`、跳号次数 `gaps` 和估算缺帧数 `missing`。无效帧可能同时表现为跳号。帧率用首尾有效帧之间的间隔计算。
+- `intervals.csv` 按有效帧记录帧号、主机单调时钟纳秒、相邻间隔和读取耗时（毫秒，含字节还原，仿真时含生成耗时）。诊断在子进程保存每帧统计至停流，长时间运行会增加内存占用。到达间隔可显著抖动，时间戳不能直接作为曝光时刻。保留帧号便于后续推算。
+- `Y8.tiff` 和 `Y16.tiff` 来自两次独立快照。Y16 保留原值，DS-Qi1Mc 实测有效 12 位在高位。失败时可能仅有部分文件。
+
+## 数据流与生命周期
+
+`lda/hardware/cameras/direct_camera/` 中的 `client.py` 在主进程管理子进程和共享内存。用 `if __name__ == "__main__"` 保护启动代码。控制调用同步等待，应放在界面线程之外，始终在 finally 中调用 `release()`。`protocol.py` 定义带编号和超时的命令、回复、状态、错误和心跳。默认每条命令限时 20 秒，空闲时心跳中断超过 3 秒判定卡死。错误通过异常、`state` 和 `last_error` 报告。
+
+`worker.py` 用 spawn 启动，子进程检查 64 位与 UTF-8 模式。仅 `nikon_backend.py` 延迟加载 comtypes，在子进程主线程建立 STA，循环短时泵送消息，连接后和断开前后也泵送。类型库依次全部加载成功才写完成标记。缺标记时仅清理当前虚拟环境 comtypes/gen 内的生成模块及字节码。设备按地址跳过 DEMO，找不到实体设备就报错。改参数在锁内执行，退出依次停流、解锁、断开。`simulated_backend.py` 不访问设备或系统进程，按曝光加 45 ms 生成带帧号的移动亮斑。
+
+`start_live()` 后，新图事件记录帧号与到达时间，跳过 -1，读取 Y8 字节并去掉尾部附加信息。`frames.py` 将像素和元数据写入三个轮换的 1280×1024 槽。每槽独立加锁，`latest_frame()` 按序号取最新可读槽，返回含独立 NumPy 副本的 Frame，尚无帧时返回 None。慢速显示可以跳过旧帧。快照通过管道回复，直播期间调用会暂停、拍摄、恢复 Y8 直播，帧序列可能中断。
+
+## 服务进程保护
+
+SDK 会另起占用相机的 DsU2.exe。强制结束 Python 子进程后服务仍可能存在。`guard.py` 在连接前检查进程名（忽略大小写，完整匹配 `^nis_[a-z0-9]+\.exe$`）及标题包含 NIS-Elements 的可见窗口，任一命中即拒绝。NisSrv.exe、nisds.exe、nisvcloc.exe 不匹配。检查只反映当时状态。
+
+- 连接前已有的 DsU2.exe PID 记为 baseline，只报告，留给操作者确认。
+- 正常释放最多等 10 秒让新增服务自行退出。仍存在时若 NIS 在运行就保留，否则核实可执行文件名再结束。
+- 卡死时强制结束子进程，立即清理新增服务，即使 NIS 已启动也执行。新增 PID 依据基线差集判断，不能区分期间由其他程序启动的同名服务。
+- 查看 `cleanup` 的 baseline、terminated、retained 或 error。进程路径无法核实时不结束。主进程自身被强制结束时无法保证执行清理。
+
+真机操作见[硬件验收](HARDWARE_VALIDATION.md)。

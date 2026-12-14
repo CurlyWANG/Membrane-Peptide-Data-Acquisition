@@ -15,6 +15,7 @@ dist/
 *.tdms
 *.tdms_index
 *.tdms.tmp
+/direct_camera_check/
 
 # Local backups and editor/OS files
 .backup-*.tar.gz

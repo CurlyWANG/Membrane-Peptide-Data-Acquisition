@@ -8,5 +8,7 @@ Pillow>=11.1
 tzdata; sys_platform == "win32"
 # NI hardware (Windows lab PC). Also needs the NI-DAQmx driver from ni.com.
 nidaqmx>=1.0; sys_platform == "win32"
+# Nikon DS-U2 direct camera control (Windows).
+comtypes>=1.4; sys_platform == "win32"
 # Tests
 pytest>=8

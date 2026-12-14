@@ -7,4 +7,5 @@ npTDMS==1.14.0
 Pillow==11.1.0
 tzdata; sys_platform == "win32"
 nidaqmx==1.7.0
+comtypes==1.5.0; sys_platform == "win32"
 pytest==9.2.0
