@@ -168,9 +168,14 @@ def test_cli(tmp_path):
                    check=True, timeout=20)
     summary = json.loads((tmp_path/"summary.json").read_text(encoding="utf8"))
     metadata = dict(exposure_ms=40, exposure_display="40 ms", exposure_raw=40)
+    metadata.update(gain=1, gain_step=1, gain_display="1x", gain_multiplier=1.0)
+    assert "gain_table" not in summary
+    assert summary["live"]["first_frame_numbers"] == [1, 2, 3, 4, 5]
     for key, value in metadata.items():
         assert summary["initial"][key] == value
         assert key in (tmp_path / "log.txt").read_text()
+    metadata["contrast"] = None
+    assert summary["sdk_properties"] == summary["contrast_candidates"] == {}
     for bits in (8, 16):
         with Image.open(tmp_path / f"Y{bits}.tiff") as snapshot:
             assert json.loads(snapshot.tag_v2[270]) == metadata
@@ -217,11 +222,16 @@ def test_nikon_stub():
     gain = Obj(RawValue=2, RangeLowerLimit=0, RangeHigherLimit=10)
     camera.exposure = Obj(Gain=gain)
     camera.info = camera.gain_info
+    assert camera.gain_info()["gain_display"] is None
+    gain.DisplayString = "1.4x"
+    assert camera.gain_info()["gain_multiplier"] == 1.4
+    gain.DisplayString = "1.4"
+    assert "gain_multiplier" not in camera.gain_info()
     assert camera.set_gain(12)["gain"] == 10
     choices = [Obj(DisplayString="1 dB", RawValue=4), Obj(DisplayString="5 dB", RawValue=7)]
     gain.EnumSet = Obj(Count=2, Item=lambda i: choices[i-1])
     gain.DisplayString = "5 dB"
-    assert camera.set_gain(4.5)["gain"] == 7
+    assert camera.set_gain(5)["gain"] == 4
     del camera.exposure.Gain
     assert camera.set_gain(1)["gain"] is None
     with pytest.raises(ValueError):
@@ -374,7 +384,8 @@ def test_cli_failure(tmp_path, monkeypatch, capsys):
     assert str(tmp_path / "log.txt") in console and "Traceback" not in console
 
 
-def test_nikon_wrapped_info(nikon):
+@pytest.mark.parametrize("probe_failure", [False, True])
+def test_nikon_wrapped_info(nikon, monkeypatch, probe_failure):
     import ctypes
     from types import SimpleNamespace as Obj
     from lda.hardware.cameras.direct_camera.values import plain
@@ -403,7 +414,24 @@ def test_nikon_wrapped_info(nikon):
     exposure.Time.EnumSet.Item.return_value = (Obj(DisplayString="40 ms", RawValue=ctypes.c_int(4)),)
     exposure.Gain = Obj(RawValue=ctypes.c_int(5), RangeLowerLimit=ctypes.c_int(0),
                         RangeHigherLimit=ctypes.c_int(9))
+    nikon.diagnostics = True
+    exposure.ContrastMode = Obj(DisplayString="Linear", RawValue=3,
+                                EnumSet=Obj(Count=1, Item=lambda i: Obj(DisplayString="Linear", RawValue=3)))
+    exposure.Gamma = Obj(DisplayString="Default")
+    if probe_failure:
+        monkeypatch.setattr("lda.hardware.cameras.direct_camera.nikon_backend.property_names",
+                            Mock(side_effect=RuntimeError("unavailable")))
     info = plain(nikon.connect(), "connect")
+    if probe_failure:
+        assert info["contrast"] is None and not info["contrast_candidates"]
+    else:
+        assert "ContrastMode" in info["sdk_properties"]["Exposure"]
+        assert info["contrast_candidates"]["Exposure.ContrastMode"] == {
+            "DisplayString": "Linear", "RawValue": 3, "EnumSet": [("Linear", 3)]}
+        assert "RawValue_error" in info["contrast_candidates"]["Exposure.Gamma"]
+        assert info["contrast"] == "Linear"
+        exposure.ContrastMode.DisplayString = "Dynamic"
+        assert nikon.info()["contrast"] == "Dynamic"
     assert info["gain_range"] == [0, 9] and info["exposure_ms"] == 40
     assert info["exposure_options"] == [("40 ms", 4)]
     assert info["auto_available"] is True and info["auto"] is False
@@ -488,22 +516,78 @@ def event_camera():
 
 
 def test_real_image_signature(event_camera, caplog):
-    import ctypes
+    from lda.hardware.cameras.direct_camera.simulated_backend import LP_tagVARIANT
     caplog.set_level("INFO")
     camera = event_camera
     camera.stream.ReadBuffer.return_value = (PIXELS, "\0" * (PIXELS // 2))
-    camera.OnNewImage(None, object(), ctypes.c_long(42))
+    pointer = LP_tagVARIANT()
+    camera.OnNewImage(None, 42, pointer)
     data, number, _ = camera.publish.call_args.args
     assert data == bytes(PIXELS)
     assert type(number) is int and number == 42
-    for args in [(0, -1), (), (0, object())]:
-        camera.publish.reset_mock()
-        camera.OnNewImage(None, *args)
-        assert camera.publish.call_args.args[:2] == (None, -1)
+    camera.OnNewImage(None, -1, pointer)
+    assert camera.publish.call_args.args[:2] == (None, -1)
     camera.stream.ReadBuffer.assert_called_once()
-    assert len(caplog.messages) == 1
-    assert "count=2 types=" in caplog.messages[0]
+    assert camera.live_stats["invalid_reasons"]["frame_number_minus_one"] == 1
+    for n in range(44, 48):
+        camera.OnNewImage(None, True, n, 99)
+        assert camera.publish.call_args.args[1] == n
+    assert camera.live_stats["first_frame_numbers"] == [42, -1, 44, 45, 46]
+    assert camera.live_stats["frame_number_source"] == "event"
+    assert len(caplog.messages) == 6
+    assert "types=('int', 'LP_tagVARIANT')" in caplog.messages[0]
     assert camera.event_errors == 0
+
+
+def test_counter(event_camera, caplog, tmp_path):
+    from lda.hardware.cameras.direct_camera.__main__ import statistics
+    event_camera.stream.ReadBuffer.return_value = bytes(PIXELS)
+    for args in [(False, object()), ()]:
+        event_camera.OnNewImage(None, *args)
+    records = [(c.args[1], c.args[2], 100) for c in event_camera.publish.call_args_list]
+    stats = statistics(tmp_path, records, 0, **event_camera.live_stats)
+    assert stats["frame_number_source"] == "counter"
+    assert stats["frames"] == 2 and stats["first_frame_numbers"] == [1, 2]
+    assert stats["invalid_reasons"]["no_integer_argument"] == 2
+    assert stats["gaps"] is stats["missing"] is None
+    assert len(caplog.messages) == 1
+
+
+@pytest.mark.parametrize("fault,reason", [("invalid", "frame_number_minus_one"),
+                                         ("short_buffer", "short_buffer"),
+                                         ("read_error", "read_error")])
+def test_check_bad_live(tmp_path, monkeypatch, capsys, fault, reason):
+    from lda.hardware.cameras.direct_camera import __main__ as cli
+    camera = DirectCameraClient("simulated", fault=fault, diagnostics=True)
+    monkeypatch.setattr(cli, "DirectCameraClient", lambda *a, **kw: camera)
+    assert cli.main(["--check", "--backend", "simulated", "--seconds", ".7",
+                     "--out", str(tmp_path)]) == 1
+    live = json.loads((tmp_path / "summary.json").read_text())["live"]
+    assert live["invalid_reasons"][reason] == live["invalid"] > 0
+    assert (live["frames"] > 0) == (fault == "invalid")
+    for output in (capsys.readouterr().out, (tmp_path / "log.txt").read_text()):
+        assert all(key in output for key in live["invalid_reasons"])
+        assert live["first_invalid_reason"] in output
+
+
+@pytest.mark.parametrize("table", [False, True])
+def test_gain_table(tmp_path, monkeypatch, table):
+    from lda.hardware.cameras.direct_camera import __main__ as cli
+    camera = DirectCameraClient("simulated", diagnostics=True)
+    camera.set_gain = Mock(wraps=camera.set_gain)
+    monkeypatch.setattr(cli, "DirectCameraClient", lambda *a, **kw: camera)
+    args = ["--check", "--backend", "simulated", "--seconds", ".4", "--out", str(tmp_path)]
+    assert cli.main(args + (["--gain-table"] if table else [])) == 0
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    if table:
+        assert [c.args[0] for c in camera.set_gain.call_args_list] == [*range(23), 1]
+        assert summary["gain_table_matches_nis"] is False
+        for i, row in enumerate(summary["gain_table"]):
+            assert row["requested"] == row["gain_step"] == i
+            assert row["gain_display"] == f"{i}x"
+            assert row["nis_match"] == (i == row["nis_candidate"])
+    else:
+        camera.set_gain.assert_not_called()
 
 
 def test_event_signature_errors_count_once(event_camera, monkeypatch):
@@ -521,7 +605,7 @@ def test_event_signature_errors_count_once(event_camera, monkeypatch):
 
 def test_read_buffer_failure_stops_live(event_camera):
     event_camera.stream.ReadBuffer.side_effect = RuntimeError("read failed")
-    event_camera.OnNewImage(None, 0, 1)
+    event_camera.OnNewImage(None, 1, object())
     assert event_camera.event_errors == 1
     assert "RuntimeError: read failed" in event_camera.first_event_error
     with pytest.raises(RuntimeError, match="read failed"):
@@ -656,7 +740,10 @@ def test_simulated_sdk_boundary():
     camera.OnNewImage = Mock(wraps=camera.OnNewImage)
     camera.start()
     camera.pump()
-    camera.OnNewImage.assert_called_once_with(None, 0, 1)
+    camera.OnNewImage.assert_called_once()
+    this, number, pointer = camera.OnNewImage.call_args.args
+    assert this is None and number == 1
+    assert type(pointer).__name__ == "LP_tagVARIANT" and not hasattr(pointer, "value")
     camera.publish.assert_called_once()
 
 
@@ -688,3 +775,28 @@ def test_shutter_selection(nikon):
     nikon.info = Mock()
     nikon.set_exposure(24)
     assert value.RawValue == 30
+
+
+@pytest.mark.parametrize("restore", [dict(gain=1), dict(gain=0), RuntimeError("write failed")])
+def test_gain_table_restores_after_error(restore):
+    from lda.hardware.cameras.direct_camera.__main__ import gain_table
+    camera = Mock()
+    camera.set_gain.side_effect = [RuntimeError("scan failed"), restore]
+    reason = "scan failed" if restore == {"gain": 1} else "gain restore failed"
+    with pytest.raises(RuntimeError, match=reason):
+        gain_table(camera, dict(gain=1, gain_range=[0, 22]))
+    assert [c.args[0] for c in camera.set_gain.call_args_list] == [0, 1]
+
+
+def test_generated_interface_properties():
+    from types import SimpleNamespace
+    from lda.hardware.cameras.direct_camera.nikon_backend import property_names
+
+    class Interface:
+        _methods_ = [SimpleNamespace(name="_get_ContrastMode", idlflags=["propget"])]
+
+        @property
+        def ToneCurve(self):
+            raise AssertionError("discovery must not call getters")
+
+    assert property_names(Interface()) == ["ContrastMode", "ToneCurve"]

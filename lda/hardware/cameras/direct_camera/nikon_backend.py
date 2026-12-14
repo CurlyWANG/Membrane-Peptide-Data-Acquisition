@@ -90,6 +90,10 @@ def nearest(options, target, parse=milliseconds):
     return min(choices, key=lambda item: abs(item[0]-target))
 
 
+class ShortBuffer(ValueError):
+    pass
+
+
 def decode_buffer(outputs, expected):
     length, value = 0, outputs
     if isinstance(outputs, tuple):
@@ -102,8 +106,18 @@ def decode_buffer(outputs, expected):
     if 0 < length < len(data):
         data = data[:length]
     if len(data) < expected:
-        raise ValueError("incomplete camera buffer")
+        raise ShortBuffer(f"incomplete camera buffer: {len(data)} < {expected}")
     return data[:expected]
+
+
+def gain_fields(step, display):
+    fields = dict(gain=step, gain_step=step, gain_display=display)
+    if isinstance(display, str):
+        match = re.fullmatch(r"(?:[xX×]\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*[xX×倍])",
+                             display.strip())
+        if match:
+            fields["gain_multiplier"] = float(match[1] or match[2])
+    return fields
 
 
 def options(param):
@@ -133,7 +147,23 @@ def _event_callback(handler):
     return callback
 
 
+def property_names(obj):
+    # Inspect the generated interface hierarchy without invoking unrelated getters.
+    names = {name for cls in type(obj).__mro__ for name, value in vars(cls).items()
+             if isinstance(value, property)}
+    for cls in type(obj).__mro__:
+        for collection in ("_methods_", "_disp_methods_"):
+            for member in vars(cls).get(collection) or ():
+                if "propget" in getattr(member, "idlflags", ()):
+                    names.add(member.name.removeprefix("_get_"))
+    names.update(name for name, value in getattr(obj, "__dict__", {}).items()
+                 if not callable(value))
+    return sorted(name for name in names if not name.startswith("_"))
+
+
 class Nikon:
+    diagnostics = False
+    contrast_path = None
     original = None
     lock_depth = 0
     event_errors = 0
@@ -226,22 +256,87 @@ class Nikon:
             self._set_stream("Resolution", resolution)
         self.events = self.client.GetEvents(self.device, self,
                                              interface=self.symbol("_IDeviceEvents"))
-        return self.info()
+        properties, candidates = self.probe_sdk()
+        result = self.info()
+        if self.diagnostics:
+            result.update(sdk_properties=properties, contrast_candidates=candidates)
+        return result
+
+    def probe_sdk(self):
+        properties, candidates = {}, {}
+        self.contrast_path = None
+        for label, attr in (("controller", "ctrl"), ("ImageStream", "stream"),
+                            ("Exposure", "exposure")):
+            try:
+                obj = getattr(self, attr)
+                names = property_names(obj)
+            except Exception as exc:
+                log.warning("Cannot list %s properties: %s", label, exc)
+                names = []
+            properties[label] = names
+            for name in names:
+                if not re.search("contrast|lut|tone|gamma|curve", name, re.I):
+                    continue
+                explicit = name.lower() in ("contrast", "contrastmode")
+                if not explicit and not self.diagnostics:
+                    continue
+                entry = candidates[f"{label}.{name}"] = {}
+                try:
+                    param = getattr(obj, name)
+                    try:
+                        param = self.param(param)
+                    except Exception:
+                        pass  # DisplayString may work even if RawValue fails.
+                except Exception as exc:
+                    entry["error"] = str(exc)
+                    continue
+                for key in ("DisplayString", "RawValue", "EnumSet"):
+                    if not self.diagnostics and key != "DisplayString":
+                        continue
+                    try:
+                        entry[key] = (options(param) if key == "EnumSet" else
+                                      plain(getattr(param, key), key, numeric=key == "RawValue"))
+                    except Exception as exc:
+                        entry[key + "_error"] = str(exc)
+                if explicit and isinstance(entry.get("DisplayString"), str) and not self.contrast_path:
+                    self.contrast_path = attr, name
+        return properties, candidates
+
+    def contrast_display(self):
+        if self.contrast_path:
+            attr, name = self.contrast_path
+            try:
+                param = getattr(getattr(self, attr), name)
+                try:
+                    display = param.DisplayString
+                except Exception:
+                    display = self.param(param).DisplayString
+                return plain(display, "contrast")
+            except Exception:
+                log.warning("Cannot read %s.%s", attr, name)
+        return None
 
     def gain_info(self):
         try:
             gain = self.param(self.exposure.Gain)
             try:
-                choices = options(gain)
+                display = plain(gain.DisplayString, "Gain.DisplayString")
             except Exception:
+                display = None
+            result = gain_fields(plain(gain.RawValue, "Gain.RawValue", numeric=True), display)
+            try:
+                choices = options(gain)
+                log.info("Gain.EnumSet readable, count=%d", len(choices))
+            except Exception as exc:
+                log.info("Gain.EnumSet unreadable, count=unknown: %s", exc)
                 choices = []
             if choices:
-                return dict(gain=gain.RawValue, gain_display=gain.DisplayString,
-                            gain_options=choices)
-            return dict(gain=gain.RawValue,
-                        gain_range=[gain.RangeLowerLimit, gain.RangeHigherLimit])
+                result["gain_options"] = choices
+            else:
+                result["gain_range"] = [gain.RangeLowerLimit, gain.RangeHigherLimit]
+            return result
         except Exception:
-            return dict(gain=None, gain_display="不支持")
+            return gain_fields(None, None)
 
     def info(self):
         value = self.param(self.exposure.Time)
@@ -263,7 +358,7 @@ class Nikon:
                     mode=mode.DisplayString,
                     exposure_ms=exposure_ms, exposure_display=display,
                     exposure_raw=value.RawValue, exposure_options=options(value),
-                    **self.gain_info())
+                    contrast=self.contrast_display(), **self.gain_info())
 
     def set_exposure(self, ms):
         with self.edit():
@@ -288,13 +383,9 @@ class Nikon:
                 if isinstance(plain(info["gain"], "gain", numeric=True), int):
                     raw = round(raw)
             else:
-                try:
-                    raw = nearest(info["gain_options"], target,
-                                  lambda s: float(s.lower().removesuffix("db").strip()))[1]
-                except ValueError:
-                    values = (plain(v, f"gain_options[{i}][1]", numeric=True)
-                              for i, (_, v) in enumerate(info["gain_options"]))
-                    raw = min(values, key=lambda v: abs(v-target))
+                values = (plain(v, f"gain_options[{i}][1]", numeric=True)
+                          for i, (_, v) in enumerate(info["gain_options"]))
+                raw = min(values, key=lambda v: abs(v-target))
             with self.edit():
                 set_raw(self.param(self.exposure.Gain), raw)
         return self.info()
@@ -326,25 +417,73 @@ class Nikon:
         self.live = True
         self.stream.Start(self.symbol("RenderBuffer"))
 
+    live_stats = None
+
+    def reset_live_stats(self):
+        self._event_count = 0
+        self.live_stats = dict(
+            frame_number_source=None, first_frame_numbers=[], first_invalid_reason=None,
+            invalid_reasons=dict(frame_number_minus_one=0, no_integer_argument=0,
+                                 read_error=0, short_buffer=0))
+
+    def _invalid(self, reason, detail):
+        stats = self.live_stats
+        stats["invalid_reasons"][reason] += 1
+        if stats["first_invalid_reason"] is None:
+            stats["first_invalid_reason"] = f"{reason}: {detail}"
+
     @_event_callback
     def OnNewImage(self, this, *args):
         arrival = time.monotonic_ns()
         if not self._logged_image_args:
             self._logged_image_args = True
-            log.info(
-                "OnNewImage after this: count=%d types=%s", len(args),
-                tuple(type(arg).__name__ for arg in args))
+            log.info("OnNewImage after this: count=%d types=%s", len(args),
+                     tuple(type(arg).__name__ for arg in args))
+            if len(args) > 1:
+                try:
+                    value = args[1].contents.value
+                    if type(value) in (int, float, bool, str):
+                        log.info("OnNewImage argument 2 value=%.120r", value)
+                except Exception:
+                    pass  # Optional SDK metadata, never needed for capture.
         if not self.live or self.error is not None:
             return
-        # Missing or malformed frame numbers are dropped like the SDK's -1.
+        if self.live_stats is None:
+            self.reset_live_stats()
+        stats = self.live_stats
+        self._event_count += 1
+        for arg in args:
+            if isinstance(arg, int) and not isinstance(arg, bool):
+                number = plain(arg, "FrameNumber", numeric=True)
+                if stats["frame_number_source"] is None:
+                    stats["frame_number_source"] = "event"
+                break
+        else:
+            number = self._event_count
+            if stats["frame_number_source"] != "counter":
+                log.warning("OnNewImage has no integer argument, using counter")
+            stats["frame_number_source"] = "counter"
+            stats["invalid_reasons"]["no_integer_argument"] += 1
+        if self._event_count <= 5:
+            stats["first_frame_numbers"].append(number)
+            log.info("OnNewImage event %d frame_number=%d", self._event_count, number)
+
         try:
-            number = int(plain(args[-1], "FrameNumber", numeric=True)) if args else -1
-        except Exception:
-            number = -1
-        # Signature and capture-event errors only affect one notification.
-        # Buffer or publication failures break Live and must escape via pump().
-        try:
-            data = None if number == -1 else decode_buffer(self.stream.ReadBuffer(), PIXELS)
+            if number == -1:
+                self._invalid("frame_number_minus_one", "SDK frame number -1")
+                self.publish(None, number, arrival)
+                return
+            try:
+                outputs = self.stream.ReadBuffer()
+            except Exception as exc:
+                self._invalid("read_error", repr(exc))
+                raise
+            try:
+                data = decode_buffer(outputs, PIXELS)
+            except Exception as exc:
+                self._invalid("short_buffer" if isinstance(exc, ShortBuffer) else "read_error",
+                              repr(exc))
+                raise
             self.publish(data, number, arrival)
         except Exception as exc:
             self.error = exc

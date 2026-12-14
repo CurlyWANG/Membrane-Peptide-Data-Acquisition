@@ -5,7 +5,11 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .frames import HEIGHT, WIDTH
-from .nikon_backend import Nikon, options
+from .nikon_backend import Nikon, gain_fields, options
+
+
+class LP_tagVARIANT:
+    """Opaque second argument, like the Nikon event pointer."""
 
 
 class Simulated(Nikon):
@@ -24,10 +28,11 @@ class Simulated(Nikon):
         self.y, self.x = np.ogrid[:HEIGHT, :WIDTH]
 
     def info(self):
-        return dict(model="Simulated", resolution=options(self.Resolution)[0][0], format="Y8",
+        return dict(model="Simulated", contrast=None, resolution=options(self.Resolution)[0][0], format="Y8",
                     auto_available=True, auto=self.auto, mode="Auto" if self.auto else "Manual", exposure_ms=self.ms,
                     exposure_display=f"{self.ms:g} ms", exposure_raw=self.ms,
-                    exposure_range=[1, 5000], gain=self.gain, gain_range=[0, 4])
+                    exposure_range=[1, 5000], gain_range=[0, 22],
+                    **gain_fields(self.gain, f"{self.gain}x"))
 
     def connect(self):
         if self.fault == "connect":
@@ -41,7 +46,7 @@ class Simulated(Nikon):
         return self.info()
 
     def set_gain(self, gain):
-        self.gain = min(4, max(0, gain))
+        self.gain = min(22, max(0, round(gain)))
         return self.set_auto(self.auto)
 
     def set_exposure(self, ms):
@@ -60,6 +65,10 @@ class Simulated(Nikon):
         return pixels if bits == 8 else pixels.astype(np.uint16) << 8
 
     def ReadBuffer(self):
+        if self.fault == "read_error":
+            raise RuntimeError("simulated read failure")
+        if self.fault == "short_buffer":
+            return 1, b"x"
         data = self.snapshot(8).tobytes()
         return len(data), data.decode("utf-16-le", "surrogatepass")
 
@@ -75,7 +84,7 @@ class Simulated(Nikon):
             self.next_frame = time.monotonic() + (self.ms+60)/1000
             self.number += 1
             invalid = self.fault == "invalid" and self.number % 2 == 0
-            self.OnNewImage(None, 0, -1 if invalid else self.number)
+            self.OnNewImage(None, -1 if invalid else self.number, LP_tagVARIANT())
             if self.error is not None:
                 error, self.error = self.error, None
                 raise error

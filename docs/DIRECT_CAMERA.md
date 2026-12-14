@@ -26,17 +26,23 @@ python -m lda.hardware.cameras.direct_camera --check --backend simulated --secon
 python -m lda.hardware.cameras.direct_camera --check --seconds 60
 python -m lda.hardware.cameras.direct_camera --check --exposure-ms 100
 python -m lda.hardware.cameras.direct_camera --check --gain 2
+python -m lda.hardware.cameras.direct_camera --check --gain-table
 python -m lda.hardware.cameras.direct_camera --check --auto
 ```
 
 先查看第一次的参数回读，再按实际增益范围或枚举替换示例值。曝光切到 Manual，按显示文字找最近档位，DS-Qi1Mc 的裸数字 x 表示 1/x 秒，例如档位 `40` 为 25 ms，`1.5` 约为 666.7 ms。`s`、`ms`、`us` 和分数秒按明示单位换算。面板输入毫秒，悬停查看档位原文。增益范围值会限制在上下限内，枚举按最近数值选择。组合使用时依次设置曝光、增益、Auto，最后的 Auto 可能改变前两项。没有指定的参数沿用设备设置。退出不恢复原曝光和增益。
 
+增益输入整数档位（实测范围 0–22），按回读值显示。只有 `1.4x`、`x1.4`、`1.4×` 等带明确标记的文字才表示倍数。默认检查不写增益。可选的 `--gain-table` 在其他设置前逐档写入，记录 `gain_table` 中的请求档位、回读档位和显示原文，最后恢复并核对原档位，恢复失败会报错。仿真增益文字仅用于测试。仅当范围为 [0,22] 且相机未明确给出倍数时，面板显示 2026-12-14 实验电脑 NIS 档位表的候选值，标注待核实，不写入照片或录像倍数。`gain_table` 逐档给出 `nis_candidate` 和 `nis_match`，`gain_table_matches_nis` 为 true 表示全部一致，false 表示至少一档不符，null 表示信息不足或范围不适用。
+
+`--check` 在连接时列出 controller、ImageStream 和 Exposure 的属性名（`sdk_properties`），只读探查名称含 contrast、lut、tone、gamma、curve 的参数（`contrast_candidates`）。子串匹配可能包含 Resolution 等无关项。只有明确的 Contrast 或 ContrastMode 显示文字才作为 `contrast` 写入录像事件及诊断 TIFF，无法确认时为 null。LDA 不设置 Contrast。
+
 默认目录为 `direct_camera_check/<时间>/`，请勿提交诊断输出。检查以下文件。
 
 - `log.txt` 与 `summary.json` 记录参数回读、统计、错误及清理结果。检查 `live.frames`、`fps`、`invalid`、跳号次数 `gaps` 和估算缺帧数 `missing`。无效帧可能同时表现为跳号。帧率用首尾有效帧之间的间隔计算。
-- 顶层 `event_errors` 为本次连接的事件回调异常次数，`first_event_error` 保存首次异常的完整堆栈，无异常时为空字符串。帧号缺失、无法转换或为 -1 时只计入 `live.invalid`。读取或发布图像失败会终止 Live。
+- 顶层 `event_errors` 为本次连接的事件回调异常次数，`first_event_error` 保存首次异常的完整堆栈，无异常时为空字符串。取事件首个非布尔整数。`live.first_frame_numbers` 记录前五次事件的帧号，实机起点和连续性尚未确认。缺少整数仍读帧，按事件序号代替，`frame_number_source` 从 event 改为 counter，整段 `gaps` 和 `missing` 为 null（不适用）。
+- `live.invalid_reasons` 中的 `frame_number_minus_one`（跳过读取）、`read_error`、`short_buffer` 计入 invalid，`no_integer_argument` 仅统计回退次数。`first_invalid_reason` 记录首次无效原因。有效帧为零或 invalid / (frames + invalid) 超过 10% 时检查失败。读取或发布图像失败会终止 Live。
 - `intervals.csv` 按有效帧记录帧号、主机单调时钟纳秒、相邻间隔和读取耗时（毫秒，含字节还原，仿真时含生成耗时）。诊断在子进程保存每帧统计至停流，长时间运行会增加内存占用。到达间隔可显著抖动，时间戳不能直接作为曝光时刻。保留帧号便于后续推算。
-- `Y8.tiff` 和 `Y16.tiff` 来自两次独立快照。TIFF 的 ImageDescription 保存拍摄前最近一次回读的曝光原文、原始值与毫秒值。Y16 保留原值，DS-Qi1Mc 实测有效 12 位在高位。失败时可能仅有部分文件。
+- `Y8.tiff` 和 `Y16.tiff` 来自两次独立快照。TIFF 的 ImageDescription 保存拍摄前最近一次回读的曝光原文、原始值与毫秒值，以及与录像一致的增益字段。Y16 保留原值，DS-Qi1Mc 实测有效 12 位在高位。失败时可能仅有部分文件。
 
 ## 数据流与生命周期
 

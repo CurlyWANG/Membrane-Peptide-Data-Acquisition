@@ -59,3 +59,16 @@ def _convert(value, path, numeric, ancestors):
     if inner is _MISSING:
         raise ValueError(f"expected numeric {path} ({type(value).__name__})")
     return _convert(inner, path, numeric, ancestors)
+
+
+# 2026-12-14 实验电脑 NIS 界面显示，待 --gain-table 核实。仅供界面提示与诊断比较。
+NIS_GAIN_TABLE = (1.00, 1.20, 1.40, 1.70, 2.00, 2.40, 2.80, 3.40, 4.00, 4.80,
+                  5.60, 6.80, 8.00, 9.60, 11.30, 13.60, 16.00, 19.20, 22.50,
+                  27.00, 32.00, 38.40, 46.00)
+
+
+def nis_gain_candidate(info):
+    step = info.get("gain")
+    if info.get("gain_range") == [0, 22] and type(step) is int and 0 <= step < len(NIS_GAIN_TABLE):
+        return NIS_GAIN_TABLE[step]
+    return None

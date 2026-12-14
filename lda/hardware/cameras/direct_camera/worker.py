@@ -48,13 +48,18 @@ def _send(pipe, message, command="heartbeat"):
 def run(pipe, name, locks, backend, fault, diagnostics):
     ring = Ring(locks, name)
     records = []
-    invalid = 0
     state = "idle"
 
+    def live_result():
+        if camera.live_stats is None:
+            camera.reset_live_stats()
+        stats = camera.live_stats
+        counts = stats["invalid_reasons"]
+        invalid = counts["frame_number_minus_one"] + counts["read_error"] + counts["short_buffer"]
+        return dict(records=records, invalid=invalid, **stats)
+
     def publish(data, number, arrival):
-        nonlocal invalid
         if number == -1:
-            invalid += 1
             return
         elapsed = time.monotonic_ns() - arrival
         ring.write(data, number, arrival)
@@ -80,6 +85,7 @@ def run(pipe, name, locks, backend, fault, diagnostics):
             from .nikon_backend import Nikon
             logging.basicConfig(level=logging.INFO)
             camera = Nikon(publish)
+            camera.diagnostics = diagnostics
         else:
             from .simulated_backend import Simulated
             camera = Simulated(publish, fault)
@@ -91,6 +97,8 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                     if cmd.name == "quit":
                         _send(pipe, Reply(cmd.id, "closed"), cmd.name)
                         break
+                    if cmd.name == "start":
+                        camera.reset_live_stats()
                     method = getattr(camera, cmd.name)
                     result = method() if cmd.value is None else method(cmd.value)
                     if cmd.name == "connect":
@@ -100,9 +108,8 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                         state = "live"
                     elif cmd.name == "stop":
                         state = "connected"
-                        result = dict(records=records, invalid=invalid)
+                        result = live_result()
                         records = []
-                        invalid = 0
                     elif cmd.name == "disconnect":
                         state = "idle"
                     report_events()
@@ -120,7 +127,8 @@ def run(pipe, name, locks, backend, fault, diagnostics):
         pass
     except Exception:
         report_events()
-        _send(pipe, Heartbeat("error", traceback.format_exc()))
+        _send(pipe, Heartbeat("error", traceback.format_exc(),
+                              live_stats=live_result() if diagnostics and state == "live" else None))
     finally:
         try:
             if camera:

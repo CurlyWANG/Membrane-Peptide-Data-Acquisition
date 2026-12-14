@@ -27,3 +27,4 @@ class Heartbeat:
     error: str = ""
     event_errors: int = 0
     first_event_error: str = ""
+    live_stats: dict | None = None

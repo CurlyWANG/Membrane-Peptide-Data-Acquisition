@@ -128,6 +128,8 @@ def test_camera_movie(panel, monkeypatch, invalid):
               (journal_dir(p.ws.experiment.folder()) / "events.jsonl").read_text().splitlines()]
     for kind in ("Video started", "Video saved"):
         event = next(e for e in events if e["type"] == kind)
+        assert event["contrast"] is None
+        assert event["gain_step"] == 1 and event["gain_multiplier"] == 1
         assert event["source"] == "camera-direct" and event["gain"] == 1 and event["exposure_ms"] == 40
 
 
@@ -293,3 +295,19 @@ def test_shutter_readback_and_measured_period(panel, monkeypatch):
     panel.exposure.setModified(True)
     panel.exposure.editingFinished.emit()
     assert edits == [("set_exposure_ms", 16.67)]
+
+
+def test_gain_readback(panel):
+    from lda.hardware.cameras.direct_camera.nikon_backend import gain_fields
+    panel._readback(gain_fields(2, "x1.4"))
+    assert panel.gain.text() == "1.4×（档位 2）"
+    panel._readback(gain_fields(2, "2 dB"))
+    assert panel.gain.text() == "档位 2"
+    info = dict(gain_fields(2, None), gain_range=[0, 22])
+    panel._readback(info)
+    assert panel.gain.text() == "≈1.4×（NIS 档位表，待核实）· 档位 2"
+    assert "gain_multiplier" not in info
+    panel._readback(dict(info, gain_range=[0, 21]))
+    assert panel.gain.text() == "档位 2"
+    panel._readback(dict(info, gain_multiplier=1.5))
+    assert panel.gain.text() == "1.5×（档位 2）"

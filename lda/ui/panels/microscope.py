@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
+from ...hardware.cameras.direct_camera.values import nis_gain_candidate
 from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher, microscope_stem
 from ..camera_feed import camera_feed, unavailable
 from ..theme import icon
@@ -213,7 +214,13 @@ class MicroscopePanel(Card):
         if not field.isModified() or not self.camera_controls.isEnabled():
             return
         try:
-            value = float(field.text())
+            if field is self.gain:
+                value = int(field.text())
+                lo, hi = self.feed.info.get("gain_range", (0, 22))
+                if not lo <= value <= hi:
+                    raise ValueError
+            else:
+                value = float(field.text())
             if not math.isfinite(value) or (field is self.exposure and value <= 0):
                 raise ValueError
         except ValueError:
@@ -236,7 +243,15 @@ class MicroscopePanel(Card):
         self.exposure.setText(f"{ms:g}" if ms is not None else info.get("exposure_display") or "—")
         self.exposure.setToolTip(info.get("exposure_display") or self.exposure.text())
         self.fps.setText(f"≈{1000/self.period_ms:.1f} fps" if self.period_ms else "— fps")
-        self.gain.setText(str(info.get("gain_display", info.get("gain", "—"))))
+        step = info.get("gain")
+        text = f"档位 {step}" if step is not None else "不支持"
+        if "gain_multiplier" in info:
+            text = f"{info['gain_multiplier']:g}×（{text}）"
+        elif (candidate := nis_gain_candidate(info)) is not None:
+            text = f"≈{candidate:g}×（NIS 档位表，待核实）· {text}"
+        self.gain.setText(text)
+        self.gain.setCursorPosition(0)
+        self.gain.setToolTip(f"{text} · 输入整数档位")
         self.gain.setEnabled(info.get("gain") is not None)
         self.auto.setVisible(info.get("auto_available", False))
         self.auto.setChecked(info.get("auto", False))
@@ -433,7 +448,11 @@ class MicroscopePanel(Card):
                 self.first_number = None
                 info = self.feed.info
                 self.movie.metadata = dict(source="camera-direct", exposure_ms=info["exposure_ms"],
-                                           exposure_display=info.get("exposure_display"), gain=info["gain"])
+                                           exposure_display=info.get("exposure_display"), gain=info["gain"],
+                                           gain_step=info["gain"], gain_display=info.get("gain_display"),
+                                           contrast=info.get("contrast"))
+                if "gain_multiplier" in info:
+                    self.movie.metadata["gain_multiplier"] = info["gain_multiplier"]
                 self.camera_controls.setEnabled(False)
             else:
                 self.movie = PreviewMovie(path)

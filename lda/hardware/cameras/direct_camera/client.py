@@ -47,6 +47,7 @@ class DirectCameraClient:
                 raise RuntimeError("already connected")
             self._aborted.clear()
             self.last_error = ""
+            self.failed_live_stats = None
             self.event_errors = 0
             self.first_event_error = ""
             self.cleanup_report = {}
@@ -113,6 +114,8 @@ class DirectCameraClient:
             self.event_errors = message.event_errors
             if message.first_event_error:
                 self.first_event_error = message.first_event_error
+        if isinstance(message, Heartbeat) and message.live_stats is not None:
+            self.failed_live_stats = message.live_stats
         if message.error and message.state == "error":
             raise RuntimeError(message.error)
         return message

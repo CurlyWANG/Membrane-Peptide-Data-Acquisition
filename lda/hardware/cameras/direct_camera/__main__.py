@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 from .client import DirectCameraClient
+from .values import nis_gain_candidate
 
 
 def distribution(values):
@@ -20,7 +21,8 @@ def distribution(values):
                 mean=float(np.mean(values)))
 
 
-def statistics(out, records, invalid):
+def statistics(out, records, invalid, **details):
+    event_numbers = details.get("frame_number_source") == "event"
     intervals, reads = [], []
     gaps = missing = 0
     previous = None
@@ -32,14 +34,50 @@ def statistics(out, records, invalid):
             if previous:
                 interval = (arrival-previous[1])/1e6
                 intervals.append(interval)
-                gaps += int(number != previous[0]+1)
-                missing += max(0, number-previous[0]-1)
+                if event_numbers:
+                    gaps += int(number != previous[0]+1)
+                    missing += max(0, number-previous[0]-1)
             previous = number, arrival
             reads.append(elapsed/1e6)
             writer.writerow([number, arrival, interval, reads[-1]])
-    return dict(frames=len(records), invalid=invalid, gaps=gaps, missing=missing,
+    return dict(frames=len(records), invalid=invalid, **details,
+                gaps=gaps if event_numbers else None, missing=missing if event_numbers else None,
                 fps=1000*len(intervals)/sum(intervals) if sum(intervals) else 0,
                 interval_ms=distribution(intervals), read_ms=distribution(reads))
+
+
+def gain_table(camera, info):
+    original = info["gain"]
+    if original is None:
+        raise RuntimeError("gain unsupported")
+    if "gain_range" in info:
+        lo, hi = info["gain_range"]
+        steps = range(int(lo), int(hi) + 1)
+    else:
+        steps = sorted(raw for _, raw in info["gain_options"])
+    rows = []
+    try:
+        for step in steps:
+            current = camera.set_gain(step)
+            candidate = nis_gain_candidate(dict(info, gain=step))
+            multiplier = current.get("gain_multiplier")
+            matches = None
+            if candidate is not None:
+                if current["gain"] != step:
+                    matches = False
+                elif multiplier is not None:
+                    matches = multiplier == candidate
+            rows.append(dict(requested=step, gain_step=current["gain"],
+                             gain_display=current.get("gain_display"),
+                             nis_candidate=candidate, nis_match=matches))
+    finally:
+        try:
+            restored = camera.set_gain(original)
+        except Exception as exc:
+            raise RuntimeError(f"gain restore failed for step {original}: {exc}") from exc
+        if restored["gain"] != original:
+            raise RuntimeError(f"gain restore failed: expected {original}, got {restored['gain']}")
+    return rows
 
 
 def main(argv=None):
@@ -50,7 +88,8 @@ def main(argv=None):
     parser.add_argument("--backend", choices=["nikon", "simulated"], default="nikon")
     parser.add_argument("--seconds", type=float, default=60)
     parser.add_argument("--exposure-ms", type=float)
-    parser.add_argument("--gain", type=float)
+    parser.add_argument("--gain", type=int)
+    parser.add_argument("--gain-table", action="store_true")
     parser.add_argument("--auto", action="store_true")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
@@ -79,7 +118,16 @@ def main(argv=None):
 
         step = "connect"
         try:
-            info = record("initial", camera.connect())
+            info = camera.connect()
+            record("sdk_properties", info.pop("sdk_properties", {}))
+            record("contrast_candidates", info.pop("contrast_candidates", {}))
+            record("initial", info)
+            if args.gain_table:
+                step = "gain_table"
+                rows = record("gain_table", gain_table(camera, info))
+                matches = [row["nis_match"] for row in rows]
+                record("gain_table_matches_nis", False if False in matches else
+                       True if matches and all(matches) else None)
             if args.exposure_ms is not None:
                 step = "set_exposure"
                 info = record("exposure", camera.set_exposure_ms(args.exposure_ms))
@@ -89,7 +137,9 @@ def main(argv=None):
             if args.auto:
                 step = "set_auto"
                 info = record("auto", camera.set_auto(True))
-            metadata = {key: info.get(key) for key in ("exposure_display", "exposure_raw", "exposure_ms")}
+            metadata = {key: info.get(key) for key in ("exposure_display", "exposure_raw", "exposure_ms", "contrast")}
+            metadata.update({k: info[k] for k in ("gain", "gain_step", "gain_display", "gain_multiplier")
+                             if k in info})
             for bits in (8, 16):
                 step = f"snapshot_y{bits}"
                 pixels = camera.snapshot(bits)
@@ -101,10 +151,15 @@ def main(argv=None):
                 if camera.last_error:
                     raise RuntimeError(camera.last_error)
                 time.sleep(.02)
-            record("live", statistics(out, **camera.stop_live()))
-            if not summary["live"]["frames"]:
-                raise RuntimeError("no live frames")
+            live = record("live", statistics(out, **camera.stop_live()))
+            frames, invalid = live["frames"], live["invalid"]
+            if not frames or invalid * 10 > frames + invalid:
+                reason = live["first_invalid_reason"] or "no image events"
+                raise RuntimeError(f"Live frames={frames}, invalid={invalid}, "
+                                   f"reasons={live['invalid_reasons']}, first={reason}")
         except Exception as exc:
+            if step == "live" and camera.failed_live_stats is not None:
+                record("live", statistics(out, **camera.failed_live_stats))
             failure(step, exc)
         finally:
             try:
