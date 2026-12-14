@@ -387,6 +387,8 @@ class MainWindow(QMainWindow):
         self.measure = MeasurementsPanel(ws, t)
         self.measure.setMinimumWidth(230)
         self.microscope = MicroscopePanel(ws, t, self.settings)
+        self.large_view = None
+        self.microscope.enlarge.connect(self.open_microscope)
         self.microscope.notice.connect(lambda text: self.statusBar().showMessage(text, 8000))
         self.events = EventLogPanel(ws, t)
         self.rsplit = QSplitter(Qt.Vertical)
@@ -666,6 +668,7 @@ class MainWindow(QMainWindow):
 
         self._shortcut("F5", self.toggle_monitoring_key)
         self._shortcut("F7", self.microscope.snapshot)
+        self._shortcut("F8", self.toggle_microscope)
         self._shortcut("F9", self.toggle_recording_key)
         self._shortcut("F12", self.stop_all)
         section("Data")
@@ -775,6 +778,20 @@ class MainWindow(QMainWindow):
         self.ws.recording.stage_trace = None
         if trace:
             trace.close()
+
+    def toggle_microscope(self):
+        if self.large_view and self.large_view.isVisible():
+            self.large_view.close()
+        else:
+            self.open_microscope()
+
+    def open_microscope(self):
+        if not self.microscope.direct:
+            return
+        if self.large_view is None:
+            from .microscope_window import MicroscopeWindow
+            self.large_view = MicroscopeWindow(self)
+        self.large_view.open_view()
 
     def _shortcut(self, key, fn):
         a = QAction(self)
@@ -1385,6 +1402,8 @@ class MainWindow(QMainWindow):
             self.st["disk"].setText(f"Disk: {fmt_bytes(st['disk_free'])} free "
                                     f"({100 * st['disk_free'] / ws.disk_total:.0f}%)")
         self.measure.update_values()
+        if self.large_view and self.large_view.subscribed:
+            self.large_view.sync()
         naming = (ws.trial_type, ws.experiment.trial_label, self.session.trial_no.value())
         if naming != getattr(self, "_quick_naming", None):
             self.quick.file_names.clear()
@@ -1448,6 +1467,8 @@ class MainWindow(QMainWindow):
         if ws.recording.stage_trace:
             ws.recording.stage_trace.close()
         self.statusBar().showMessage("Saving the microscope video…")
+        if self.large_view:
+            self.large_view.close()
         self.microscope.shutdown()
         self.file_catalog.shutdown()
         self.report_worker.shutdown(wait=False, cancel_futures=True)

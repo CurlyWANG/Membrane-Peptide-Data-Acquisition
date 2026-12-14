@@ -29,6 +29,8 @@ from ..widgets.common import Card
 
 class MicroscopePanel(Card):
     notice = Signal(str)
+    enlarge = Signal()
+    source_changed = Signal(bool)
 
     def __init__(self, ws, theme, settings, parent=None):
         super().__init__("Microscope", parent, margins=(8, 8, 8, 8))
@@ -124,6 +126,11 @@ class MicroscopePanel(Card):
         menu.addAction("Import image file…", self.import_file)
         menu_button.setMenu(menu)
         self.view = QLabel()
+        self.expand = QToolButton(self.view, text="⤢")
+        self.expand.setToolTip("Microscope view (F8)")
+        self.expand.setFixedSize(28, 26)
+        self.expand.clicked.connect(lambda: self.enlarge.emit())
+        self.view.installEventFilter(self)
         self.view.setAlignment(Qt.AlignCenter)
         self.view.setMinimumHeight(42)
         self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
@@ -277,6 +284,8 @@ class MicroscopePanel(Card):
                 self.detach_live()
             self.settings.setValue("camera/source", "camera-direct" if direct else "nis")
         self.direct = direct
+        self.expand.setVisible(direct)
+        self.source_changed.emit(direct)
         self.direct_action.setChecked(direct)
         self.nis_action.setChecked(not direct)
         reason = unavailable(self.ws.simulated)
@@ -340,7 +349,7 @@ class MicroscopePanel(Card):
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
                 self._connect_camera(data)
         elif state == "error":
-            self.view.setText(data)
+            self.view.setText(self.pause_message or data)
             self.notice.emit(data)
 
     def pause_drawing(self, message=None):
@@ -375,6 +384,8 @@ class MicroscopePanel(Card):
                     self.period_ms = median(self.intervals)
                     self.fps.setText(f"≈{1000/self.period_ms:.1f} fps")
         self.period_anchor = frame.number, frame.arrival_ns
+        self.sharpness = getattr(frame, "sharpness", 0.)
+        self.arrival_ns = frame.arrival_ns
         self.full_frame = QImage(frame.pixels.data, frame.width, frame.height,
                                  frame.width, QImage.Format_Grayscale8).copy()
         self.video_button.setEnabled(self.movie is not None or
@@ -472,7 +483,7 @@ class MicroscopePanel(Card):
         except Exception as exc:
             self.notice.emit(f"Video encoder unavailable: {exc}")
 
-    def toggle_movie(self):
+    def toggle_movie(self, *, dialog_parent=None):
         if self.movie is not None:
             self.finish_movie()
             return
@@ -486,8 +497,8 @@ class MicroscopePanel(Card):
         while (directory / (suggested + ".mp4")).exists():
             number += 1
             suggested = f"{context[4]}_{number}"
-        name, accepted = QInputDialog.getText(self, "Record microscope video", f"File name in {directory}",
-                                               text=suggested)
+        name, accepted = QInputDialog.getText(dialog_parent or self, "Record microscope video",
+                                               f"File name in {directory}", text=suggested)
         if not accepted or self.full_frame is None:
             return
         try:
@@ -787,6 +798,8 @@ class MicroscopePanel(Card):
         if self.direct_active or self.preview is not None:
             return
         self._pix = None
+        if self.pause_message is not None:
+            return
         if path.suffix.lower() not in PREVIEW_EXT:
             self.view.setText(f"{path.name}\n(no preview for this format)")
             return
@@ -801,6 +814,15 @@ class MicroscopePanel(Card):
         if (self.pause_message is None and not self.direct_active and self.preview is None
                 and getattr(self, "_pix", None) is not None and self.current is not None):
             self.view.setPixmap(self._pix.scaled(self.view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def eventFilter(self, obj, event):
+        if obj is self.view:
+            if event.type() == event.Type.Resize:
+                self.expand.move(max(0, obj.width() - 32), 4)
+            elif event.type() == event.Type.MouseButtonDblClick and self.direct and event.button() == Qt.LeftButton:
+                self.enlarge.emit()
+                return True
+        return super().eventFilter(obj, event)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

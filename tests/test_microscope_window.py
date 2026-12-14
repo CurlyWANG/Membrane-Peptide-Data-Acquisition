@@ -1,0 +1,211 @@
+import time
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+
+import numpy as np
+import pytest
+from PIL import Image, ImageFilter
+from PySide6.QtCore import QRect, QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QInputDialog, QScrollBar
+
+from lda.core.workstation import Workstation
+from lda.hardware.cameras.direct_camera.frames import sharpness
+from lda.hardware.cameras.direct_camera.simulated_backend import Simulated
+from lda.hardware.config import default_profile
+from lda.ui.main_window import MainWindow
+from lda.ui.microscope_window import Canvas, default_rect, KEY
+
+
+def until(condition):
+    end = time.monotonic() + 10
+    while not condition():
+        QApplication.processEvents()
+        time.sleep(.002)
+        assert time.monotonic() < end
+
+
+@pytest.fixture
+def main(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    w = MainWindow(ws, QSettings(str(tmp_path / "m.ini"), QSettings.IniFormat))
+    w.show()
+    app.processEvents()
+    yield w
+    w.microscope.finish_movie()
+    ws.shutdown()
+    ws.poll()
+    w.close()
+    app.processEvents()
+
+
+def test_live_window(main, monkeypatch):
+    p = main.microscope
+    p.live.click()
+    until(lambda: p.full_frame is not None)
+    client = p.feed.client
+    times = []
+    paint = Canvas.paintEvent
+
+    def timed(canvas, event):
+        paint(canvas, event)
+        if canvas.image is not None:
+            times.append(time.perf_counter() - start)
+
+    monkeypatch.setattr(Canvas, "paintEvent", timed)
+    start = time.perf_counter()
+    QTest.keyClick(main, Qt.Key_F8)
+    until(lambda: times)
+    print("F8 to paint ms", times[0] * 1000)
+    assert times[0] < .2
+    v = main.large_view
+    assert p.view.text() == "In microscope view"
+    assert v.gain.text() == p.gain.text()
+    v.exposure.setText("55")
+    v.exposure.setModified(True)
+    v.exposure.editingFinished.emit()
+    until(lambda: p.feed.info["exposure_ms"] == 55 and v.gain.isEnabled())
+    assert p.exposure.text() == v.exposure.text() == "55"
+    assert v.canvas.image is p.full_frame
+    assert 0 < p.sharpness < 1
+    v.canvas.set_zoom(1.)
+    v.canvas.magnify(1.2)
+    assert v.canvas.zoom == 1.2
+    QTest.mouseDClick(v.canvas, Qt.LeftButton)
+    assert v.canvas.zoom == 0
+
+    def name(parent, *args, **kwargs):
+        assert parent is v
+        return "test", True
+
+    monkeypatch.setattr(QInputDialog, "getText", name)
+    v.record.click()
+    movie = p.movie
+    assert movie and not v.gain.isEnabled()
+    v.snapshot.click()
+    until(lambda: p.recent_photos.count())
+    QTest.keyClick(v, Qt.Key_Escape)
+    until(lambda: main.isActiveWindow())
+    assert not v.isVisible() and not p.view.pixmap().isNull()
+    assert p.movie is movie and p.feed.client is client and p.feed.state == "live"
+    count = movie.count
+    until(lambda: movie.count > count)
+    QTest.mouseDClick(p.view, Qt.LeftButton)
+    assert main.large_view is v and v.isVisible()
+    QTest.keyClick(v, Qt.Key_F8)
+    assert not v.isVisible()
+    p.video_button.click()
+    assert p.movie is None
+    p.expand.click()
+    v.pin.click()
+    assert v.isVisible() and p.pause_message and not v.windowFlags() & Qt.WindowStaysOnTopHint
+    v.hide()
+    assert not v.subscribed and p.pause_message is None
+    main.open_microscope()
+    v.close_button.click()
+    assert not v.isVisible() and p.feed.state == "live"
+
+
+def test_layout_and_source(main, tmp_path):
+    p = main.microscope
+    p.select_source(False)
+    QTest.keyClick(main, Qt.Key_F8)
+    QTest.mouseDClick(p.view, Qt.LeftButton)
+    p.expand.click()
+    assert main.large_view is None and p.expand.isHidden()
+    p.select_source(True)
+    p.expand.click()
+    v = main.large_view
+    assert v.windowFlags() & Qt.WindowStaysOnTopHint
+    p.show_image(tmp_path / "missing.tif")
+    assert p.view.text() == p.pause_message
+    rect = default_rect(QRect(0, 0, 1536, 824))
+    assert rect == QRect(300, 34, 1218, 778)
+    for size in (rect.size(), v.minimumSize()):
+        v.resize(size)
+        for compact in (False, True):
+            v.collapse(compact)
+            QApplication.processEvents()
+            assert v.size() == size
+            assert v.rect().contains(v.canvas.geometry())
+            assert v.rect().contains(v.side.geometry())
+            assert not any(s.isVisible() and s.orientation() == Qt.Horizontal for s in v.findChildren(QScrollBar))
+            if not compact:
+                width = v.canvas.width()
+            else:
+                assert v.canvas.width() > width
+    v.setGeometry(10, 45, 770, 500)
+    v.canvas.set_zoom(2.)
+    v.close()
+    main.large_view = None
+    main.open_microscope()
+    restored = main.large_view
+    assert restored.compact and restored.canvas.zoom == 2
+    assert restored.geometry() == QRect(10, 45, 770, 500)
+    restored.close()
+    p.settings.setValue(KEY + "rect", QRect(-5000, 0, 770, 500))
+    main.open_microscope()
+    assert restored.geometry() == default_rect(main.screen().availableGeometry())
+    restored.setGeometry(10, 45, 770, 500)
+    restored.close()
+    p.settings.setValue(KEY + "screen", "different DPI")
+    main.open_microscope()
+    assert restored.geometry() == default_rect(main.screen().availableGeometry())
+    p.select_source(False)
+    assert not restored.isVisible() and p.pause_message is None
+
+
+def test_keys_and_readings(main, monkeypatch):
+    main.open_microscope()
+    v = main.large_view
+    until(v.isActiveWindow)
+    QTest.keyClick(v, Qt.Key_F5)
+    until(lambda: main.ws.monitoring and v.curve.xData is not None)
+    QTest.keyClick(v, Qt.Key_F9)
+    until(lambda: "Recording" in v.output.text())
+    assert main.ao_value.text() in v.output.text()
+    assert v.protocol.text() == main.pill_proto.text()
+    for key in ("i", "r", "n", "g"):
+        assert main.measure.rows[key].text() in v.readings[key][0].text()
+    for key in ("Motor Z", "Piezo Z"):
+        assert "Not connected" in v.readings[key][0].text()
+    stopped = []
+    stop = main.ws.stop_all
+    monkeypatch.setattr(main.ws, "stop_all", lambda: stopped.append(True) or stop())
+    QTest.keyClick(v, Qt.Key_F12)
+    assert stopped
+
+
+def benchmark():
+    pixels = Simulated(None).snapshot(8)
+    blurred = np.asarray(Image.fromarray(pixels).filter(ImageFilter.GaussianBlur(5)))
+    start = time.perf_counter()
+    for _ in range(300):
+        sharpness(pixels)
+    return sharpness(pixels), sharpness(blurred), (time.perf_counter() - start) * 1000 / 300
+
+
+def test_focus(main):
+    with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as pool:
+        sharp, blurred, ms = pool.submit(benchmark).result()
+    print("focus sharp, blurred, worker ms", sharp, blurred, ms)
+    assert sharp > 2 * blurred and ms < 5
+    main.open_microscope()
+    v = main.large_view
+    p = main.microscope
+    p.live.click()
+    until(lambda: p.full_frame is not None)
+    start = time.perf_counter()
+    for _ in range(100):
+        v.canvas.image = None
+        v.frame()
+    elapsed = (time.perf_counter() - start) * 10
+    print("UI metadata ms", elapsed)
+    assert elapsed < 1
+    start = time.perf_counter()
+    for _ in range(100):
+        v.canvas.image = None
+        v.frame()
+        v.canvas.repaint()
+    print("UI including offscreen image paint ms", (time.perf_counter() - start) * 10)
