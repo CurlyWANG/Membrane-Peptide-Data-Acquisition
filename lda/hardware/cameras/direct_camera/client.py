@@ -69,8 +69,11 @@ class DirectCameraClient:
                 info = self._call("connect")
                 threading.Thread(target=self._watch, args=(process,), daemon=True).start()
                 return info
-            except _ReplyError:
-                self.release()
+            except _ReplyError as error:
+                try:
+                    self.release()
+                except Exception as exc:
+                    error.add_note(f"Failed to release camera: {exc!r}")
                 raise
             except Exception as exc:
                 self._fail(exc)

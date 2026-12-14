@@ -222,7 +222,7 @@ def nikon():
     camera = Nikon.__new__(Nikon)
     camera.ctrl = Mock()
     camera.stream = Mock()
-    camera.symbol = Mock(side_effect=lambda name: name)
+    camera.symbol = Mock(return_value=1)
     return camera
 
 
@@ -382,3 +382,64 @@ def test_nikon_wrapped_info(nikon):
     assert stream.Format.RawValue == stream.Resolution.RawValue == 3
     nikon.set_gain(12)
     assert exposure.Gain.RawValue == 9
+
+
+def test_numpy_scalar_types():
+    from lda.hardware.cameras.direct_camera.values import plain
+
+    values = plain([np.float32(1.25), np.bool_(True), np.int32(7)], "info")
+    assert values == [1.25, True, 7]
+    assert list(map(type, values)) == [float, bool, int]
+
+
+def test_variant_recursion_guards():
+    from types import SimpleNamespace
+    from lda.hardware.cameras.direct_camera.values import plain
+
+    class Endless:
+        @property
+        def value(self):
+            return Endless()
+
+    loop = SimpleNamespace()
+    loop.value = loop
+    with pytest.raises(ValueError, match=r"cycle.*info.gain"):
+        plain({"gain": loop}, "info")
+    with pytest.raises(ValueError, match=r"depth limit.*info.gain"):
+        plain({"gain": Endless()}, "info")
+    shared = SimpleNamespace(value=3)
+    assert plain([shared, shared], "info") == [3, 3]
+
+
+@pytest.mark.parametrize("invalid", [object(), "text", None, [1]])
+def test_raw_requires_number(invalid):
+    from types import SimpleNamespace
+    from lda.hardware.cameras.direct_camera.nikon_backend import set_raw
+
+    param = SimpleNamespace(RawValue=5)
+    with pytest.raises(ValueError, match="RawValue"):
+        set_raw(param, SimpleNamespace(value=invalid))
+    assert param.RawValue == 5
+
+
+def test_gain_rejects_invalid_bound(nikon):
+    nikon.gain_info = lambda: dict(gain=3, gain_range=[object(), 8])
+    with pytest.raises(ValueError, match=r"gain_range\[0\]"):
+        nikon.set_gain(2)
+
+
+def test_connect_preserves_reply_error(monkeypatch):
+    from lda.hardware.cameras.direct_camera import client
+
+    camera = DirectCameraClient("simulated")
+    context = Mock()
+    context.Pipe.return_value = (Mock(), Mock())
+    monkeypatch.setattr(client.mp, "get_context", Mock(return_value=context))
+    monkeypatch.setattr(client, "Ring", Mock())
+    error = client._ReplyError("bad result")
+    camera._call = Mock(side_effect=error)
+    camera.release = Mock(side_effect=RuntimeError("disconnect failed"))
+    with pytest.raises(client._ReplyError) as caught:
+        camera.connect()
+    assert caught.value is error
+    assert "disconnect failed" in error.__notes__[0]

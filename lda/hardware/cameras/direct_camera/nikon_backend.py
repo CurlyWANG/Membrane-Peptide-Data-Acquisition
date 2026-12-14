@@ -89,7 +89,7 @@ def options(param):
 
 
 def set_raw(param, value):
-    param.RawValue = plain(value, "RawValue")
+    param.RawValue = plain(value, "RawValue", numeric=True)
 
 
 class Nikon:
@@ -209,19 +209,22 @@ class Nikon:
         return self.info()
 
     def set_gain(self, target):
-        info = plain(self.gain_info(), "gain_info")
+        info = self.gain_info()
         if info["gain"] is not None:
             if "gain_range" in info:
-                lo, hi = info["gain_range"]
+                lo, hi = (plain(v, f"gain_range[{i}]", numeric=True)
+                          for i, v in enumerate(info["gain_range"]))
                 raw = min(hi, max(lo, target))
-                if isinstance(info["gain"], int):
+                if isinstance(plain(info["gain"], "gain", numeric=True), int):
                     raw = round(raw)
             else:
                 try:
                     raw = nearest(info["gain_options"], target,
                                   lambda s: float(s.lower().removesuffix("db").strip()))[1]
                 except ValueError:
-                    raw = min((v for _, v in info["gain_options"]), key=lambda v: abs(v-target))
+                    values = (plain(v, f"gain_options[{i}][1]", numeric=True)
+                              for i, (_, v) in enumerate(info["gain_options"]))
+                    raw = min(values, key=lambda v: abs(v-target))
             with self.edit():
                 set_raw(self.param(self.exposure.Gain), raw)
         return self.info()
