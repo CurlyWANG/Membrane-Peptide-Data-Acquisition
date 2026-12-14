@@ -4,6 +4,25 @@
 - 日期为美东时间。每个版本都有对应的 git 标签 `v<版本号>`。git 历史从 1.0.0-alpha.3 开始，alpha.1 和 alpha.2 只有文字记录。
 - 每个版本的"验证情况"写明这一版实际测试过什么。用户已在实验室 Windows 电脑上运行 alpha.33。各版本的真机验收以对应版本记录为准。
 
+## [4.2.0-alpha.1] — 2026-12-14
+
+相机直连第一步：LDA 直接控制 Nikon DS-U2（DS-Qi1Mc）相机，不再依赖抓取 NIS 窗口。4.2.0 这一组版本还会加入存当前帧为照片和显微镜大窗口，实验电脑验收通过后发布正式版 4.2.0。
+
+- Microscope 卡片新增画面来源“相机直连 / NIS 窗口”，**默认为相机直连**。按下 Camera Live 后才连接相机，不会自动连接。NIS 窗口来源暂时保留，作为备用，验收通过后的下一个版本会移除。
+- 相机由独立的子进程控制，画面通过共享内存传给主程序，连接、设参数和释放都在后台进行，不阻塞界面，也不影响采集线程。相机卡住或出错时，面板显示错误并回到 Idle，可以重新按 Camera Live。
+- 连接前检测 NIS-Elements：发现 NIS 在运行就拒绝连接，并提供一键改用 NIS 窗口。发现不是 LDA 启动的 DsU2.exe 时，经用户确认才会结束它。
+- 关闭 Live、切换来源或关闭 LDA 时释放相机，并结束 LDA 自己启动的 DsU2.exe。之后 NIS 可以直接 Live。运行前就存在的 DsU2.exe 不会被结束。关闭 LDA 时，释放最多等待约 7 秒，超时后强制清理。
+- 相机直连时，面板显示曝光（附估算帧率）、增益和 Auto，默认沿用相机当前的值。录像期间锁定这三项。
+- 画面按帧号刷新，并显示帧龄。两种来源的框选区域分别保存。
+- 直连录像使用原始 8 位灰度帧，按框选区域裁剪、不缩放，时间戳按帧号计算。`events.jsonl` 的 Video started 和 Video saved 事件新增 `source`、`exposure_ms`、`exposure_display`、`gain` 字段（见 docs/DATA_FORMAT.md）。如果录像编码器不接受灰度格式，录像进程会自动转换后再写入。
+- 新增依赖 comtypes（仅 Windows，锁定 1.5.0），下次运行 `run_windows.bat` 时自动安装。新增诊断入口 `python -m lda.hardware.cameras.direct_camera --check`，出错时在 `direct_camera_check/` 下记录出错步骤和完整回溯。
+- 验证：macOS arm64（Qt offscreen，仿真模式）上运行 `tools/dev/run_tests.sh -q`，全量 203 项通过。新增测试覆盖：慢连接时界面不阻塞；来源切换和释放；NIS 拒绝连接；残留 DsU2.exe 需确认；曝光、增益、Auto 及录像锁定；正常退出和卡死强退两种情况下，都只结束新增的 DsU2.exe；灰度编码兜底；SDK 返回值转换。审查方另在 macOS 仿真模式下手动冒烟：Camera Live、框选和 MP4 录像正常。**未在 Windows 实验电脑和真实相机上验证。** 需要在实验电脑上实测：
+  - Camera Live 连续 30 分钟，画面不断，内存不持续增长；
+  - 录制电生理时开着 Camera Live 并录像，采集不出现 -200290；
+  - 关闭 Live、切回 NIS 窗口、关闭 LDA 之后，没有残留 DsU2.exe，NIS 能直接 Live；
+  - NIS 开着时 Camera Live 被拒绝；
+  - 真实相机的曝光、增益和 Auto 能生效，Windows 上能录出 MP4。
+
 ## [4.1.0-alpha.15] — 2026-12-13
 
 - 新生成的实验报告顶部按钮（中英文）和 Windows 弹窗将显示名从 NPA3 改为 NPA。启动协议和已有报告保持不变。
