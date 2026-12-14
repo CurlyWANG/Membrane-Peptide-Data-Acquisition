@@ -47,8 +47,9 @@ def modules(client, directory, prefix):
 
 
 def milliseconds(text):
+    normalized = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text.strip().lower())
     match = re.fullmatch(r"(\d+(?:\.\d+)?(?:/\d+)?)\s*(ms|s|us|µs|μs)?",
-                         text.strip().lower().replace(",", "."))
+                         normalized.replace(",", "."))
     if not match:
         raise ValueError(text)
     value, unit = match.groups()
@@ -176,11 +177,16 @@ class Nikon:
 
     def info(self):
         value = self.param(self.exposure.Time)
+        display = value.DisplayString
+        try:
+            exposure_ms = milliseconds(display)
+        except (ValueError, ZeroDivisionError):
+            exposure_ms = None
         return dict(model=self.param(self.ctrl.Model).DisplayString,
                     resolution=self.param(self.stream.Resolution).DisplayString,
                     format=self.param(self.stream.Format).DisplayString,
                     mode=self.param(self.exposure.Mode).DisplayString,
-                    exposure_ms=milliseconds(value.DisplayString),
+                    exposure_ms=exposure_ms, exposure_display=display,
                     exposure_raw=value.RawValue, exposure_options=options(value),
                     **self.gain_info())
 
@@ -216,15 +222,25 @@ class Nikon:
         return self.info()
 
     def snapshot(self, bits):
+        failure = None
         try:
             with self.edit():
                 self.param(self.stream.Format).RawValue = self.symbol(f"FormatY{bits}")
             self.stream.Snapshot(self.symbol("RenderBuffer"))
             data = decode_buffer(self.stream.ReadBuffer(), PIXELS * (bits//8))
             return np.frombuffer(data, "u1" if bits == 8 else "<u2").reshape(HEIGHT, WIDTH)
+        except BaseException as exc:
+            failure = exc
+            raise
         finally:
-            with self.edit():
-                self.param(self.stream.Format).RawValue = self.symbol("FormatY8")
+            if bits != 8:
+                try:
+                    with self.edit():
+                        self.param(self.stream.Format).RawValue = self.symbol("FormatY8")
+                except Exception as exc:
+                    if failure is None:
+                        raise
+                    failure.add_note(f"Failed to restore Y8: {exc!r}")
 
     def start(self):
         self.live = True
@@ -268,7 +284,9 @@ class Nikon:
                         try:
                             device.Disconnect()
                         finally:
-                            self.pump()
-                            if self.events is not None:
-                                self.events.disconnect()
-                                self.events = None
+                            try:
+                                self.pump()
+                            finally:
+                                if self.events is not None:
+                                    events, self.events = self.events, None
+                                    events.disconnect()

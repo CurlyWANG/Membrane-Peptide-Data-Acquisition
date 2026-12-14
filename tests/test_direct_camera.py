@@ -10,8 +10,9 @@ import pytest
 from PIL import Image
 
 from lda.hardware.cameras.direct_camera import DirectCameraClient, guard
+from lda.hardware.cameras.direct_camera.frames import PIXELS
 from lda.hardware.cameras.direct_camera.nikon_backend import (
-    decode_buffer, milliseconds, modules, nearest,
+    Nikon, decode_buffer, milliseconds, modules, nearest,
 )
 
 
@@ -121,6 +122,8 @@ def test_guard(monkeypatch, nis, forced, kill):
 def test_nearest():
     assert milliseconds("1/25 s") == milliseconds("40") == 40
     assert milliseconds("0,06 s") == milliseconds("60 ms") == 60
+    assert milliseconds("1,000 ms") == 1000
+    assert milliseconds("0,5 ms") == .5
     assert milliseconds("500 µs") == .5
     assert nearest([("?", 1), ("40", 30), ("60 ms", 31)], 55) == (60, 31)
 
@@ -187,7 +190,6 @@ def test_invalid_frames():
 
 def test_nikon_stub():
     from types import SimpleNamespace as Obj
-    from lda.hardware.cameras.direct_camera.nikon_backend import Nikon
 
     # Bypass constructor to avoid any COM import or registration.
     camera = Nikon.__new__(Nikon)
@@ -213,3 +215,60 @@ def test_nikon_stub():
         with camera.edit():
             raise ValueError()
     assert camera.ctrl.LockDevice.call_count == camera.ctrl.UnlockDevice.call_count == 3
+
+
+@pytest.fixture
+def nikon():
+    camera = Nikon.__new__(Nikon)
+    camera.ctrl = Mock()
+    camera.stream = Mock()
+    camera.symbol = Mock(side_effect=lambda name: name)
+    return camera
+
+
+@pytest.mark.parametrize("display", ["Auto", "--"])
+def test_auto_exposure_display(nikon, display):
+    nikon.exposure = Mock()
+    nikon.exposure.Time.DisplayString = display
+    nikon.exposure.Time.EnumSet.Count = 0
+    nikon.exposure.Gain.EnumSet.Count = 0
+    info = nikon.set_auto(True)
+    assert info["exposure_ms"] is None
+    assert info["exposure_display"] == display
+
+
+def test_disconnect_after_final_pump_error(nikon):
+    nikon.live = nikon.locked = False
+    nikon.device = Mock()
+    events = nikon.events = Mock()
+    error = RuntimeError("pump")
+    nikon.pump = Mock(side_effect=[None, error])
+    with pytest.raises(RuntimeError) as caught:
+        nikon.disconnect()
+    assert caught.value is error
+    events.disconnect.assert_called_once_with()
+    assert nikon.events is None
+
+
+def test_snapshot_preserves_error_on_restore_failure(nikon):
+    error = RuntimeError("snapshot")
+    nikon.stream.Snapshot.side_effect = error
+    nikon.ctrl.LockDevice.side_effect = [None, RuntimeError("restore lock")]
+    with pytest.raises(RuntimeError) as caught:
+        nikon.snapshot(16)
+    assert caught.value is error
+    assert "restore lock" in error.__notes__[0]
+
+
+def test_snapshot_restore_failure_after_success(nikon):
+    nikon.stream.ReadBuffer.return_value = (2 * PIXELS, "x" * PIXELS)
+    nikon.ctrl.LockDevice.side_effect = [None, RuntimeError("restore lock")]
+    with pytest.raises(RuntimeError, match="restore lock"):
+        nikon.snapshot(16)
+
+
+def test_snapshot_y8_skips_restore(nikon):
+    nikon.stream.Snapshot.side_effect = RuntimeError("snapshot")
+    with pytest.raises(RuntimeError, match="snapshot"):
+        nikon.snapshot(8)
+    nikon.ctrl.LockDevice.assert_called_once_with(5000)
