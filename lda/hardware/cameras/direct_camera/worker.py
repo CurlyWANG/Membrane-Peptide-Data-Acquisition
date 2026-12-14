@@ -1,8 +1,46 @@
+import pickle
 import sys
 import time
+import traceback
 
 from .frames import Ring
 from .protocol import Heartbeat, Reply
+from .values import plain
+
+
+def _bad_field(value, path):
+    if isinstance(value, dict):
+        items = ((f"{path}.{k}", v) for k, v in value.items())
+    elif isinstance(value, (tuple, list)):
+        items = ((f"{path}[{i}]", v) for i, v in enumerate(value))
+    else:
+        items = ()
+    for child, item in items:
+        try:
+            pickle.dumps(item)
+        except Exception:
+            return _bad_field(item, child)
+    return f"{path} ({type(value).__name__})"
+
+
+def _send(pipe, message, command="heartbeat"):
+    # Connection.recv accepts pickled bytes. Send the checked payload only once.
+    try:
+        if isinstance(message, Reply):
+            message.result = plain(message.result, command)
+        try:
+            payload = pickle.dumps(message)
+        except Exception as exc:
+            value = message.result if isinstance(message, Reply) else message
+            raise ValueError(f"cannot pickle {_bad_field(value, command)}") from exc
+    except Exception:
+        error = f"{command}: {traceback.format_exc()}"
+        if isinstance(message, Reply):
+            message = Reply(message.id, message.state, error=error)
+        else:
+            message = Heartbeat("error", error)
+        payload = pickle.dumps(message)
+    pipe.send_bytes(payload)
 
 
 def run(pipe, name, locks, backend, fault, diagnostics):
@@ -37,7 +75,7 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                 cmd = pipe.recv()
                 try:
                     if cmd.name == "quit":
-                        pipe.send(Reply(cmd.id, "closed"))
+                        _send(pipe, Reply(cmd.id, "closed"), cmd.name)
                         break
                     method = getattr(camera, cmd.name)
                     result = method() if cmd.value is None else method(cmd.value)
@@ -53,18 +91,18 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                         invalid = 0
                     elif cmd.name == "disconnect":
                         state = "idle"
-                    pipe.send(Reply(cmd.id, state, result))
-                except Exception as exc:
-                    pipe.send(Reply(cmd.id, "error", error=repr(exc)))
+                    _send(pipe, Reply(cmd.id, state, result), cmd.name)
+                except Exception:
+                    _send(pipe, Reply(cmd.id, "error", error=traceback.format_exc()), cmd.name)
                     break
             camera.pump()
             if time.monotonic() >= beat:
-                pipe.send(Heartbeat(state))
+                _send(pipe, Heartbeat(state))
                 beat = time.monotonic() + .15
     except (EOFError, BrokenPipeError):
         pass
-    except Exception as exc:
-        pipe.send(Heartbeat("error", repr(exc)))
+    except Exception:
+        _send(pipe, Heartbeat("error", traceback.format_exc()))
     finally:
         try:
             if camera:

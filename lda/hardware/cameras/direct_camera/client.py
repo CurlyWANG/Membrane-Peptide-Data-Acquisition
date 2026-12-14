@@ -12,6 +12,10 @@ from .worker import run
 _spawn_lock = threading.Lock()
 
 
+class _ReplyError(RuntimeError):
+    """Command completed but its result could not be transported."""
+
+
 class DirectCameraClient:
     """Blocking control calls. latest_frame only takes the short memory lock."""
 
@@ -65,6 +69,9 @@ class DirectCameraClient:
                 info = self._call("connect")
                 threading.Thread(target=self._watch, args=(process,), daemon=True).start()
                 return info
+            except _ReplyError:
+                self.release()
+                raise
             except Exception as exc:
                 self._fail(exc)
                 raise
@@ -87,7 +94,7 @@ class DirectCameraClient:
     def _receive(self):
         message = self._pipe.recv()
         self._last = time.monotonic()
-        if message.error:
+        if message.error and message.state == "error":
             raise RuntimeError(message.error)
         return message
 
@@ -106,8 +113,12 @@ class DirectCameraClient:
                     if message.id != cmd.id:
                         raise RuntimeError("unexpected reply")
                     self.state = message.state
+                    if message.error:
+                        raise _ReplyError(message.error)
                     return message.result
                 raise TimeoutError(f"camera {name} timeout")
+            except _ReplyError:
+                raise
             except Exception as exc:
                 self._fail(exc)
                 raise

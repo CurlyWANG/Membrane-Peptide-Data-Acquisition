@@ -3,6 +3,7 @@ import csv
 import json
 import time
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -64,17 +65,34 @@ def main(argv=None):
             print(line, file=log, flush=True)
             print(line, flush=True)
 
+        def failure(step, exc):
+            detail = str(exc).strip() or repr(exc)
+            if "error" not in summary:
+                summary.update(error_step=step, error=detail)
+            else:
+                summary["release_error"] = detail
+            print(f"error_step = {step}", file=log)
+            traceback.print_exc(file=log)
+            print(f"{step} failed: {detail.splitlines()[-1]}", flush=True)
+            print(f"Log: {(out / 'log.txt').resolve()}", flush=True)
+
+        step = "connect"
         try:
             record("initial", camera.connect())
             if args.exposure_ms is not None:
+                step = "set_exposure"
                 record("exposure", camera.set_exposure_ms(args.exposure_ms))
             if args.gain is not None:
+                step = "set_gain"
                 record("gain", camera.set_gain(args.gain))
             if args.auto:
+                step = "set_auto"
                 record("auto", camera.set_auto(True))
             for bits in (8, 16):
+                step = f"snapshot_y{bits}"
                 pixels = camera.snapshot(bits)
                 Image.fromarray(pixels).save(out / f"Y{bits}.tiff")
+            step = "live"
             camera.start_live()
             deadline = time.monotonic() + args.seconds
             while time.monotonic() < deadline:
@@ -85,12 +103,14 @@ def main(argv=None):
             if not summary["live"]["frames"]:
                 raise RuntimeError("no live frames")
         except Exception as exc:
-            record("error", str(exc))
+            failure(step, exc)
         finally:
             try:
                 camera.release()
+                if "error" in camera.cleanup_report:
+                    raise RuntimeError(camera.cleanup_report["error"])
             except Exception as exc:
-                record("release_error", str(exc))
+                failure("release", exc)
             record("cleanup", camera.cleanup_report)
             (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False,
                                                           default=str), encoding="utf8")

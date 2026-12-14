@@ -272,3 +272,113 @@ def test_snapshot_y8_skips_restore(nikon):
     with pytest.raises(RuntimeError, match="snapshot"):
         nikon.snapshot(8)
     nikon.ctrl.LockDevice.assert_called_once_with(5000)
+
+
+def test_worker_com_values(monkeypatch, caplog):
+    import ctypes
+    import pickle
+    from types import SimpleNamespace
+
+    from lda.hardware.cameras.direct_camera import simulated_backend, worker
+    from lda.hardware.cameras.direct_camera.protocol import Command, Heartbeat, Reply
+
+    class WithPointer(ctypes.Structure):
+        _fields_ = [("pointer", ctypes.POINTER(ctypes.c_int))]
+
+    class BadVariant:
+        @property
+        def value(self):
+            raise ValueError("unreadable")
+
+    pointer = ctypes.pointer(ctypes.c_int(5))
+    info = dict(gain_range=[ctypes.c_int(1), SimpleNamespace(value=ctypes.c_int(7))],
+                exposure_options=[("40 ms", WithPointer(pointer))], model=pointer)
+    with pytest.raises(ValueError, match="cannot be pickled"):
+        pickle.dumps(info)
+    camera = Mock()
+    camera.connect.return_value = info
+    camera.set_gain.side_effect = [{"gain_range": [BadVariant()]}, info]
+    monkeypatch.setattr(simulated_backend, "Simulated", lambda *_: camera)
+    monkeypatch.setattr(worker, "Ring", Mock())
+    monkeypatch.setattr(worker, "sys", SimpleNamespace(maxsize=sys.maxsize,
+                                                       flags=SimpleNamespace(utf8_mode=1)))
+    pipe = Mock()
+    pipe.recv.side_effect = [Command(1, "connect", 1), Command(2, "set_gain", 1, 3),
+                             Command(3, "set_gain", 1, 4), Command(4, "quit", 1)]
+    worker.run(pipe, None, None, "simulated", None, False)
+    messages = [pickle.loads(call.args[0]) for call in pipe.send_bytes.call_args_list]
+    assert any(isinstance(m, Heartbeat) for m in messages)
+    first, error, retry, quit_reply = [m for m in messages if isinstance(m, Reply)]
+    for reply in first, retry:
+        assert reply.result["gain_range"] == [1, 7]
+        assert isinstance(reply.result["model"], str)
+        assert isinstance(reply.result["exposure_options"][0][1], str)
+    assert "connect.exposure_options[0][1]" in caplog.text
+    assert "set_gain.gain_range[0] (BadVariant)" in error.error
+    assert "Traceback" in error.error and "unreadable" in error.error
+    assert quit_reply.state == "closed"
+
+
+def test_pickle_preflight(monkeypatch):
+    import ctypes
+    import pickle
+    from lda.hardware.cameras.direct_camera import worker
+    from lda.hardware.cameras.direct_camera.protocol import Reply
+
+    # Simulate a converter regression that leaves a pointer in a nested result.
+    monkeypatch.setattr(worker, "plain", lambda value, path: value)
+    pipe = Mock()
+    pointer = ctypes.pointer(ctypes.c_int(2))
+    worker._send(pipe, Reply(4, "connected", dict(gain_range=[pointer])), "connect")
+    reply = pickle.loads(pipe.send_bytes.call_args.args[0])
+    assert "connect.gain_range[0]" in reply.error
+    assert type(pointer).__name__ in reply.error and "Traceback" in reply.error
+    assert reply.id == 4 and reply.result is None
+
+
+def test_cli_failure(tmp_path, monkeypatch, capsys):
+    from lda.hardware.cameras.direct_camera import __main__ as cli
+
+    camera = DirectCameraClient("simulated", fault="connect")
+    monkeypatch.setattr(cli, "DirectCameraClient", lambda *a, **kw: camera)
+    assert cli.main(["--check", "--backend", "simulated", "--out", str(tmp_path)]) == 1
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf8"))
+    assert summary["error_step"] == "connect"
+    assert "simulated connection failure" in summary["error"]
+    log = (tmp_path / "log.txt").read_text(encoding="utf8")
+    assert "error_step = connect" in log and "Traceback" in log
+    assert "simulated_backend.py" in log
+    console = capsys.readouterr().out
+    assert str(tmp_path / "log.txt") in console and "Traceback" not in console
+
+
+def test_nikon_wrapped_info(nikon):
+    import ctypes
+    from types import SimpleNamespace as Obj
+    from lda.hardware.cameras.direct_camera.values import plain
+
+    nikon.client = Mock()
+    nikon.client.CreateObject.return_value = nikon.ctrl
+    nikon.ctrl.Devices.Count = 1
+    nikon.ctrl.Devices.Item.return_value.Address = "test"
+    nikon.pump = Mock()
+    nikon.symbol.side_effect = lambda name: ctypes.c_int(3) if name != "_IDeviceEvents" else object()
+    nikon.ctrl.Model.DisplayString = "test"
+    stream = nikon.ctrl.ImageStream
+    stream.Resolution.EnumSet.Count = 0
+    stream.Resolution.DisplayString = "1280x1024"
+    stream.Format.DisplayString = "Y8"
+    exposure = nikon.ctrl.Exposure
+    exposure.Mode.DisplayString = "Manual"
+    exposure.Time.DisplayString = Obj(value="40 ms")
+    exposure.Time.RawValue = ctypes.c_int(4)
+    exposure.Time.EnumSet.Count = 1
+    exposure.Time.EnumSet.Item.return_value = Obj(DisplayString="40 ms", RawValue=ctypes.c_int(4))
+    exposure.Gain = Obj(RawValue=ctypes.c_int(5), RangeLowerLimit=ctypes.c_int(0),
+                        RangeHigherLimit=ctypes.c_int(9))
+    info = plain(nikon.connect(), "connect")
+    assert info["gain_range"] == [0, 9] and info["exposure_ms"] == 40
+    assert info["exposure_options"] == [("40 ms", 4)]
+    assert stream.Format.RawValue == stream.Resolution.RawValue == 3
+    nikon.set_gain(12)
+    assert exposure.Gain.RawValue == 9

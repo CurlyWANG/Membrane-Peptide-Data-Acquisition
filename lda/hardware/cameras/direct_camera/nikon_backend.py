@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from .frames import HEIGHT, PIXELS, WIDTH
+from .values import plain
 
 CONTROLLER = "Nikon.DsCamera.CameraController"
 
@@ -84,7 +85,11 @@ def options(param):
     for i in range(1, values.Count+1):
         item = values.Item(i)
         result.append((item.DisplayString, item.RawValue))
-    return result
+    return plain(result, "options")
+
+
+def set_raw(param, value):
+    param.RawValue = plain(value, "RawValue")
 
 
 class Nikon:
@@ -154,8 +159,8 @@ class Nikon:
                                   if label.strip().lower() == "1280x1024")
             except Exception:
                 resolution = self.symbol("Size1280x1024")
-            size.RawValue = resolution
-            self.param(self.stream.Format).RawValue = self.symbol("FormatY8")
+            set_raw(size, resolution)
+            set_raw(self.param(self.stream.Format), self.symbol("FormatY8"))
         self.events = self.client.GetEvents(self.device, self,
                                              interface=self.symbol("_IDeviceEvents"))
         return self.info()
@@ -168,7 +173,7 @@ class Nikon:
             except Exception:
                 choices = []
             if choices:
-                return dict(gain=gain.RawValue, gain_display=str(gain.DisplayString),
+                return dict(gain=gain.RawValue, gain_display=gain.DisplayString,
                             gain_options=choices)
             return dict(gain=gain.RawValue,
                         gain_range=[gain.RangeLowerLimit, gain.RangeHigherLimit])
@@ -177,7 +182,7 @@ class Nikon:
 
     def info(self):
         value = self.param(self.exposure.Time)
-        display = value.DisplayString
+        display = plain(value.DisplayString, "exposure_display")
         try:
             exposure_ms = milliseconds(display)
         except (ValueError, ZeroDivisionError):
@@ -192,19 +197,19 @@ class Nikon:
 
     def set_exposure(self, ms):
         with self.edit():
-            self.param(self.exposure.Mode).RawValue = self.symbol("ExposureManual")
+            set_raw(self.param(self.exposure.Mode), self.symbol("ExposureManual"))
             value = self.param(self.exposure.Time)
-            value.RawValue = nearest(options(value), ms)[1]
+            set_raw(value, nearest(options(value), ms)[1])
         return self.info()
 
     def set_auto(self, enabled):
         with self.edit():
-            self.param(self.exposure.Mode).RawValue = self.symbol(
-                "ExposureAuto" if enabled else "ExposureManual")
+            set_raw(self.param(self.exposure.Mode), self.symbol(
+                "ExposureAuto" if enabled else "ExposureManual"))
         return self.info()
 
     def set_gain(self, target):
-        info = self.gain_info()
+        info = plain(self.gain_info(), "gain_info")
         if info["gain"] is not None:
             if "gain_range" in info:
                 lo, hi = info["gain_range"]
@@ -218,14 +223,14 @@ class Nikon:
                 except ValueError:
                     raw = min((v for _, v in info["gain_options"]), key=lambda v: abs(v-target))
             with self.edit():
-                self.param(self.exposure.Gain).RawValue = raw
+                set_raw(self.param(self.exposure.Gain), raw)
         return self.info()
 
     def snapshot(self, bits):
         failure = None
         try:
             with self.edit():
-                self.param(self.stream.Format).RawValue = self.symbol(f"FormatY{bits}")
+                set_raw(self.param(self.stream.Format), self.symbol(f"FormatY{bits}"))
             self.stream.Snapshot(self.symbol("RenderBuffer"))
             data = decode_buffer(self.stream.ReadBuffer(), PIXELS * (bits//8))
             return np.frombuffer(data, "u1" if bits == 8 else "<u2").reshape(HEIGHT, WIDTH)
@@ -236,7 +241,7 @@ class Nikon:
             if bits != 8:
                 try:
                     with self.edit():
-                        self.param(self.stream.Format).RawValue = self.symbol("FormatY8")
+                        set_raw(self.param(self.stream.Format), self.symbol("FormatY8"))
                 except Exception as exc:
                     if failure is None:
                         raise
