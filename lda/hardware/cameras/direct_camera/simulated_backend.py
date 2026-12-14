@@ -27,6 +27,10 @@ class Simulated(Nikon):
         self.number = 0
         self.y, self.x = np.ogrid[:HEIGHT, :WIDTH]
 
+    def details(self, *, limits=False):
+        return dict(DetailedGain=dict(DisplayString=f"{self.gain}x", RawValue=self.gain),
+                    DetailedTime=dict(DisplayString=f"{self.ms:g} ms", RawValue=self.ms))
+
     def info(self):
         return dict(model="Simulated", contrast=None, resolution=options(self.Resolution)[0][0], format="Y8",
                     auto_available=True, auto=self.auto, mode="Auto" if self.auto else "Manual", exposure_ms=self.ms,

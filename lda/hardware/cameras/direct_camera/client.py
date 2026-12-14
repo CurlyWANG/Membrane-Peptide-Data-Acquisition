@@ -1,4 +1,5 @@
 import itertools
+import logging
 import multiprocessing as mp
 import os
 import threading
@@ -34,6 +35,9 @@ class DirectCameraClient:
         self.event_errors = 0
         self.first_event_error = ""
         self.cleanup_report = {}
+        self.requested_ns = None
+        self.connect_timing = {}
+        self._timing_open = False
         # The guard may still be waiting for DsU2 after the child has exited.
         self._aborted = self.guard.abort_event if isinstance(self.guard, Guard) else threading.Event()
         self._control = threading.RLock()
@@ -41,10 +45,27 @@ class DirectCameraClient:
         self._ids = itertools.count()
         self._ring = self._process = self._pipe = None
 
+    def _mark(self, key):
+        now = time.monotonic_ns()
+        self.connect_timing[key] = (now - self._previous_ns) / 1e6
+        self._previous_ns = now
+
+    def _log_connection(self, outcome):
+        if self._timing_open:
+            self._timing_open = False
+            self.connect_timing["total"] = (time.monotonic_ns() - self._started_ns) / 1e6
+            logging.getLogger(__name__).info("Camera connect_timing (ms) %s %s",
+                                             outcome, self.connect_timing)
+
     def connect(self):
         with self._control:
             if self._process:
                 raise RuntimeError("already connected")
+            self._started_ns = self._previous_ns = self.requested_ns or time.monotonic_ns()
+            self.requested_ns = None
+            self.connect_timing = {}
+            self._timing_open = True
+            self._mark("request_to_connect")
             self._aborted.clear()
             self.last_error = ""
             self.failed_live_stats = None
@@ -53,7 +74,14 @@ class DirectCameraClient:
             self.cleanup_report = {}
             try:
                 if self.guard:
-                    self.guard.prepare()
+                    if isinstance(self.guard, Guard):
+                        self.guard.nis_ms = 0.0
+                    try:
+                        self.guard.prepare()
+                    finally:
+                        self._mark("guard")
+                        if isinstance(self.guard, Guard):
+                            self.connect_timing["nis_check"] = self.guard.nis_ms
                 if self._aborted.is_set():
                     raise RuntimeError("camera connection cancelled")
                 context = mp.get_context("spawn")
@@ -79,10 +107,13 @@ class DirectCameraClient:
                                 os.environ["PYTHONUTF8"] = previous
                 finally:
                     child.close()
+                self._mark("process_start")
                 info = self._call("connect")
+                self._mark("ready_to_connected")
                 threading.Thread(target=self._watch, args=(process,), daemon=True).start()
                 return info
             except _ReplyError as error:
+                self._log_connection("failed")
                 try:
                     self.release()
                 except Exception as exc:
@@ -110,6 +141,12 @@ class DirectCameraClient:
     def _receive(self):
         message = self._pipe.recv()
         self._last = time.monotonic()
+        if self._timing_open and message.timing is not None:
+            if message.state == "idle" and "worker_ready" not in self.connect_timing:
+                self._mark("worker_ready")
+            self.connect_timing.update(message.timing)
+            if not message.error and "first_frame_wait" in message.timing:
+                self._log_connection("live")
         if isinstance(message, Heartbeat) and message.event_errors:
             self.event_errors = message.event_errors
             if message.first_event_error:
@@ -146,6 +183,7 @@ class DirectCameraClient:
                 raise
 
     def _fail(self, exc):
+        self._log_connection("failed")
         self.last_error = str(exc) or repr(exc)
         if self._process and isinstance(exc, RuntimeError):
             # A worker reporting a device error enters its cleanup block.
@@ -154,6 +192,7 @@ class DirectCameraClient:
         self.state = "error"
 
     def _finish(self, forced):
+        self._log_connection("released_before_frame")
         process = self._process
         self._process = None
         if process:
@@ -203,10 +242,14 @@ class DirectCameraClient:
     def start_live(self):
         with self._control:
             if self.state != "live":
+                if self._timing_open:
+                    self._mark("connected_to_start")
                 self._call("start")
 
     def stop_live(self):
-        return self._call("stop")
+        result = self._call("stop")
+        self._log_connection("stopped_before_frame")
+        return result
 
     def set_exposure_ms(self, ms):
         return self._call("set_exposure", ms)

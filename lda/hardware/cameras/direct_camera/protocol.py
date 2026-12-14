@@ -19,6 +19,7 @@ class Reply:
     state: str
     result: object = None
     error: str = ""
+    timing: dict | None = None
 
 
 @dataclass
@@ -28,3 +29,4 @@ class Heartbeat:
     event_errors: int = 0
     first_event_error: str = ""
     live_stats: dict | None = None
+    timing: dict | None = None

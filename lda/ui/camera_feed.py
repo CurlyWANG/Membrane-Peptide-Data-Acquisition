@@ -45,16 +45,16 @@ class InteractiveGuard(guard.Guard):
         self.approved = approved
 
     def prepare(self):
-        if guard.nis_running():
+        if self.check_nis():
             raise NisRunning("请先关闭 NIS")
         existing = guard.services()
         if existing - self.approved:
             raise ExistingService(existing)
         for pid in existing:
-            if guard.nis_running():
+            if self.check_nis():
                 raise NisRunning("请先关闭 NIS")
             guard.terminate(pid)
-        if guard.nis_running():
+        if self.check_nis():
             raise NisRunning("请先关闭 NIS")
         self.baseline = guard.services()
         if self.baseline:
@@ -88,12 +88,14 @@ class CameraFeed(QObject):
     def start(self, simulated, approved=frozenset()):
         if self.state != "idle":
             return False
+        requested = time.monotonic_ns()
         self.frame = None
         self.state = "starting"
         self.stop = threading.Event()
         self.commands = queue.Queue()
         self.client = (DirectCameraClient("simulated") if simulated else
                        DirectCameraClient(guard=InteractiveGuard(approved)))
+        self.client.requested_ns = requested
         self.thread = threading.Thread(target=self._run, daemon=True, name="CameraFeed")
         self.thread.start()
         return True

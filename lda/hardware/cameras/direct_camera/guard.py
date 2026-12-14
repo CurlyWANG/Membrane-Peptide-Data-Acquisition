@@ -80,9 +80,17 @@ class Guard:
     def __init__(self):
         self.baseline = set()
         self.abort_event = threading.Event()
+        self.nis_ms = 0.0
+
+    def check_nis(self):
+        start = time.monotonic_ns()
+        try:
+            return nis_running()
+        finally:
+            self.nis_ms += (time.monotonic_ns() - start) / 1e6
 
     def prepare(self):
-        if nis_running():
+        if self.check_nis():
             raise RuntimeError("NIS-Elements 正在运行，请关闭后再连接")
         self.baseline = services()
 

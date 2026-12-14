@@ -26,7 +26,8 @@ def wait_for(get, seconds=2):
     pytest.fail("timeout")
 
 
-def test_live(monkeypatch):
+def test_live(monkeypatch, caplog):
+    caplog.set_level("INFO")
     monkeypatch.setenv("PYTHONUTF8", "0")
     camera = DirectCameraClient("simulated", diagnostics=True)
     try:
@@ -51,6 +52,13 @@ def test_live(monkeypatch):
             np.diff([r[1] for r in fast]))
     finally:
         camera.release()
+    lines = [line for line in caplog.messages if "connect_timing" in line]
+    assert len(lines) == 1 and "first_frame_wait" in lines[0]
+    timing = camera.connect_timing
+    assert all(ms >= 0 for ms in timing.values())
+    assert timing["total"] >= sum(timing[key] for key in (
+        "request_to_connect", "process_start", "worker_ready", "ready_to_connected",
+        "connected_to_start", "start_live", "first_frame_wait"))
     assert not process.is_alive()
     assert camera.state == "closed"
     with pytest.raises(FileNotFoundError):
@@ -78,11 +86,14 @@ def test_hang(watch):
         camera.release()
 
 
-def test_failure():
+def test_failure(caplog):
+    caplog.set_level("INFO")
     camera = DirectCameraClient("simulated", fault="connect")
     with pytest.raises(RuntimeError, match="connection failure"):
         camera.connect()
     assert camera._process is None and camera.state == "error"
+    assert "connect_timing (ms) failed" in caplog.text
+    assert camera.connect_timing["total"] >= camera.connect_timing["backend_connect"]
 
 
 def test_nis(monkeypatch):
@@ -419,9 +430,30 @@ def test_nikon_wrapped_info(nikon, monkeypatch, probe_failure):
                                 EnumSet=Obj(Count=1, Item=lambda i: Obj(DisplayString="Linear", RawValue=3)))
     exposure.Gamma = Obj(DisplayString="Default")
     if probe_failure:
+        stream.Transform = exposure.DetailedGain = exposure.DetailedTime = Obj()
         monkeypatch.setattr("lda.hardware.cameras.direct_camera.nikon_backend.property_names",
                             Mock(side_effect=RuntimeError("unavailable")))
+    else:
+        stream.Transform = exposure.ContrastMode
+        exposure.DetailedGain = Obj(DisplayString="test gain", RawValue=7)
+        exposure.DetailedTime = Obj(DisplayString="test time", RawValue=8)
+        nikon.ctrl.Levels = Obj(Brightness=exposure.DetailedGain)
+        nikon.ctrl.Effects = Obj(Filter=stream.Transform)
     info = plain(nikon.connect(), "connect")
+    assert all(nikon.timing.steps[key] >= 0 for key in (
+        "create_object", "select_device", "device_connect", "pump_after_connect",
+        "format_resolution", "attach_events"))
+    probes = info["probe_params"]
+    if probe_failure:
+        assert all("RawValue_error" in probes[key] for key in (
+            "ImageStream.Transform", "Exposure.DetailedGain", "Exposure.DetailedTime"))
+    else:
+        assert info["sdk_properties"]["Levels"] == ["Brightness"]
+        assert info["sdk_properties"]["Effects"] == ["Filter"]
+        assert probes["Levels.Brightness"]["RawValue"] == 7
+        assert probes["Effects.Filter"]["EnumSet"] == {"Count": 1, "items": [("Linear", 3)]}
+        assert "ImageStream.Transform" in info["contrast_candidates"]
+        assert probes["Exposure.DetailedTime"]["DisplayString"] == "test time"
     if probe_failure:
         assert info["contrast"] is None and not info["contrast_candidates"]
     else:
@@ -579,12 +611,15 @@ def test_gain_table(tmp_path, monkeypatch, table):
     args = ["--check", "--backend", "simulated", "--seconds", ".4", "--out", str(tmp_path)]
     assert cli.main(args + (["--gain-table"] if table else [])) == 0
     summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["connect_timing"]["first_frame_wait"] >= 0
     if table:
         assert [c.args[0] for c in camera.set_gain.call_args_list] == [*range(23), 1]
         assert summary["gain_table_matches_nis"] is False
         for i, row in enumerate(summary["gain_table"]):
             assert row["requested"] == row["gain_step"] == i
             assert row["gain_display"] == f"{i}x"
+            assert row["DetailedGain"] == {"DisplayString": f"{i}x", "RawValue": i}
+            assert row["DetailedTime"]["RawValue"] == 40
             assert row["nis_match"] == (i == row["nis_candidate"])
     else:
         camera.set_gain.assert_not_called()
@@ -800,3 +835,44 @@ def test_generated_interface_properties():
             raise AssertionError("discovery must not call getters")
 
     assert property_names(Interface()) == ["ContrastMode", "ToneCurve"]
+
+
+def test_probe_range_and_candidate(nikon):
+    from types import SimpleNamespace as Obj
+
+    class COMError(Exception):
+        hresult = -536739836
+
+    class Parameter:
+        DisplayString = "candidate"
+        RawValue = 4
+        RangeLowerLimit = 0
+        RangeHigherLimit = 9
+
+        @property
+        def EnumSet(self):
+            raise COMError("illegal limitation")
+
+    nikon.diagnostics = True
+    nikon.ctrl = Obj()
+    nikon.stream = Obj(Transform=Parameter(), TransformOther=Parameter())
+    nikon.exposure = Obj()
+    _, candidates = nikon.probe_sdk()
+    assert list(candidates) == ["ImageStream.Transform"]
+    assert nikon.contrast_display() is None
+    entry = nikon.probes["ImageStream.Transform"]
+    assert entry["Range"] == [0, 9]
+    assert "-536739836" in entry["EnumSet_error"] and "illegal limitation" in entry["EnumSet_error"]
+    missing = nikon.details()["DetailedGain"]
+    assert missing["DisplayString"] is missing["RawValue"] is None and missing["error"]
+
+
+def test_nis_failure_timing(monkeypatch, caplog):
+    caplog.set_level("INFO")
+    monkeypatch.setattr(guard, "nis_running", lambda: True)
+    camera = DirectCameraClient("simulated", guard=guard.Guard())
+    with pytest.raises(RuntimeError, match="NIS"):
+        camera.connect()
+    timing = camera.connect_timing
+    assert timing["total"] >= timing["guard"] >= timing["nis_check"] >= 0
+    assert "nis_check" in caplog.text

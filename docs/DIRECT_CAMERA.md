@@ -40,7 +40,17 @@ python -m lda.hardware.cameras.direct_camera --check --auto
 
 增益输入整数档位（实测范围 0–22），按回读值显示。只有 `1.4x`、`x1.4`、`1.4×` 等带明确标记的文字才表示倍数。默认检查不写增益。可选的 `--gain-table` 在其他设置前逐档写入，记录 `gain_table` 中的请求档位、回读档位和显示原文，最后恢复并核对原档位，恢复失败会报错。仿真增益文字仅用于测试。仅当范围为 [0,22] 且相机未明确给出倍数时，面板显示 2026-12-14 实验电脑 NIS 档位表的候选值，标注待核实，不写入照片或录像倍数。`gain_table` 逐档给出 `nis_candidate` 和 `nis_match`，`gain_table_matches_nis` 为 true 表示全部一致，false 表示至少一档不符，null 表示信息不足或范围不适用。
 
-`--check` 在连接时列出 controller、ImageStream 和 Exposure 的属性名（`sdk_properties`），只读探查名称含 contrast、lut、tone、gamma、curve 的参数（`contrast_candidates`）。子串匹配可能包含 Resolution 等无关项。只有明确的 Contrast 或 ContrastMode 显示文字才作为 `contrast` 写入录像事件及诊断 TIFF，无法确认时为 null。LDA 不设置 Contrast。
+`--check` 在连接时列出 controller、ImageStream、Exposure、Levels 和 Effects 的属性名（`sdk_properties`），只读探查名称含 contrast、lut、tone、gamma、curve 或名称恰为 Transform 的参数（`contrast_candidates`）。子串匹配可能包含 Resolution 等无关项。只有明确的 Contrast 或 ContrastMode 显示文字才作为 `contrast` 写入录像事件及诊断 TIFF，无法确认时为 null。LDA 不设置 Contrast。
+
+`probe_params` 按路径记录 ImageStream.Transform、Exposure.DetailedGain、Exposure.DetailedTime 和 Levels、Effects 下可能是参数的子属性。每项包含 DisplayString、RawValue，枚举可读时给出 EnumSet.Count 和 EnumSet.items（每项为显示文字、原始值组成的二元组）。枚举为空或读取失败时尝试读取 Range 上下限。失败保留 error 或对应的 *_error，COM 枚举错误保留错误码和文字。缺失读数为 null。增益表每行另有 DetailedGain、DetailedTime 两项，记录该档的显示文字和原始值。这些探查不写参数，Transform 与 NIS Contrast 的对应关系、详细增益单位和详细曝光含义均待真机核对。
+
+### 连接计时
+
+主进程在收到首个有效帧的通知、连接失败或未出帧即停止时写一行 `Camera connect_timing (ms)`。诊断命令也将 `connect_timing` 写到 summary.json。所有时长来自单调时钟，单位为毫秒，未执行或未收到回报的步骤可能缺失。
+
+- `total` 从 CameraFeed.start 接受请求（命令行从 connect 开始）到主进程收到结果，含线程调度和通信。依次看 `request_to_connect`、`guard`（其中 `nis_check` 为历次 NIS 检查合计，其余包括 DsU2 检查和处理）、`process_start`（含共享内存准备）、`worker_ready`（启动后等子进程就绪）、`ready_to_connected` 和 `connected_to_start`。最后一项在 --check 中包含拍照和可选的增益遍历。
+- 子进程就绪前记录 `worker_init`、`comtypes_import`、`get_module`。连接阶段记录 `backend_connect`、`create_object`、`select_device`、`device_connect`、`pump_after_connect`（保留原 0.5 s）、`format_resolution`、`attach_events` 和 `read_info`。这些细分时间与主进程等待重叠，不能重复相加。仿真跳过 SDK 步骤。
+- `start_live` 是启动调用耗时，`first_frame_wait` 是调用返回至首个有效帧回调入口的等待。同步出帧记 0。总耗时还包括首帧读出、发布及主进程接收通知的延迟。
 
 默认目录为 `direct_camera_check/<时间>/`，请勿提交诊断输出。检查以下文件。
 

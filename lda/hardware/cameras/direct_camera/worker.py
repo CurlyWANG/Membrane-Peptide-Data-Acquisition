@@ -7,6 +7,7 @@ import traceback
 
 from .frames import Ring
 from .protocol import Heartbeat, Reply
+from .timing import Phases
 from .values import plain
 
 
@@ -38,7 +39,7 @@ def _send(pipe, message, command="heartbeat"):
     except Exception:
         error = f"{command}: {traceback.format_exc()}"
         if isinstance(message, Reply):
-            message = Reply(message.id, message.state, error=error)
+            message = Reply(message.id, message.state, error=error, timing=message.timing)
         else:
             message = Heartbeat("error", error)
         payload = pickle.dumps(message)
@@ -46,6 +47,9 @@ def _send(pipe, message, command="heartbeat"):
 
 
 def run(pipe, name, locks, backend, fault, diagnostics):
+    timing = Phases()
+    timing.begin("worker_init")
+    first = None
     ring = Ring(locks, name)
     records = []
     state = "idle"
@@ -59,8 +63,11 @@ def run(pipe, name, locks, backend, fault, diagnostics):
         return dict(records=records, invalid=invalid, **stats)
 
     def publish(data, number, arrival):
+        nonlocal first
         if number == -1:
             return
+        if first is None and timing.phase in ("start_live", "first_frame_wait"):
+            first = arrival
         elapsed = time.monotonic_ns() - arrival
         ring.write(data, number, arrival)
         if diagnostics:
@@ -84,11 +91,13 @@ def run(pipe, name, locks, backend, fault, diagnostics):
         if backend == "nikon":
             from .nikon_backend import Nikon
             logging.basicConfig(level=logging.INFO)
-            camera = Nikon(publish)
+            camera = Nikon(publish, timing)
             camera.diagnostics = diagnostics
         else:
             from .simulated_backend import Simulated
             camera = Simulated(publish, fault)
+        timing.begin(None)
+        _send(pipe, Heartbeat(state, timing=timing.steps))
         beat = 0
         while True:
             if pipe.poll():
@@ -97,15 +106,24 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                     if cmd.name == "quit":
                         _send(pipe, Reply(cmd.id, "closed"), cmd.name)
                         break
+                    if cmd.name == "connect":
+                        timing.begin("backend_connect")
                     if cmd.name == "start":
+                        if first is None:
+                            timing.begin("start_live")
                         camera.reset_live_stats()
                     method = getattr(camera, cmd.name)
                     result = method() if cmd.value is None else method(cmd.value)
                     if cmd.name == "connect":
+                        timing.begin(None)
                         result["utf8_mode"] = sys.flags.utf8_mode
                         state = "connected"
                     elif cmd.name == "start":
+                        if timing.phase == "start_live":
+                            timing.begin("first_frame_wait")
                         state = "live"
+                    elif diagnostics and cmd.name == "set_gain":
+                        result.update(camera.details())
                     elif cmd.name == "stop":
                         state = "connected"
                         result = live_result()
@@ -113,12 +131,18 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                     elif cmd.name == "disconnect":
                         state = "idle"
                     report_events()
-                    _send(pipe, Reply(cmd.id, state, result), cmd.name)
+                    steps = timing.steps if cmd.name in ("connect", "start") else None
+                    _send(pipe, Reply(cmd.id, state, result, timing=steps), cmd.name)
                 except Exception:
                     report_events()
-                    _send(pipe, Reply(cmd.id, "error", error=traceback.format_exc()), cmd.name)
+                    timing.begin(None)
+                    _send(pipe, Reply(cmd.id, "error", error=traceback.format_exc(),
+                                      timing=timing.steps), cmd.name)
                     break
             camera.pump()
+            if first is not None and timing.phase == "first_frame_wait":
+                timing.begin(None, at=first)
+                _send(pipe, Heartbeat(state, timing=timing.steps))
             if time.monotonic() >= beat:
                 report_events()
                 _send(pipe, Heartbeat(state))
@@ -127,7 +151,8 @@ def run(pipe, name, locks, backend, fault, diagnostics):
         pass
     except Exception:
         report_events()
-        _send(pipe, Heartbeat("error", traceback.format_exc(),
+        timing.begin(None)
+        _send(pipe, Heartbeat("error", traceback.format_exc(), timing=timing.steps,
                               live_stats=live_result() if diagnostics and state == "live" else None))
     finally:
         try:

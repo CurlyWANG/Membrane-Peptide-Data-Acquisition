@@ -69,6 +69,8 @@ def gain_table(camera, info):
                     matches = multiplier == candidate
             rows.append(dict(requested=step, gain_step=current["gain"],
                              gain_display=current.get("gain_display"),
+                             DetailedGain=current.get("DetailedGain"),
+                             DetailedTime=current.get("DetailedTime"),
                              nis_candidate=candidate, nis_match=matches))
     finally:
         try:
@@ -121,6 +123,7 @@ def main(argv=None):
             info = camera.connect()
             record("sdk_properties", info.pop("sdk_properties", {}))
             record("contrast_candidates", info.pop("contrast_candidates", {}))
+            record("probe_params", info.pop("probe_params", {}))
             record("initial", info)
             if args.gain_table:
                 step = "gain_table"
@@ -168,6 +171,7 @@ def main(argv=None):
                     raise RuntimeError(camera.cleanup_report["error"])
             except Exception as exc:
                 failure("release", exc)
+            record("connect_timing", camera.connect_timing)
             record("cleanup", camera.cleanup_report)
             record("event_errors", camera.event_errors)
             record("first_event_error", camera.first_event_error)

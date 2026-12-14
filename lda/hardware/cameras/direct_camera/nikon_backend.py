@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from .frames import HEIGHT, PIXELS, WIDTH
+from .timing import Phases
 from .values import plain
 
 log = logging.getLogger(__name__)
@@ -170,13 +171,16 @@ class Nikon:
     first_event_error = ""
     _logged_image_args = False
 
-    def __init__(self, publish):
+    def __init__(self, publish, timing=None):
+        self.timing = timing or Phases()
+        self.timing.begin("comtypes_import")
         sys.coinit_flags = 2  # COINIT_APARTMENTTHREADED, applied on first import
         import comtypes.client as client
         import comtypes.client.dynamic
 
         self.client = client
         self.publish = publish
+        self.timing.begin("get_module")
         self.libs = modules(client, sdk_directory(),
                             sys.prefix if sys.prefix != sys.base_prefix else None)
         self.live = False
@@ -226,7 +230,11 @@ class Nikon:
         log.info("%s = %s", name, plain(param.DisplayString, name))
 
     def connect(self):
+        if not hasattr(self, "timing"):
+            self.timing = Phases()
+        self.timing.begin("create_object")
         self.ctrl = self.client.CreateObject(CONTROLLER)
+        self.timing.begin("select_device")
         devices = self.ctrl.Devices
         selected = None
         for index in range(int(plain(devices.Count, "Devices.Count", numeric=True))):
@@ -239,8 +247,11 @@ class Nikon:
             raise RuntimeError("相机未连接")
         self.ctrl.Device = selected
         self.device = self.ctrl.Device
+        self.timing.begin("device_connect")
         self.device.Connect()
+        self.timing.begin("pump_after_connect")
         self.pump(.5)
+        self.timing.begin("format_resolution")
         self.stream = self.ctrl.ImageStream
         self.exposure = self.ctrl.Exposure
         size = self.param(self.stream.Resolution)
@@ -254,16 +265,73 @@ class Nikon:
             except Exception:
                 resolution = self.symbol("Size1280x1024")
             self._set_stream("Resolution", resolution)
+        self.timing.begin("attach_events")
         self.events = self.client.GetEvents(self.device, self,
                                              interface=self.symbol("_IDeviceEvents"))
+        self.timing.begin("read_info")
         properties, candidates = self.probe_sdk()
         result = self.info()
         if self.diagnostics:
-            result.update(sdk_properties=properties, contrast_candidates=candidates)
+            result.update(sdk_properties=properties, contrast_candidates=candidates,
+                          probe_params=self.probes)
         return result
+
+    def probe_param(self, obj, name, *, limits=True, skip_scalar=False):
+        entry = dict(DisplayString=None, RawValue=None)
+        try:
+            value = getattr(obj, name)
+            if skip_scalar and (value is None or isinstance(value, (bool, int, float, str, bytes))):
+                return None
+            try:
+                value = self.param(value)
+            except Exception:
+                pass  # Preserve independent reads and their original SDK errors.
+        except Exception as exc:
+            return dict(entry, error=str(exc) or repr(exc))
+
+        for key in ("DisplayString", "RawValue"):
+            try:
+                entry[key] = plain(getattr(value, key), key)
+            except Exception as exc:
+                entry[key + "_error"] = str(exc) or repr(exc)
+        if limits:
+            try:
+                items = options(value)
+                entry["EnumSet"] = dict(Count=len(items), items=items)
+                if items:
+                    return entry
+            except Exception as exc:
+                code = getattr(exc, "hresult", None)
+                entry["EnumSet_error"] = f"{code}: {exc}" if code is not None else repr(exc)
+            try:
+                entry["Range"] = [plain(getattr(value, key), key, numeric=True)
+                                  for key in ("RangeLowerLimit", "RangeHigherLimit")]
+            except Exception as exc:
+                entry["Range_error"] = str(exc) or repr(exc)
+        return entry
+
+    def details(self, *, limits=False):
+        return {name: self.probe_param(self.exposure, name, limits=limits)
+                for name in ("DetailedGain", "DetailedTime")}
 
     def probe_sdk(self):
         properties, candidates = {}, {}
+        self.probes = {}
+        if self.diagnostics:
+            self.probes["ImageStream.Transform"] = self.probe_param(self.stream, "Transform")
+            self.probes.update({"Exposure." + k: v for k, v in self.details(limits=True).items()})
+            for group in ("Levels", "Effects"):
+                properties[group] = []
+                try:
+                    obj = getattr(self.ctrl, group)
+                    properties[group] = property_names(obj)
+                except Exception as exc:
+                    self.probes[group] = {"error": str(exc)}
+                    continue
+                for name in properties[group]:
+                    entry = self.probe_param(obj, name, skip_scalar=True)
+                    if entry is not None:
+                        self.probes[f"{group}.{name}"] = entry
         self.contrast_path = None
         for label, attr in (("controller", "ctrl"), ("ImageStream", "stream"),
                             ("Exposure", "exposure")):
@@ -275,6 +343,10 @@ class Nikon:
                 names = []
             properties[label] = names
             for name in names:
+                if self.diagnostics and name.lower() == "transform":
+                    path = f"{label}.{name}"
+                    candidates[path] = self.probes.get(path) or self.probe_param(obj, name)
+                    continue
                 if not re.search("contrast|lut|tone|gamma|curve", name, re.I):
                     continue
                 explicit = name.lower() in ("contrast", "contrastmode")

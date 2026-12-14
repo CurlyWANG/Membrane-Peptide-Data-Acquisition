@@ -63,3 +63,11 @@ Simulation mode never counts as validation of steps 3–10.
 2. 录像时用 F8、Esc 和关闭按钮分别关闭，确认小画面立即恢复，Live、帧号和同一 MP4 录像连续，焦点回主窗口。在两边拍照并核对完整帧。切到 NIS 后三个入口均不可用。
 3. 大窗口打开时录制电生理，核对读数、输出命令、协议、录制状态和 5 s 电流图，检查日志无 -200290。断开或停止更新的 Z 不显示旧值。确认 F5、F9、F12 与主窗口一致。
 4. 固定视野、曝光和增益，手动缓慢转动调焦旋钮越过焦点，再反向复查。确认清晰度随调焦变化，在目视焦点附近达到峰值，取帧速度无明显下降。
+
+## alpha.6 诊断
+
+仅由操作者在 Windows 实验电脑按 2a 准备并关闭 NIS。先运行 `python -m lda.hardware.cameras.direct_camera --check --seconds 60`，清理完成后再运行 `python -m lda.hardware.cameras.direct_camera --check --seconds 60 --gain-table`。第二次会逐档改变增益，核对结束时已恢复原档，检查两次 cleanup 和 DsU2 残留。
+
+1. 在 summary.json 核对 `sdk_properties.Levels`、`sdk_properties.Effects` 和 `probe_params` 中的子参数、ImageStream.Transform、Exposure.DetailedGain、Exposure.DetailedTime。检查 DisplayString、RawValue、EnumSet 的 Count 和 items、失败时的错误码、文字和 Range。核对 Transform 仅列为候选，缺少明确 Contrast/ContrastMode 时 initial.contrast 仍为 null。
+2. 对照 `gain_table` 每档的 DetailedGain、DetailedTime 与原档位、曝光读数。退出诊断后再打开 NIS，分别核对增益倍数、曝光单位及 Contrast 选项，记录无法确定的对应关系。
+3. 关闭 NIS，在程序内重复连接并断开 Camera Live，比较程序日志的 `Camera connect_timing (ms)` 和两次 summary 的 `connect_timing`。重点比较 nis_check、worker_ready、device_connect、pump_after_connect、start_live、first_frame_wait 和 total。诊断的 connected_to_start 含拍照等操作。按 2a 测试 NIS 拒绝时也应有失败计时行。
