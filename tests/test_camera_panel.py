@@ -319,6 +319,7 @@ def test_gain_readback(panel):
 def test_snapshot(panel, monkeypatch):
     import sqlite3
     from PIL import Image
+    from lda.hardware.cameras.direct_camera.nikon_backend import gain_fields
     from lda.reports.experiment import generate_report
 
     p = panel
@@ -331,7 +332,8 @@ def test_snapshot(panel, monkeypatch):
     frame = p.feed.latest_frame()
     with monkeypatch.context() as m:
         m.setattr(p.feed, "latest_frame", lambda: frame)
-        m.setattr(p.feed, "info", dict(p.feed.info, exposure_display="40", exposure_ms=25))
+        m.setattr(p.feed, "info", dict(p.feed.info, exposure_display="40", exposure_ms=25,
+                                       contrast="Normal", **gain_fields(2, "x1.5")))
         m.setattr(DirectCameraClient, "snapshot", lambda *a, **kw: pytest.fail("unexpected SDK snapshot"))
         p.snapshot_button.click()
         p.snapshot()
@@ -347,7 +349,10 @@ def test_snapshot(panel, monkeypatch):
         meta = json.loads(im.tag_v2[270])
     assert meta["source"] == "camera-direct" and meta["frame_number"] == frame.number
     assert meta["arrival_ns"] == frame.arrival_ns and meta["frame_arrival"]
-    assert meta["gain"] == 1 and meta["exposure_ms"] == 25 and meta["exposure_display"] == "40"
+    assert meta["gain"] == meta["gain_step"] == 2
+    assert meta["gain_display"] == "x1.5" and meta["gain_multiplier"] == 1.5
+    assert meta["contrast"] == "Normal"
+    assert meta["exposure_ms"] == 25 and meta["exposure_display"] == "40"
     events = (journal_dir(context[0]) / "events.jsonl").read_text().splitlines()
     event = next(e for e in map(json.loads, events) if e["type"] == "Image captured")
     assert meta.items() <= event.items()
@@ -369,3 +374,25 @@ def test_snapshot(panel, monkeypatch):
     assert "Snapshot failed" in errors[-1] and p.recent_photos.count() == 2
     p.live.click()
     assert p.snapshot_button.isHidden()
+
+
+def test_snapshot_nis_candidate_is_display_only(panel, monkeypatch):
+    from PIL import Image
+    from lda.hardware.cameras.direct_camera.nikon_backend import gain_fields
+
+    panel.live.click()
+    until(lambda: panel.full_frame is not None)
+    info = dict(gain_fields(2, None), gain_range=[0, 22], exposure_ms=25, exposure_display="40")
+    monkeypatch.setattr(panel.feed, "info", info)
+    panel._readback(info)
+    assert "≈1.4×" in panel.gain.text()
+    panel.snapshot()
+    until(lambda: panel.photo_job is None)
+    with Image.open(panel.current) as im:
+        meta = json.loads(im.tag_v2[270])
+    events = (journal_dir(panel.ws.experiment.folder()) / "events.jsonl").read_text().splitlines()
+    event = next(e for e in map(json.loads, events) if e["type"] == "Image captured")
+    for record in (meta, event):
+        assert record["gain"] == record["gain_step"] == 2
+        assert record["gain_display"] is None and record["contrast"] is None
+        assert "gain_multiplier" not in record

@@ -127,12 +127,16 @@ The event's top-level fields and TIFF ImageDescription (tag 270, JSON object) sh
 | `source` | `camera-direct` |
 | `exposure_ms` | Milliseconds converted from the camera setting (bare DS-Qi1Mc x means 1000/x ms, so "40" gives 25 ms), or null for unparseable text |
 | `exposure_display` | Original camera exposure text, or null if unavailable |
-| `gain` | Raw gain value from the camera, or null if unsupported |
+| `gain` | Camera gain step number, retained as an alias of `gain_step` for compatibility |
+| `gain_step` | SDK Gain.RawValue step number, or null if unsupported |
+| `gain_display` | Original camera gain text, or null if unavailable |
+| `gain_multiplier` | Gain factor, present only when explicitly marked in the camera text (e.g. 1.4x) |
+| `contrast` | Read-only camera Contrast display string, or null if the parameter cannot be identified or read |
 | `frame_number` | Camera frame number of the saved pixels |
 | `arrival_ns` | Host monotonic clock in nanoseconds at frame arrival, meaningful within the same boot |
 | `frame_arrival` | Local ISO 8601 timestamp with UTC offset and millisecond precision, estimated by subtracting frame age from host wall time at the request |
 
-Event `wall_time` records registration. Neither time measures exposure or establishes synchronization with TDMS samples. NIS imports retain their existing fields.
+The NIS table estimate is for display only. When camera text does not explicitly specify a factor, both the TIFF and the event omit `gain_multiplier`. Event `wall_time` records registration. Neither time measures exposure or establishes synchronization with TDMS samples. NIS imports retain their existing fields.
 
 ### Direct camera video events
 

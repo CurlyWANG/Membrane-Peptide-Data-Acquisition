@@ -10,10 +10,15 @@ from ..hardware.cameras.folder_watch import photo_stem, reserve_photo
 
 def save_snapshot(ws, frame, info, context, folder, stamp):
     """Worker entry point. The caller publishes the returned event on the UI thread."""
+    step = info.get("gain_step", info.get("gain"))
     metadata = dict(source="camera-direct", exposure_ms=info.get("exposure_ms"),
-                    exposure_display=info.get("exposure_display"), gain=info["gain"],
+                    exposure_display=info.get("exposure_display"), gain=step, gain_step=step,
+                    gain_display=info.get("gain_display"), contrast=info.get("contrast"),
                     frame_number=frame.number, arrival_ns=frame.arrival_ns,
                     frame_arrival=datetime.fromtimestamp(stamp).astimezone().isoformat(timespec="milliseconds"))
+    # Only the backend supplies a confirmed factor. NIS estimates are UI-only.
+    if info.get("gain_multiplier") is not None and metadata["gain_display"]:
+        metadata["gain_multiplier"] = info["gain_multiplier"]
     image = Image.fromarray(frame.pixels)
     dest, out = reserve_photo(folder, photo_stem(context[4]), ".tif")
     try:
