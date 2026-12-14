@@ -574,7 +574,7 @@ def test_device_lifecycle(nikon, caplog):
     assert (stream.Format.RawValue, stream.Resolution.RawValue) == (7, 8)
     assert trace.mock_calls == [
         call.connect(), call.pump(.5), call.lock(5000), call.unlock(),
-        call.lock(5000), call.start(2), call.lock(5000), call.unlock(),
+        call.lock(5000), call.start(2),
         call.stop(), call.pump(.5), call.unlock(), call.lock(5000), call.unlock(),
         call.pump(.5), call.disconnect(), call.pump(.5), call.unsubscribe()]
 
@@ -591,8 +591,37 @@ def test_failed_restore_releases_remaining_locks(nikon, caplog):
     nikon.disconnect()
     assert "bad format" in caplog.text
     assert nikon._set_stream.call_count == 2
-    assert nikon.ctrl.UnlockDevice.call_count == 3 and nikon.lock_depth == 0
+    nikon.ctrl.LockDevice.assert_called_once_with(5000)
+    nikon.ctrl.UnlockDevice.assert_called_once_with()
+    assert nikon.lock_depth == 0
     device.Disconnect.assert_called_once()
+
+
+def test_live_exposure_shares_device_lock(nikon):
+    from types import SimpleNamespace as Obj
+
+    nikon.pump = Mock()
+    nikon.info = Mock()
+    nikon.exposure = Mock()
+    option = Obj(DisplayString="40", RawValue=Obj(value=30))
+    nikon.exposure.Time.EnumSet = Obj(Count=Obj(value=1), Item=lambda i: (option,))
+    nikon.start()
+    nikon.set_exposure(25)
+    assert nikon.exposure.Time.RawValue == 30
+    assert nikon.lock_depth == 1
+    nikon.ctrl.LockDevice.assert_called_once_with(5000)
+    nikon.ctrl.UnlockDevice.assert_not_called()
+
+    nikon.stop()
+    assert nikon.lock_depth == 0
+    nikon.ctrl.LockDevice.assert_called_once_with(5000)
+    nikon.ctrl.UnlockDevice.assert_called_once_with()
+
+    nikon.ctrl.reset_mock()
+    nikon.set_exposure(25)
+    nikon.ctrl.LockDevice.assert_called_once_with(5000)
+    nikon.ctrl.UnlockDevice.assert_called_once_with()
+    assert nikon.lock_depth == 0
 
 
 def test_snapshot_lock_order(nikon):
@@ -602,6 +631,7 @@ def test_snapshot_lock_order(nikon):
     trace.attach_mock(nikon.stream, "stream")
     nikon.stream.ReadBuffer.return_value = (PIXELS, "x" * (PIXELS // 2))
     nikon.snapshot(8)
+    assert nikon.lock_depth == 0
     assert trace.mock_calls == [
         call.ctrl.LockDevice(5000), call.ctrl.UnlockDevice(),
         call.ctrl.LockDevice(5000), call.stream.Snapshot(1), call.stream.ReadBuffer(),

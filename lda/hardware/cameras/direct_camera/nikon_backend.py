@@ -171,7 +171,9 @@ class Nikon:
         raise RuntimeError("unreadable camera parameter")
 
     def lock(self):
-        self.ctrl.LockDevice(5000)
+        # Live holds the SDK lock. Nested edits cannot assume SDK reentrancy.
+        if self.lock_depth == 0:
+            self.ctrl.LockDevice(5000)
         self.lock_depth += 1
 
     @contextmanager
@@ -183,8 +185,9 @@ class Nikon:
             self.unlock()
 
     def unlock(self):
-        if self.lock_depth:
+        if self.lock_depth == 1:
             self.ctrl.UnlockDevice()
+        if self.lock_depth:
             self.lock_depth -= 1
 
     def _set_stream(self, name, raw):
@@ -383,8 +386,9 @@ class Nikon:
             log.exception("Failed to lock or unlock for camera restore")
 
     def _unlock_all(self):
-        for _ in range(self.lock_depth):
-            self.unlock()
+        if self.lock_depth:
+            self.ctrl.UnlockDevice()
+            self.lock_depth = 0
 
     def disconnect(self):
         # Register in reverse so a failed cleanup step cannot skip later steps.

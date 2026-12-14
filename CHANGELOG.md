@@ -6,11 +6,11 @@
 
 ## [4.2.0-alpha.2] — 2026-12-14
 
-按第 1 步实机验证的做法对齐相机控制细节，修复 Nikon 直连在实机事件多传一个参数时逐帧报错、Camera Live 和 `--check` 收不到图像的问题，诊断摘要新增回调异常次数和首次异常堆栈。
+按第 1 步实机验证的做法对齐相机控制细节，修复 Nikon 直连在实机事件多传一个参数时逐帧报错、Camera Live 和 `--check` 收不到图像的问题，诊断摘要新增回调异常次数和首次异常堆栈。Live 中调曝光或增益复用已持有的设备锁，避免重复调用 SDK 加锁。
 
 更正 DS-Qi1Mc 快门档位换算，裸数字 40 表示 1/40 秒（25 ms）。面板按毫秒选档，帧率按近期实测间隔估算，录像开始时固定帧周期。alpha.1 会把裸数字误作曝光毫秒写入录像元数据，实验电脑上该版未采到帧，实际没有受影响的录像数据。
 
-**验证**：macOS 仿真及桩测试，`tools/dev/run_tests.sh tests/test_direct_camera.py tests/test_camera_panel.py -q` 55 项通过，`tools/dev/run_tests.sh -q` 全量 214 项通过。44 档曝光换算逐项通过且严格递增。未在 Windows 真机验证回调、曝光与增益、帧周期和释放耗时。
+**验证**：macOS 仿真及桩测试，`tools/dev/run_tests.sh tests/test_direct_camera.py tests/test_camera_panel.py -q` 56 项通过，`tools/dev/run_tests.sh -q` 全量 215 项通过。44 档曝光换算逐项通过且严格递增。未在 Windows 真机验证回调、曝光与增益、帧周期和释放耗时。
 
 ## [4.2.0-alpha.1] — 2026-12-14
 
