@@ -29,10 +29,10 @@ Simulation mode never counts as validation of steps 3–10.
 仅由操作者在 Windows 实验电脑执行。确认已安装 Nikon DS-U2 SDK，激活项目 64 位虚拟环境，使用测试视野。完整参数和输出字段见[相机直连](DIRECT_CAMERA.md)。
 
 1. 退出 NIS，检查任务管理器“详细信息”中的 DsU2.exe。若已有进程，先确认占用来源，记录 PID，程序不会自动结束已有进程。关闭其他相机客户端。
-2. 从项目根目录运行 `python -m lda.hardware.cameras.direct_camera --check --seconds 60`，等到输出 cleanup。检查 `direct_camera_check/<时间>/summary.json`，型号应为 DS-Qi1Mc-U2，分辨率 1280×1024，直播 Y8。核对两张 TIFF 的尺寸、灰度和位深，Y16 应保留原始 16 位值，低 4 位预计为零。记录曝光、增益、帧率、读取耗时、帧间隔分布和无效帧数。40 ms 时参考约 12 fps、读取约 17 ms，帧间隔可波动，预期 gaps 和 missing 均为 0。异常时保留日志及 CSV。
+2. 从项目根目录运行 `python -m lda.hardware.cameras.direct_camera --check --seconds 60`，等到输出 cleanup。检查 `direct_camera_check/<时间>/summary.json`，型号应为 DS-Qi1Mc-U2，分辨率 1280×1024，直播 Y8。核对两张 TIFF 的尺寸、灰度和位深，Y16 应保留原始 16 位值，低 4 位预计为零。记录曝光、增益、帧率、读取耗时、帧间隔分布和无效帧数。对照 NIS 核验 `--check` 中 `exposure_display`、`exposure_raw` 与换算的 `exposure_ms`，例如档位 40（raw 30）应为 25 ms，档位 60 应约为 17 ms。确认 `event_errors` 为 0。档位 40 时参考约 12 fps、读取约 17 ms，帧间隔可波动，预期 gaps 和 missing 均为 0。异常时保留日志及 CSV。
 3. 核对 cleanup 和任务管理器，确认无新增 DsU2.exe 残留。打开 NIS，确认无需重启即可 Live。保持 NIS 打开再执行同一命令，应明确拒绝、退出码非零、NIS Live 不受影响。
 4. 再退出 NIS，每次在第 2 步命令末尾分别追加一个参数，逐次核对回读和清理结果。
-   - `--exposure-ms 100` 应切到 Manual，回读最接近 100 ms 的档位，帧间隔预计比 40 ms 时长。
+   - `--exposure-ms 100` 应切到 Manual，回读最接近 100 ms 的档位，帧间隔预计比档位 40（25 ms）时长。
    - `--gain G` 中 G 替换为首次回读范围或枚举内的另一数值。固定照明和手动曝光，确认回读及亮度变化。若显示“不支持”，记录参数形态待核查，不算增益验收通过。
    - `--auto` 应回读自动模式。分别在两种照明条件下重复诊断，比较曝光回读和快照亮度并记录可用性，若设置失败记录错误。
 5. 确认服务释放和 NIS Live 均恢复，按需恢复原参数。记录实际模式和参数、异常、日期和软件版本。诊断输出仅保存在实验电脑。

@@ -1,14 +1,22 @@
 import time
+from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image, ImageDraw
 
 from .frames import HEIGHT, WIDTH
+from .nikon_backend import Nikon, options
 
 
-class Simulated:
+class Simulated(Nikon):
+    # Exercise the same SDK boundary without importing COM or opening a device.
     def __init__(self, publish, fault=None):
         self.publish = publish
+        self.error = None
+        self.stream = self
+        size = SimpleNamespace(DisplayString="1280x1024", RawValue=SimpleNamespace(value=1))
+        self.Resolution = SimpleNamespace(EnumSet=SimpleNamespace(
+            Count=SimpleNamespace(value=1), Item={1: (size,)}.__getitem__))
         self.fault = fault
         self.live = self.auto = False
         self.ms, self.gain = 40, 1
@@ -16,8 +24,9 @@ class Simulated:
         self.y, self.x = np.ogrid[:HEIGHT, :WIDTH]
 
     def info(self):
-        return dict(model="Simulated", resolution="1280x1024", format="Y8",
+        return dict(model="Simulated", resolution=options(self.Resolution)[0][0], format="Y8",
                     auto_available=True, auto=self.auto, mode="Auto" if self.auto else "Manual", exposure_ms=self.ms,
+                    exposure_display=f"{self.ms:g} ms", exposure_raw=self.ms,
                     exposure_range=[1, 5000], gain=self.gain, gain_range=[0, 4])
 
     def connect(self):
@@ -50,6 +59,10 @@ class Simulated:
         pixels = np.asarray(image)
         return pixels if bits == 8 else pixels.astype(np.uint16) << 8
 
+    def ReadBuffer(self):
+        data = self.snapshot(8).tobytes()
+        return len(data), data.decode("utf-16-le", "surrogatepass")
+
     def start(self):
         self.live = True
         self.next_frame = time.monotonic()
@@ -59,13 +72,13 @@ class Simulated:
         if self.live and time.monotonic() >= self.next_frame:
             if self.fault == "hang":
                 time.sleep(3600)
-            self.next_frame = time.monotonic() + (self.ms+45)/1000
+            self.next_frame = time.monotonic() + (self.ms+60)/1000
             self.number += 1
-            arrival = time.monotonic_ns()
-            if self.fault == "invalid" and self.number % 2 == 0:
-                self.publish(None, -1, arrival)
-            else:
-                self.publish(self.snapshot(8).tobytes(), self.number, arrival)
+            invalid = self.fault == "invalid" and self.number % 2 == 0
+            self.OnNewImage(None, 0, -1 if invalid else self.number)
+            if self.error is not None:
+                error, self.error = self.error, None
+                raise error
 
     def stop(self):
         self.live = False

@@ -7,7 +7,9 @@ import sqlite3
 import sys
 import time
 from bisect import bisect_right
+from collections import deque
 from pathlib import Path
+from statistics import median
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap
@@ -228,9 +230,11 @@ class MicroscopePanel(Card):
 
     def _readback(self, info):
         ms = info.get("exposure_ms")
-        self.period_ms = ms + 45 if ms is not None else None
-        self.exposure.setText(str(ms if ms is not None else info.get("exposure_display") or "—"))
-        self.exposure.setToolTip(self.exposure.text())
+        # Single DS-Qi1Mc observation on 2026-12-14: 25 ms exposure, ~84 ms period.
+        self.period_ms = ms + 60 if ms is not None else None
+        self.intervals = deque(maxlen=9)
+        self.exposure.setText(f"{ms:g}" if ms is not None else info.get("exposure_display") or "—")
+        self.exposure.setToolTip(info.get("exposure_display") or self.exposure.text())
         self.fps.setText(f"≈{1000/self.period_ms:.1f} fps" if self.period_ms else "— fps")
         self.gain.setText(str(info.get("gain_display", info.get("gain", "—"))))
         self.gain.setEnabled(info.get("gain") is not None)
@@ -335,14 +339,15 @@ class MicroscopePanel(Card):
         if self.frame_number == frame.number:
             return
         self.frame_number = frame.number
-        if self.feed.info.get("exposure_ms") is None and self.movie is None:
-            # Unknown Auto exposure: estimate once per recording from pre-roll, never timestamp by arrival.
-            if self.period_anchor is None:
-                self.period_anchor = frame.number, frame.arrival_ns
+        if self.period_anchor is not None:
             number, arrival = self.period_anchor
             if frame.number > number and frame.arrival_ns > arrival:
-                self.period_ms = (frame.arrival_ns - arrival) / (frame.number - number) / 1e6
-                self.fps.setText(f"≈{1000/self.period_ms:.1f} fps")
+                # Normalize skipped frame numbers before taking the rolling median.
+                self.intervals.append((frame.arrival_ns - arrival) / (frame.number - number) / 1e6)
+                if len(self.intervals) >= 3 or self.period_ms is None:
+                    self.period_ms = median(self.intervals)
+                    self.fps.setText(f"≈{1000/self.period_ms:.1f} fps")
+        self.period_anchor = frame.number, frame.arrival_ns
         self.full_frame = QImage(frame.pixels.data, frame.width, frame.height,
                                  frame.width, QImage.Format_Grayscale8).copy()
         self.video_button.setEnabled(self.movie is not None or
@@ -353,7 +358,7 @@ class MicroscopePanel(Card):
             try:
                 if self.first_number is None:
                     self.first_number = frame.number
-                self.movie.append(image, round((frame.number - self.first_number) * self.period_ms * 1000))
+                self.movie.append(image, round((frame.number - self.first_number) * self.movie_period_ms * 1000))
                 if not self.movie.count:
                     self.first_number = None
             except (RuntimeError, OSError) as exc:
@@ -423,6 +428,7 @@ class MicroscopePanel(Card):
                 if not self.camera_controls.isEnabled() or not self.period_ms:
                     return
                 # Use input timestamps. A fixed encoder rate drops or duplicates frames across gaps.
+                self.movie_period_ms = self.period_ms
                 self.movie = PreviewMovie(path, fps=0)
                 self.first_number = None
                 info = self.feed.info

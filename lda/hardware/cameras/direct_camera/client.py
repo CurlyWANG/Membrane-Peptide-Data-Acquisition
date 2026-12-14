@@ -31,6 +31,8 @@ class DirectCameraClient:
         self.fault = fault
         self.state = "closed"
         self.last_error = ""
+        self.event_errors = 0
+        self.first_event_error = ""
         self.cleanup_report = {}
         # The guard may still be waiting for DsU2 after the child has exited.
         self._aborted = self.guard.abort_event if isinstance(self.guard, Guard) else threading.Event()
@@ -45,6 +47,8 @@ class DirectCameraClient:
                 raise RuntimeError("already connected")
             self._aborted.clear()
             self.last_error = ""
+            self.event_errors = 0
+            self.first_event_error = ""
             self.cleanup_report = {}
             try:
                 if self.guard:
@@ -105,6 +109,10 @@ class DirectCameraClient:
     def _receive(self):
         message = self._pipe.recv()
         self._last = time.monotonic()
+        if isinstance(message, Heartbeat) and message.event_errors:
+            self.event_errors = message.event_errors
+            if message.first_event_error:
+                self.first_event_error = message.first_event_error
         if message.error and message.state == "error":
             raise RuntimeError(message.error)
         return message

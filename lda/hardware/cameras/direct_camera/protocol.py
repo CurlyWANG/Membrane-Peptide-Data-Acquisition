@@ -25,3 +25,5 @@ class Reply:
 class Heartbeat:
     state: str
     error: str = ""
+    event_errors: int = 0
+    first_event_error: str = ""

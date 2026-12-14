@@ -99,6 +99,8 @@ def test_camera_movie(panel, monkeypatch, invalid):
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("camera", True))
     p.live.click()
     until(lambda: p.video_button.isEnabled())
+    until(lambda: len(p.intervals) >= 3)
+    period = p.period_ms
     p.region, p.region_size = QRect(20, 20, 320, 240), p.full_frame.size()
     p.video_button.click()
     movie = p.movie
@@ -121,7 +123,7 @@ def test_camera_movie(panel, monkeypatch, invalid):
     table = data.index(b"stts")
     entries = struct.unpack_from(">I", data, table+8)[0]
     last_delta = struct.unpack_from(">I", data, table+8+8*entries)[0]
-    assert (duration - last_delta) / scale == pytest.approx(intervals*.085, abs=.001)
+    assert (duration - last_delta) / scale == pytest.approx(intervals * period / 1000, abs=.001)
     events = [json.loads(line) for line in
               (journal_dir(p.ws.experiment.folder()) / "events.jsonl").read_text().splitlines()]
     for kind in ("Video started", "Video saved"):
@@ -198,6 +200,7 @@ def test_invalid_and_skipped_numbers(panel, monkeypatch):
         sent.append(timestamp)
         p.movie.count += 1
 
+    p.movie_period_ms = p.period_ms
     p.first_number = None
     p.movie = SimpleNamespace(count=0, append=append)
     try:
@@ -265,3 +268,28 @@ def test_pause_survives_reconnect(panel):
 def test_readback_unknown_exposure(panel):
     panel._readback(dict(exposure_ms=None, exposure_display=None))
     assert panel.exposure.text() == "—"
+
+
+def test_shutter_readback_and_measured_period(panel, monkeypatch):
+    from types import SimpleNamespace
+    import numpy as np
+
+    panel._readback(dict(exposure_display="40", exposure_ms=25, gain=1))
+    assert panel.exposure.text() == "25" and panel.exposure.toolTip() == "40"
+    assert panel.period_ms == 85
+    frame = SimpleNamespace(number=0, arrival_ns=time.monotonic_ns(),
+                            pixels=np.zeros((8, 8), np.uint8), width=8, height=8)
+    monkeypatch.setattr(panel.feed, "latest_frame", lambda: frame)
+    panel.frame_number = None
+    for step, elapsed in [(1, 0), (2, 160), (1, 300), (1, 82)]:
+        frame.number += step
+        frame.arrival_ns += elapsed * 1_000_000
+        panel._camera_frame()
+    assert panel.period_ms == 82
+    assert "12.2 fps" in panel.fps.text()
+    edits = []
+    monkeypatch.setattr(panel, "_configure", lambda *args: edits.append(args))
+    panel.exposure.setText("16.67")
+    panel.exposure.setModified(True)
+    panel.exposure.editingFinished.emit()
+    assert edits == [("set_exposure_ms", 16.67)]

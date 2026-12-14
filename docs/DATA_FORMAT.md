@@ -123,8 +123,8 @@ In `events.jsonl`, **Video started** records a direct recording request after fi
 | Field | Meaning |
 | --- | --- |
 | `source` | `camera-direct` for direct camera movies, including simulation |
-| `exposure_ms` | Numeric exposure in milliseconds, or null when the display cannot be parsed |
-| `exposure_display` | Original SDK exposure text, or null if unavailable |
+| `exposure_ms` | Milliseconds converted from the camera setting (bare DS-Qi1Mc x means 1000/x ms), or null for unparseable text |
+| `exposure_display` | Original camera exposure text, or null if unavailable |
 | `gain` | Raw gain value from the camera, or null if unsupported |
 
-These fields are optional for readers of older or NIS events. Video presentation timestamps use the frame-number difference from the first submitted frame times the estimated frame period. Missing numbers leave gaps. MP4 encoder time-base rounding applies. Media index times remain host times. The timestamps do not establish hardware synchronization with DAQ samples.
+These fields are optional for readers of older or NIS events. Video presentation timestamps use the frame-number difference from the first submitted frame times the period fixed at recording start (median of recent arrival intervals normalized by frame-number gaps, with exposure + 60 ms as a startup estimate). Missing numbers leave gaps. MP4 encoder time-base rounding applies. Media index times remain host times. The timestamps do not establish hardware synchronization with DAQ samples.

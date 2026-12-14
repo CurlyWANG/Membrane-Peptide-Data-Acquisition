@@ -1,3 +1,5 @@
+import gc
+import logging
 import pickle
 import sys
 import time
@@ -60,11 +62,23 @@ def run(pipe, name, locks, backend, fault, diagnostics):
             records.append((number, arrival, elapsed))
 
     camera = None
+    reported = 0
+
+    def report_events():
+        # Flush changes before replies and fatal errors, even between heartbeats.
+        nonlocal reported
+        count = getattr(camera, "event_errors", 0)
+        if count != reported:
+            first = camera.first_event_error if not reported else ""
+            _send(pipe, Heartbeat(state, event_errors=count, first_event_error=first))
+            reported = count
+
     try:
         if sys.maxsize <= 2**32 or sys.flags.utf8_mode != 1:
             raise RuntimeError("64-bit Python with UTF-8 mode required")
         if backend == "nikon":
             from .nikon_backend import Nikon
+            logging.basicConfig(level=logging.INFO)
             camera = Nikon(publish)
         else:
             from .simulated_backend import Simulated
@@ -91,22 +105,29 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                         invalid = 0
                     elif cmd.name == "disconnect":
                         state = "idle"
+                    report_events()
                     _send(pipe, Reply(cmd.id, state, result), cmd.name)
                 except Exception:
+                    report_events()
                     _send(pipe, Reply(cmd.id, "error", error=traceback.format_exc()), cmd.name)
                     break
             camera.pump()
             if time.monotonic() >= beat:
+                report_events()
                 _send(pipe, Heartbeat(state))
                 beat = time.monotonic() + .15
     except (EOFError, BrokenPipeError):
         pass
     except Exception:
+        report_events()
         _send(pipe, Heartbeat("error", traceback.format_exc()))
     finally:
         try:
             if camera:
                 camera.disconnect()
         finally:
+            method = None
+            camera = None
+            gc.collect()
             ring.close()
             pipe.close()

@@ -64,6 +64,7 @@ def main(argv=None):
             line = f"{key} = {json.dumps(value, ensure_ascii=False, default=str)}"
             print(line, file=log, flush=True)
             print(line, flush=True)
+            return value
 
         def failure(step, exc):
             detail = str(exc).strip() or repr(exc)
@@ -78,20 +79,21 @@ def main(argv=None):
 
         step = "connect"
         try:
-            record("initial", camera.connect())
+            info = record("initial", camera.connect())
             if args.exposure_ms is not None:
                 step = "set_exposure"
-                record("exposure", camera.set_exposure_ms(args.exposure_ms))
+                info = record("exposure", camera.set_exposure_ms(args.exposure_ms))
             if args.gain is not None:
                 step = "set_gain"
-                record("gain", camera.set_gain(args.gain))
+                info = record("gain", camera.set_gain(args.gain))
             if args.auto:
                 step = "set_auto"
-                record("auto", camera.set_auto(True))
+                info = record("auto", camera.set_auto(True))
+            metadata = {key: info.get(key) for key in ("exposure_display", "exposure_raw", "exposure_ms")}
             for bits in (8, 16):
                 step = f"snapshot_y{bits}"
                 pixels = camera.snapshot(bits)
-                Image.fromarray(pixels).save(out / f"Y{bits}.tiff")
+                Image.fromarray(pixels).save(out / f"Y{bits}.tiff", description=json.dumps(metadata))
             step = "live"
             camera.start_live()
             deadline = time.monotonic() + args.seconds
@@ -112,9 +114,11 @@ def main(argv=None):
             except Exception as exc:
                 failure("release", exc)
             record("cleanup", camera.cleanup_report)
+            record("event_errors", camera.event_errors)
+            record("first_event_error", camera.first_event_error)
             (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False,
                                                           default=str), encoding="utf8")
-    return int(any(key.endswith("error") for key in summary) or "error" in camera.cleanup_report)
+    return int("error" in summary or "error" in camera.cleanup_report)
 
 
 if __name__ == "__main__":

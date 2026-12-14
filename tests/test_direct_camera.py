@@ -120,7 +120,7 @@ def test_guard(monkeypatch, nis, forced, kill):
 
 
 def test_nearest():
-    assert milliseconds("1/25 s") == milliseconds("40") == 40
+    assert milliseconds("1/25 s") == milliseconds("25") == 40
     assert milliseconds("0,06 s") == milliseconds("60 ms") == 60
     assert milliseconds("1,000 ms") == 1000
     assert milliseconds("0,5 ms") == .5
@@ -137,17 +137,21 @@ def test_buffer():
         decode_buffer((value, 1), len(data))
 
 
-def test_cache(tmp_path):
+def test_cache(tmp_path, caplog):
     cache = tmp_path / "comtypes" / "gen"
     cache.mkdir(parents=True)
+    nested = cache / "partial"
+    nested.mkdir()
     partial = cache / "wrapper.py"
     partial.touch()
     client = Mock(gen_dir=str(cache))
     modules(client, tmp_path, tmp_path / "other")
     assert partial.exists()
-    client.GetModule.side_effect = [None, RuntimeError()]
+    client.GetModule.side_effect = [None, RuntimeError("bad library")]
     with pytest.raises(RuntimeError):
         modules(client, tmp_path, tmp_path)
+    assert not nested.exists()
+    assert "MipParam2.dll failed: bad library" in caplog.text
     assert not partial.exists()
     partial.touch()
     client.GetModule.side_effect = None
@@ -163,6 +167,15 @@ def test_cli(tmp_path):
                     "--backend", "simulated", "--seconds", "2", "--out", str(tmp_path)],
                    check=True, timeout=20)
     summary = json.loads((tmp_path/"summary.json").read_text(encoding="utf8"))
+    metadata = dict(exposure_ms=40, exposure_display="40 ms", exposure_raw=40)
+    for key, value in metadata.items():
+        assert summary["initial"][key] == value
+        assert key in (tmp_path / "log.txt").read_text()
+    for bits in (8, 16):
+        with Image.open(tmp_path / f"Y{bits}.tiff") as snapshot:
+            assert json.loads(snapshot.tag_v2[270]) == metadata
+    assert summary["event_errors"] == 0
+    assert summary["first_event_error"] == ""
     assert summary["live"]["frames"] >= 5
     assert summary["live"]["gaps"] == 0
     assert (tmp_path/"intervals.csv").exists() and (tmp_path/"log.txt").exists()
@@ -194,7 +207,7 @@ def test_nikon_stub():
     # Bypass constructor to avoid any COM import or registration.
     camera = Nikon.__new__(Nikon)
     camera.ctrl = Mock()
-    camera.ctrl.Devices.Count = 1
+    camera.ctrl.Devices.Count = Obj(value=1)
     camera.ctrl.Devices.Item.return_value.Address = "U2 Demo"
     camera.client = Mock()
     camera.client.CreateObject.return_value = camera.ctrl
@@ -222,6 +235,7 @@ def nikon():
     camera = Nikon.__new__(Nikon)
     camera.ctrl = Mock()
     camera.stream = Mock()
+    camera.stream.Format.DisplayString = "Y8"
     camera.symbol = Mock(return_value=1)
     return camera
 
@@ -238,7 +252,7 @@ def test_auto_exposure_display(nikon, display):
 
 
 def test_disconnect_after_final_pump_error(nikon):
-    nikon.live = nikon.locked = False
+    nikon.live = False
     nikon.device = Mock()
     events = nikon.events = Mock()
     error = RuntimeError("pump")
@@ -253,7 +267,7 @@ def test_disconnect_after_final_pump_error(nikon):
 def test_snapshot_preserves_error_on_restore_failure(nikon):
     error = RuntimeError("snapshot")
     nikon.stream.Snapshot.side_effect = error
-    nikon.ctrl.LockDevice.side_effect = [None, RuntimeError("restore lock")]
+    nikon.ctrl.LockDevice.side_effect = [None, None, RuntimeError("restore lock")]
     with pytest.raises(RuntimeError) as caught:
         nikon.snapshot(16)
     assert caught.value is error
@@ -262,7 +276,7 @@ def test_snapshot_preserves_error_on_restore_failure(nikon):
 
 def test_snapshot_restore_failure_after_success(nikon):
     nikon.stream.ReadBuffer.return_value = (2 * PIXELS, "x" * PIXELS)
-    nikon.ctrl.LockDevice.side_effect = [None, RuntimeError("restore lock")]
+    nikon.ctrl.LockDevice.side_effect = [None, None, RuntimeError("restore lock")]
     with pytest.raises(RuntimeError, match="restore lock"):
         nikon.snapshot(16)
 
@@ -271,7 +285,7 @@ def test_snapshot_y8_skips_restore(nikon):
     nikon.stream.Snapshot.side_effect = RuntimeError("snapshot")
     with pytest.raises(RuntimeError, match="snapshot"):
         nikon.snapshot(8)
-    nikon.ctrl.LockDevice.assert_called_once_with(5000)
+    assert nikon.ctrl.LockDevice.call_count == nikon.ctrl.UnlockDevice.call_count == 2
 
 
 def test_worker_com_values(monkeypatch, caplog):
@@ -295,7 +309,7 @@ def test_worker_com_values(monkeypatch, caplog):
                 exposure_options=[("40 ms", WithPointer(pointer))], model=pointer)
     with pytest.raises(ValueError, match="cannot be pickled"):
         pickle.dumps(info)
-    camera = Mock()
+    camera = Mock(event_errors=100, first_event_error="first traceback")
     camera.connect.return_value = info
     camera.set_gain.side_effect = [{"gain_range": [BadVariant()]}, info]
     monkeypatch.setattr(simulated_backend, "Simulated", lambda *_: camera)
@@ -307,7 +321,15 @@ def test_worker_com_values(monkeypatch, caplog):
                              Command(3, "set_gain", 1, 4), Command(4, "quit", 1)]
     worker.run(pipe, None, None, "simulated", None, False)
     messages = [pickle.loads(call.args[0]) for call in pipe.send_bytes.call_args_list]
-    assert any(isinstance(m, Heartbeat) for m in messages)
+    beats = [m for m in messages if isinstance(m, Heartbeat)]
+    client = DirectCameraClient("simulated")
+    client._pipe = Mock()
+    client._pipe.recv.side_effect = beats
+    for _ in beats:
+        client._receive()
+    assert client.event_errors == 100
+    assert client.first_event_error == "first traceback"
+    assert sum(bool(m.first_event_error) for m in beats) == 1
     first, error, retry, quit_reply = [m for m in messages if isinstance(m, Reply)]
     for reply in first, retry:
         assert reply.result["gain_range"] == [1, 7]
@@ -359,24 +381,26 @@ def test_nikon_wrapped_info(nikon):
 
     nikon.client = Mock()
     nikon.client.CreateObject.return_value = nikon.ctrl
-    nikon.ctrl.Devices.Count = 1
+    nikon.ctrl.Devices.Count = Obj(value=1)
     nikon.ctrl.Devices.Item.return_value.Address = "test"
     nikon.pump = Mock()
     nikon.symbol.side_effect = lambda name: ctypes.c_int(3) if name != "_IDeviceEvents" else object()
     nikon.ctrl.Model.DisplayString = "test"
     stream = nikon.ctrl.ImageStream
-    stream.Resolution.EnumSet.Count = 0
+    stream.Resolution.RawValue = Obj(value=8)
+    stream.Format.RawValue = Obj(value=9)
+    stream.Resolution.EnumSet.Count = Obj(value=0)
     stream.Resolution.DisplayString = "1280x1024"
     stream.Format.DisplayString = "Y8"
     exposure = nikon.ctrl.Exposure
     exposure.Mode.DisplayString = "Manual"
     exposure.Mode.RawValue = ctypes.c_int(1)
-    exposure.Mode.EnumSet.Count = 1
-    exposure.Mode.EnumSet.Item.return_value = Obj(DisplayString="Auto", RawValue=ctypes.c_int(3))
+    exposure.Mode.EnumSet.Count = Obj(value=1)
+    exposure.Mode.EnumSet.Item.return_value = (Obj(DisplayString="Auto", RawValue=ctypes.c_int(3)),)
     exposure.Time.DisplayString = Obj(value="40 ms")
     exposure.Time.RawValue = ctypes.c_int(4)
-    exposure.Time.EnumSet.Count = 1
-    exposure.Time.EnumSet.Item.return_value = Obj(DisplayString="40 ms", RawValue=ctypes.c_int(4))
+    exposure.Time.EnumSet.Count = Obj(value=1)
+    exposure.Time.EnumSet.Item.return_value = (Obj(DisplayString="40 ms", RawValue=ctypes.c_int(4)),)
     exposure.Gain = Obj(RawValue=ctypes.c_int(5), RangeLowerLimit=ctypes.c_int(0),
                         RangeHigherLimit=ctypes.c_int(9))
     info = plain(nikon.connect(), "connect")
@@ -450,3 +474,187 @@ def test_connect_preserves_reply_error(monkeypatch):
         camera.connect()
     assert caught.value is error
     assert "disconnect failed" in error.__notes__[0]
+
+
+@pytest.fixture
+def event_camera():
+    camera = Nikon.__new__(Nikon)
+    camera.live = True
+    camera.error = None
+    camera.stream = Mock()
+    camera.client = Mock()
+    camera.publish = Mock()
+    return camera
+
+
+def test_real_image_signature(event_camera, caplog):
+    import ctypes
+    caplog.set_level("INFO")
+    camera = event_camera
+    camera.stream.ReadBuffer.return_value = (PIXELS, "\0" * (PIXELS // 2))
+    camera.OnNewImage(None, object(), ctypes.c_long(42))
+    data, number, _ = camera.publish.call_args.args
+    assert data == bytes(PIXELS)
+    assert type(number) is int and number == 42
+    for args in [(0, -1), (), (0, object())]:
+        camera.publish.reset_mock()
+        camera.OnNewImage(None, *args)
+        assert camera.publish.call_args.args[:2] == (None, -1)
+    camera.stream.ReadBuffer.assert_called_once()
+    assert len(caplog.messages) == 1
+    assert "count=2 types=" in caplog.messages[0]
+    assert camera.event_errors == 0
+
+
+def test_event_signature_errors_count_once(event_camera, monkeypatch):
+    import traceback
+    formatter = Mock(wraps=traceback.format_exc)
+    monkeypatch.setattr(traceback, "format_exc", formatter)
+    for _ in range(100):
+        event_camera.OnNewImage(None, unexpected=True)
+    formatter.assert_called_once()
+    assert event_camera.event_errors == 100
+    assert "TypeError" in event_camera.first_event_error
+    event_camera.OnCapturingEvent(None, 1, 2)
+    event_camera.pump()
+
+
+def test_read_buffer_failure_stops_live(event_camera):
+    event_camera.stream.ReadBuffer.side_effect = RuntimeError("read failed")
+    event_camera.OnNewImage(None, 0, 1)
+    assert event_camera.event_errors == 1
+    assert "RuntimeError: read failed" in event_camera.first_event_error
+    with pytest.raises(RuntimeError, match="read failed"):
+        event_camera.pump()
+
+
+def test_device_lifecycle(nikon, caplog):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import call
+
+    caplog.set_level("INFO")
+    trace = Mock()
+    ctrl = nikon.ctrl
+    nikon.client = Mock()
+    nikon.client.CreateObject.return_value = ctrl
+    nikon.live = False
+    nikon.error = None
+    nikon.info = Mock(return_value={})
+    device = Mock(Address="USB")
+    ctrl.Devices.Count = Obj(value=2)
+    ctrl.Devices.Item.side_effect = [Mock(Address="Demo"), device]
+    stream = ctrl.ImageStream
+    size = Obj(DisplayString=Obj(value="Full 1280 × 1024"), RawValue=Obj(value=42))
+    stream.Resolution.EnumSet.Count = Obj(value=1)
+    stream.Resolution.EnumSet.Item.return_value = (size,)
+    stream.Format.RawValue = Obj(value=7)
+    stream.Resolution.RawValue = Obj(value=8)
+    stream.Format.DisplayString = "Y8"
+    stream.Resolution.DisplayString = "Full"
+    nikon.symbol.side_effect = {"FormatY8": 1, "RenderBuffer": 2, "_IDeviceEvents": 3}.__getitem__
+    for name, method in (("connect", device.Connect), ("pump", nikon.client.PumpEvents),
+                         ("lock", ctrl.LockDevice), ("unlock", ctrl.UnlockDevice),
+                         ("start", stream.Start), ("stop", stream.Stop),
+                         ("disconnect", device.Disconnect),
+                         ("unsubscribe", nikon.client.GetEvents.return_value.disconnect)):
+        trace.attach_mock(method, name)
+    nikon.connect()
+    assert ctrl.Devices.Item.call_args_list == [call(0), call(1)]
+    assert "Device 0 Address=Demo" in caplog.text and "Device 1 Address=USB" in caplog.text
+    assert caplog.messages[-2:] == ["Format = Y8", "Resolution = Full"]
+    assert stream.Resolution.RawValue == 42
+    stream.Resolution.EnumSet.Item.assert_called_once_with(1)
+    nikon.client.GetEvents.assert_called_once_with(device, nikon, interface=3)
+    nikon.start()
+    with nikon.edit():
+        assert nikon.lock_depth == 2
+    assert nikon.lock_depth == 1
+    nikon.disconnect()
+    assert nikon.lock_depth == 0
+    assert (stream.Format.RawValue, stream.Resolution.RawValue) == (7, 8)
+    assert trace.mock_calls == [
+        call.connect(), call.pump(.5), call.lock(5000), call.unlock(),
+        call.lock(5000), call.start(2), call.lock(5000), call.unlock(),
+        call.stop(), call.pump(.5), call.unlock(), call.lock(5000), call.unlock(),
+        call.pump(.5), call.disconnect(), call.pump(.5), call.unsubscribe()]
+
+
+def test_failed_restore_releases_remaining_locks(nikon, caplog):
+    nikon.live = False
+    nikon.device = device = Mock()
+    nikon.events = None
+    nikon.original = (3, 4)
+    nikon.pump = Mock()
+    nikon.lock()
+    nikon.lock()
+    nikon._set_stream = Mock(side_effect=[RuntimeError("bad format"), None])
+    nikon.disconnect()
+    assert "bad format" in caplog.text
+    assert nikon._set_stream.call_count == 2
+    assert nikon.ctrl.UnlockDevice.call_count == 3 and nikon.lock_depth == 0
+    device.Disconnect.assert_called_once()
+
+
+def test_snapshot_lock_order(nikon):
+    from unittest.mock import call
+    trace = Mock()
+    trace.attach_mock(nikon.ctrl, "ctrl")
+    trace.attach_mock(nikon.stream, "stream")
+    nikon.stream.ReadBuffer.return_value = (PIXELS, "x" * (PIXELS // 2))
+    nikon.snapshot(8)
+    assert trace.mock_calls == [
+        call.ctrl.LockDevice(5000), call.ctrl.UnlockDevice(),
+        call.ctrl.LockDevice(5000), call.stream.Snapshot(1), call.stream.ReadBuffer(),
+        call.ctrl.UnlockDevice()]
+
+
+def test_buffer_variants():
+    from types import SimpleNamespace as Obj
+    for value in (b"ab", Obj(value=b"ab"), "扡", (0, Obj(value="扡")), (b"ab", b"cd", 2)):
+        assert decode_buffer(value, 2) == b"ab"
+    with pytest.raises(ValueError, match="incomplete"):
+        decode_buffer((1, b"ab"), 2)
+
+
+def test_simulated_sdk_boundary():
+    from lda.hardware.cameras.direct_camera.simulated_backend import Simulated
+    camera = Simulated(Mock())
+    values = camera.Resolution.EnumSet
+    assert values.Count.value == 1 and values.Item(1)[0].RawValue.value == 1
+    length, text = camera.ReadBuffer()
+    assert length == PIXELS and isinstance(text, str)
+    camera.OnNewImage = Mock(wraps=camera.OnNewImage)
+    camera.start()
+    camera.pump()
+    camera.OnNewImage.assert_called_once_with(None, 0, 1)
+    camera.publish.assert_called_once()
+
+
+def test_shutter_table():
+    labels = ("4000 3000 2000 1500 1000 700 500 350 250 180 125 90 60 40 30 20 15 10 7 6 "
+              "4 3 2 1.5 1s 1.5s 2s 3s 4s 6s 8s 12s 15s 20s 30s 45s 60s 90s 120s 180s "
+              "240s 360s 480s 600s").split()
+    expected = [
+        .25, 1/3, .5, 2/3, 1, 10/7, 2, 20/7, 4, 50/9, 8, 100/9, 50/3, 25, 100/3,
+        50, 200/3, 100, 1000/7, 500/3, 250, 1000/3, 500, 2000/3, 1000, 1500, 2000,
+        3000, 4000, 6000, 8000, 12000, 15000, 20000, 30000, 45000, 60000, 90000,
+        120000, 180000, 240000, 360000, 480000, 600000]
+    actual = [milliseconds(label) for label in labels]
+    assert len(actual) == 44
+    assert actual == pytest.approx(expected)
+    assert all(a < b for a, b in zip(actual, actual[1:]))
+    for raw, label, ms in zip(range(43, -1, -1), labels, actual):
+        print(f"| {raw} | {label} | {ms:.9g} |")
+    assert milliseconds("500 us") == .5
+
+
+def test_shutter_selection(nikon):
+    from types import SimpleNamespace as Obj
+    choices = [Obj(DisplayString=label, RawValue=Obj(value=raw))
+               for label, raw in [("60", 31), ("40", 30), ("30", 29)]]
+    nikon.exposure = Mock()
+    value = nikon.exposure.Time
+    value.EnumSet = Obj(Count=Obj(value=3), Item=lambda i: (choices[i-1],))
+    nikon.info = Mock()
+    nikon.set_exposure(24)
+    assert value.RawValue == 30
