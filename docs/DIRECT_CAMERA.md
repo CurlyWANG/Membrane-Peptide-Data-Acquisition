@@ -1,6 +1,16 @@
-# Nikon DS-U2 相机直连（2a）
+# Nikon DS-U2 相机直连（2a / 2b）
 
-本阶段提供独立诊断和 Python 客户端。LDA 界面仍沿用 NIS 窗口抓取。相机直连需要 Windows、已安装并注册的 Nikon DS-U2 SDK、64 位 Python 和项目的 Windows 依赖。一次只运行一个客户端。**先退出 NIS，直至释放完成都不要重新打开。**
+Microscope 默认使用相机直连，保留 NIS 窗口抓取作为备用。相机直连需要 Windows、已安装并注册的 Nikon DS-U2 SDK、64 位 Python 和项目的 Windows 依赖。一次只运行一个客户端。**先退出 NIS，直至释放完成都不要重新打开。**
+
+## Microscope 面板
+
+在 Microscope 菜单的“画面来源”切换来源，本机分别记住来源及两个框选区域。非 Windows 或缺 SDK 时直连置灰。仿真配置直接使用仿真后端，不访问相机或检查系统进程。
+
+只有按下 Camera Live 才连接。若 NIS 正在运行，先关闭 NIS 再重试，或选“改用 NIS 窗口”后按 NIS Live。已有 DsU2.exe 时核对 PID 和占用者，取消则不连接。同意后程序再次检查 NIS 和 PID，仅结束确认过的服务。关闭 Live 或切换来源后等待“相机已释放，可以打开 NIS”。关闭 LDA 时给相机最多 4 秒，超时强制结束相机子进程；若清理未完成，重新使用前检查 DsU2.exe。
+
+曝光、增益和 Auto 使用设备回读，修改直接写入相机，不写 LDA 设置，释放时不恢复。输入曝光毫秒值会切到手动模式。若曝光值无法解析，保留原文。录像期间禁用三个控件。Record 保存原尺寸 Y8 框选区域，经独立进程编码成 MP4。帧周期暂按曝光加 45 ms 估算；无数值时用录像前有效帧的到达时间差除以帧号差估算。开始录像后固定周期，跳号保留时间间隔。Auto 变化及实际设备读出延迟可能使时长有偏差。详见[录像事件](DATA_FORMAT.md#direct-camera-video-events)。
+
+界面通过 `lda.ui.camera_feed.camera_feed()` 共享一个 CameraFeed。控制线程串行执行连接、参数设置及释放，Qt 主线程接收 `changed`，通过 `latest_frame()` 取得独立的像素、帧号和单调时钟到达时间。第二个消费者应复用该实例。面板的 `pause_drawing(message)` 只暂停绘制，调用 `pause_drawing()` 恢复。心跳超时或子进程退出会结束预览并报告错误，可再次按 Live。
 
 ## 诊断
 
@@ -39,7 +49,7 @@ python -m lda.hardware.cameras.direct_camera --check --auto
 
 SDK 会另起占用相机的 DsU2.exe。强制结束 Python 子进程后服务仍可能存在。`guard.py` 在连接前检查进程名（忽略大小写，完整匹配 `^nis_[a-z0-9]+\.exe$`）及标题包含 NIS-Elements 的可见窗口，任一命中即拒绝。NisSrv.exe、nisds.exe、nisvcloc.exe 不匹配。检查只反映当时状态。
 
-- 连接前已有的 DsU2.exe PID 记为 baseline，只报告，留给操作者确认。
+- 独立诊断将连接前已有的 DsU2.exe PID 记为 baseline，只报告。面板另有上述确认流程。
 - 正常释放最多等 10 秒让新增服务自行退出。仍存在时若 NIS 在运行就保留，否则核实可执行文件名再结束。
 - 卡死时强制结束子进程，立即清理新增服务，即使 NIS 已启动也执行。新增 PID 依据基线差集判断，不能区分期间由其他程序启动的同名服务。
 - 查看 `cleanup` 的 baseline、terminated、retained 或 error。进程路径无法核实时不结束。主进程自身被强制结束时无法保证执行清理。

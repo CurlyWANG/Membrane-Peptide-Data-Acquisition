@@ -39,13 +39,13 @@ class Ring:
             self.sequence += 1
             HEADER.pack_into(self.memory.buf, offset, self.sequence, number, arrival, WIDTH, HEIGHT)
 
-    def latest(self):
+    def latest(self, after_sequence=0):
         candidates = []
         for slot, lock in enumerate(self.locks):
             if lock.acquire(False):
                 try:
                     seq = HEADER.unpack_from(self.memory.buf, slot * STRIDE)[0]
-                    if seq:
+                    if seq > after_sequence:
                         candidates.append((seq, slot))
                 finally:
                     lock.release()

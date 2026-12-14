@@ -17,7 +17,7 @@ class Simulated:
 
     def info(self):
         return dict(model="Simulated", resolution="1280x1024", format="Y8",
-                    mode="Auto" if self.auto else "Manual", exposure_ms=self.ms,
+                    auto_available=True, auto=self.auto, mode="Auto" if self.auto else "Manual", exposure_ms=self.ms,
                     exposure_range=[1, 5000], gain=self.gain, gain_range=[0, 4])
 
     def connect(self):

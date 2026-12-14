@@ -187,7 +187,14 @@ class Nikon:
             exposure_ms = milliseconds(display)
         except (ValueError, ZeroDivisionError):
             exposure_ms = None
-        return dict(model=self.param(self.ctrl.Model).DisplayString,
+        mode = self.param(self.exposure.Mode)
+        try:
+            auto = self.symbol("ExposureAuto")
+            available = any(raw == auto for _, raw in options(mode))
+            enabled = mode.RawValue == auto
+        except Exception:
+            available = enabled = False
+        return dict(auto_available=available, auto=enabled, model=self.param(self.ctrl.Model).DisplayString,
                     resolution=self.param(self.stream.Resolution).DisplayString,
                     format=self.param(self.stream.Format).DisplayString,
                     mode=self.param(self.exposure.Mode).DisplayString,

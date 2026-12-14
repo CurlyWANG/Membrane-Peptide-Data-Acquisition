@@ -32,6 +32,7 @@ class DirectCameraClient:
         self.state = "closed"
         self.last_error = ""
         self.cleanup_report = {}
+        self._aborted = threading.Event()
         self._control = threading.RLock()
         self._memory = threading.Lock()
         self._ids = itertools.count()
@@ -41,11 +42,14 @@ class DirectCameraClient:
         with self._control:
             if self._process:
                 raise RuntimeError("already connected")
+            self._aborted.clear()
             self.last_error = ""
             self.cleanup_report = {}
             try:
                 if self.guard:
                     self.guard.prepare()
+                if self._aborted.is_set():
+                    raise RuntimeError("camera connection cancelled")
                 context = mp.get_context("spawn")
                 locks = [context.Lock() for _ in range(SLOTS)]
                 self._ring = Ring(locks)
@@ -59,6 +63,9 @@ class DirectCameraClient:
                         try:
                             process.start()
                             self._process = process
+                            if self._aborted.is_set():
+                                process.kill()
+                                raise InterruptedError("camera connection cancelled")
                         finally:
                             if previous is None:
                                 del os.environ["PYTHONUTF8"]
@@ -154,6 +161,13 @@ class DirectCameraClient:
             except Exception as exc:
                 self.cleanup_report = {"error": repr(exc)}
 
+    def abort(self):
+        """Exit deadline expired. Unblock control I/O so its owner can finish cleanup."""
+        self._aborted.set()
+        process = self._process
+        if process and process.is_alive():
+            process.kill()
+
     def release(self):
         with self._control:
             if self._process:
@@ -170,9 +184,9 @@ class DirectCameraClient:
                     self._finish(False)
             return self.cleanup_report
 
-    def latest_frame(self):
+    def latest_frame(self, after_sequence=0):
         with self._memory:
-            return self._ring.latest() if self._ring else None
+            return self._ring.latest(after_sequence) if self._ring else None
 
     def start_live(self):
         with self._control:

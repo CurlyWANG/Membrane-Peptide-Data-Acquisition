@@ -577,9 +577,11 @@ class MainWindow(QMainWindow):
         stage.body.addWidget(self.measure.sicm_timing)
         stage.body.addStretch()
         grid.addWidget(stage, 1, 0)
-        camera = Card("Microscope · NIS-Elements")
-        button = self.microscope.device_menu
-        button.setMaximumSize(16777215, 16777215)
+        camera = Card("Microscope")
+        button = QToolButton()
+        button.setPopupMode(QToolButton.InstantPopup)
+        button.setIcon(self.microscope.device_menu.icon())
+        button.setMenu(self.microscope.device_menu.menu())
         button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         button.setText("Live preview area and photo options…")
         button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -1070,7 +1072,9 @@ class MainWindow(QMainWindow):
                 return
             self.ws.profile.save(paths.hardware_dir() / "current.json")
             if old_sim != self.ws.profile.simulated:
+                self.microscope.detach_live()
                 self.settings.setValue(f"data/root_{'sim' if old_sim else 'real'}", str(self.ws.experiment.data_root))
+                self.microscope.select_source(self.microscope.direct, persist=False)
                 key = "sim" if self.ws.profile.simulated else "real"
                 root = self.settings.value(f"data/root_{key}") or str(paths.default_data_root(self.ws.profile.simulated))
                 self.ws.experiment.data_root = Path(root)
@@ -1371,7 +1375,7 @@ class MainWindow(QMainWindow):
         if self.devices.isVisible():
             self.camera_source.setText(str(self.microscope.watcher.folder or ""))
             self.camera_archive.setText(str(ws.experiment.media_index().parent))
-        self.st["camera"].setText(f"NIS · {self.microscope.status.text()}")
+        self.st["camera"].setText(f"{'Camera' if self.microscope.direct else 'NIS'} · {self.microscope.status.text()}")
         self.st["rate"].setText(f"{p.sample_rate/1000:g} kS/s")
         backlog = ws.acquisition.stats.get("input_backlog", 0) if mon else 0
         self.st["buf"].setText(f"Buffer: {backlog / p.sample_rate:.2f} s ({backlog:,} samples)")

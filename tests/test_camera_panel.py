@@ -1,0 +1,222 @@
+import json
+import struct
+import time
+
+import pytest
+from PySide6.QtCore import QRect, QSettings, QTimer
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+
+from lda.core.workstation import Workstation
+from lda.hardware.cameras.direct_camera.client import DirectCameraClient
+from lda.hardware.config import default_profile
+from lda.storage.report_files import journal_dir
+from lda.ui.camera_feed import InteractiveGuard, guard, camera_feed
+from lda.ui.panels.microscope import MicroscopePanel
+from lda.ui.theme import Theme
+
+
+def until(condition, timeout=15):
+    end = time.monotonic() + timeout
+    while not condition():
+        QApplication.processEvents()
+        time.sleep(.005)
+        assert time.monotonic() < end
+
+
+@pytest.fixture
+def panel(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    settings = QSettings(str(tmp_path / "camera.ini"), QSettings.IniFormat)
+    p = MicroscopePanel(ws, Theme("light"), settings)
+    p.show()
+    app.processEvents()
+    yield p
+    p.shutdown()
+    p.close()
+    p.deleteLater()
+    ws.shutdown()
+
+
+def test_live(panel, monkeypatch):
+    p = panel
+    assert p.feed is camera_feed() and p.feed.client is None
+    assert p.live.text() == "Camera Live"
+    ticks, released = [], []
+    connect, release = DirectCameraClient.connect, DirectCameraClient.release
+
+    def slow(client):
+        time.sleep(.25)
+        assert ticks
+        return connect(client)
+
+    monkeypatch.setattr(DirectCameraClient, "connect", slow)
+    monkeypatch.setattr(DirectCameraClient, "release", lambda c: released.append(c) or release(c))
+    QTimer.singleShot(50, lambda: ticks.append(True))
+    p.live.click()
+    until(lambda: p.full_frame is not None)
+    assert 0 <= time.monotonic_ns() - p.feed.latest_frame().arrival_ns < 1000000000
+    assert "ms" in p.status.text()
+    n = p.frame_number
+    p.pause_drawing("Other view")
+    until(lambda: p.frame_number > n)
+    assert p.view.text() == "Other view"
+    p.pause_drawing()
+    assert not p.view.pixmap().isNull()
+    for field, key, value in [(p.exposure, "exposure_ms", 55), (p.gain, "gain", 2)]:
+        field.setText(str(value))
+        field.setModified(True)
+        field.editingFinished.emit()
+        until(lambda: p.feed.info[key] == value)
+    p.auto.click()
+    until(lambda: p.feed.info["auto"])
+    assert p.feed.info["exposure_ms"] == 20
+    assert not any("gain" in k.lower() or "exposure" in k.lower() for k in p.settings.allKeys())
+    p.live.click()
+    until(lambda: p.feed.state == "idle")
+    assert len(released) == 1
+    p.live.click()
+    until(lambda: p.full_frame is not None)
+    crop = QRect(12, 18, 320, 240)
+    monkeypatch.setattr("lda.ui.dialogs.nis_region.select_region", lambda *_: crop)
+    p.choose_region()
+    p.nis_action.trigger()
+    until(lambda: p.feed.state == "idle")
+    assert len(released) == 2
+    assert p.region is None and p.camera_controls.isHidden() and p.live.text() == "NIS Live"
+    assert p.settings.value("camera/source") == "nis"
+    p.direct_action.trigger()
+    assert p.region == crop and p.feed.client is None
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_camera_movie(panel, monkeypatch, invalid):
+    p = panel
+    if invalid:
+        monkeypatch.setattr("lda.ui.camera_feed.DirectCameraClient",
+                            lambda *_: DirectCameraClient("simulated", fault="invalid"))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("camera", True))
+    p.live.click()
+    until(lambda: p.video_button.isEnabled())
+    p.region, p.region_size = QRect(20, 20, 320, 240), p.full_frame.size()
+    p.video_button.click()
+    movie = p.movie
+    assert all(not field.isEnabled() for field in (p.exposure, p.gain, p.auto))
+    until(lambda: movie.count >= 15)
+    intervals = p.frame_number - p.first_number
+    if invalid:
+        assert intervals >= 2 * (movie.count - 1)
+    p.video_button.click()
+    assert p.camera_controls.isEnabled()
+    until(lambda: not p.finishing)
+    assert movie.size == p.region.size()
+    assert movie.frames_written == movie.count
+    data = movie.path.read_bytes()
+    # Qt writes a single video track. Read sample count and media duration from MP4 boxes.
+    assert struct.unpack_from(">I", data, data.index(b"stsz")+12)[0] == movie.count
+    offset = data.index(b"mdhd")
+    scale, duration = struct.unpack_from(">II", data, offset+16)
+    # Qt extends the last sample by the previous interval. Check the actual last PTS.
+    table = data.index(b"stts")
+    entries = struct.unpack_from(">I", data, table+8)[0]
+    last_delta = struct.unpack_from(">I", data, table+8+8*entries)[0]
+    assert (duration - last_delta) / scale == pytest.approx(intervals*.085, abs=.001)
+    events = [json.loads(line) for line in
+              (journal_dir(p.ws.experiment.folder()) / "events.jsonl").read_text().splitlines()]
+    for kind in ("Video started", "Video saved"):
+        event = next(e for e in events if e["type"] == kind)
+        assert event["source"] == "camera-direct" and event["gain"] == 1 and event["exposure_ms"] == 40
+
+
+def test_nis_refusal(panel, monkeypatch):
+    monkeypatch.setattr(guard, "nis_running", lambda: True)
+    monkeypatch.setattr(DirectCameraClient, "connect", lambda _: InteractiveGuard(set()).prepare())
+    seen = []
+
+    def switch(box):
+        seen.append(box.text())
+        next(b for b in box.buttons() if b.text() == "改用 NIS 窗口").click()
+
+    monkeypatch.setattr(QMessageBox, "exec", switch)
+    panel.live.click()
+    until(lambda: not panel.direct)
+    assert seen == ["请先关闭 NIS"] and panel.feed.client is None
+
+
+def test_existing_service(panel, monkeypatch):
+    services = {123}
+    monkeypatch.setattr(guard, "nis_running", lambda: False)
+    monkeypatch.setattr(guard, "services", lambda: services.copy())
+    monkeypatch.setattr(guard, "terminate", services.remove)
+    monkeypatch.setattr("lda.ui.camera_feed.DirectCameraClient",
+                        lambda *_: DirectCameraClient("simulated", guard=InteractiveGuard(set())))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
+    panel.live.click()
+    until(lambda: panel.feed.state == "idle")
+    assert services == {123}
+    InteractiveGuard({123}).prepare()
+    assert not services
+
+
+def test_camera_crash_reconnect(panel):
+    panel.ws.start_monitoring()
+    panel.live.click()
+    until(lambda: panel.full_frame is not None)
+    panel.feed.client.abort()
+    until(lambda: not panel.direct_active)
+    assert panel.status.text() == "Idle" and panel.view.text()
+    assert panel.ws.monitoring and panel.ws.acquisition.error is None
+    panel.live.click()
+    until(lambda: panel.full_frame is not None)
+
+
+def test_invalid_and_skipped_numbers(panel, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtGui import QImage
+    import numpy as np
+
+    p = panel
+    info = dict(exposure_ms=None, exposure_display="Auto (camera)", gain=None)
+    p._readback(info)
+    assert p.exposure.text() == "Auto (camera)" and p.auto.isHidden()
+    assert not p.gain.isEnabled()
+    monkeypatch.setattr(p.feed, "info", info)
+    frame = SimpleNamespace(number=100, arrival_ns=time.monotonic_ns(), pixels=np.zeros((8, 8), np.uint8),
+                            width=8, height=8)
+    monkeypatch.setattr(p.feed, "latest_frame", lambda: frame)
+    p.frame_number = None
+    p._camera_frame()
+    frame.number += 1
+    frame.arrival_ns += 85000000
+    p._camera_frame()
+    assert p.period_ms == 85
+    sent = []
+
+    def append(image, timestamp):
+        assert image.format() == QImage.Format_Grayscale8
+        sent.append(timestamp)
+        p.movie.count += 1
+
+    p.first_number = None
+    p.movie = SimpleNamespace(count=0, append=append)
+    try:
+        for number in (102, 102, -1, 104, 107):
+            frame.number = number
+            frame.arrival_ns += 3000000
+            p._camera_frame()
+        assert sent == [0, 170000, 425000]
+    finally:
+        p.movie = None
+
+
+def test_shutdown_deadline(panel, monkeypatch):
+    monkeypatch.setattr("lda.ui.camera_feed.DirectCameraClient",
+                        lambda *_: DirectCameraClient("simulated", fault="hang"))
+    panel.live.click()
+    until(lambda: panel.feed.state == "live")
+    process = panel.feed.client._process
+    start = time.monotonic()
+    assert not panel.feed.shutdown(.15)
+    assert time.monotonic() - start < 1
+    until(lambda: panel.feed.state == "idle")
+    assert not process.is_alive()

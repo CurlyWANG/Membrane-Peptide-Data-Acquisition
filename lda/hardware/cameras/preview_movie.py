@@ -29,8 +29,9 @@ def movie_path(directory: Path, name: str) -> Path:
 
 
 class PreviewMovie:
-    def __init__(self, path: Path, worker=None):
+    def __init__(self, path: Path, worker=None, *, fps=FPS):
         self.path = path
+        self.metadata = {}
         self.worker = worker or shared_worker()
         self.id = uuid.uuid4().hex
         self.state = "starting"          # starting | recording | stopping | done | failed
@@ -48,7 +49,7 @@ class PreviewMovie:
         try:
             self.worker.ensure()
             self.worker.register(self)
-            if not self.worker.send(("start", self.id, str(path), FPS)):
+            if not self.worker.send(("start", self.id, str(path), fps)):
                 raise RuntimeError("The video encoder process is not responding.")
         except Exception:
             self._discard_empty()
@@ -75,7 +76,7 @@ class PreviewMovie:
             raise RuntimeError(self.error)
 
     # ------------------------------------------------------------------ UI calls
-    def append(self, image):
+    def append(self, image, timestamp_us=None):
         self._update()
         if self.state != "recording":
             self.dropped += 1
@@ -89,7 +90,7 @@ class PreviewMovie:
             self._t0 = now
         data = bytes(image.constBits())  # one copy of the displayed region; the worker owns it after this
         msg = ("frame", self.id, image.width(), image.height(), image.bytesPerLine(), int(image.format().value),
-               data, int((now - self._t0) * 1_000_000))
+               data, timestamp_us if timestamp_us is not None else int((now - self._t0) * 1_000_000))
         if self.worker.send(msg, drop=True):
             self.count += 1
         else:

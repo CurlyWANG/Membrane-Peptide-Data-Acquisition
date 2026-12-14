@@ -494,3 +494,17 @@ def test_strip_padding_uses_the_current_action_once(window):
     QTest.mouseClick(w.record_b, Qt.LeftButton)
     assert record.count() == 2
     w.stop_all()
+
+
+@pytest.mark.parametrize("size", [(1536, 824), (1920, 1040)])
+def test_direct_camera_card(window, size):
+    app, w = window
+    w.resize(*size)
+    p = w.microscope
+    p._readback(dict(exposure_ms=40, gain=1, auto_available=True))
+    settle(app)
+    for field in (p.live, p.video_button, p.exposure, p.gain, p.auto, p.view, p.note):
+        assert field.isVisible()
+        assert p.rect().contains(field.rect().translated(field.mapTo(p, QPoint())))
+    assert p.view.height() >= 42
+    assert w.experiment_scroll.horizontalScrollBar().maximum() == 0
