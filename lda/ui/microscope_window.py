@@ -1,11 +1,13 @@
 """Temporary second view of the panel's live image and the main DAQ display."""
 import time
+from html import escape
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QPainter, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
+from PySide6.QtWidgets import (QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QProgressBar, QPushButton,
                                QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from ..analysis.decimate import minmax
@@ -18,8 +20,17 @@ def default_rect(area):
     return QRect(area.right() - width - 17, area.top() + 34, width, area.height() - 46)
 
 
-def button(row, title, action):
-    widget = QToolButton(text=title)
+def card(parent):
+    widget = QWidget(objectName="stripCard")
+    parent.addWidget(widget)
+    layout = QVBoxLayout(widget)
+    layout.setContentsMargins(9, 6, 9, 6)
+    layout.setSpacing(4)
+    return layout
+
+
+def button(row, title, action, style=None):
+    widget = QPushButton(title, objectName=style) if style else QToolButton(text=title, objectName="chip")
     widget.clicked.connect(action)
     row.addWidget(widget)
     return widget
@@ -102,75 +113,95 @@ class MicroscopeWindow(QWidget):
         self.settings = p.settings
         self.setMinimumSize(760, 460)
         QShortcut("Esc", self, activated=self.close)
+        self.changing_pin = False
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 7, 8, 5)
+        header = card(layout)
         top = QHBoxLayout()
-        layout.addLayout(top)
+        header.addLayout(top)
         self.context = flexible(top)
         self.context.setTextFormat(Qt.PlainText)
         self.pin = button(top, "On top", self.change_pin)
         self.pin.setCheckable(True)
         self.pin.setChecked(True)
         self.close_button = button(top, "Close (F8 / Esc)", self.close)
-        stop = button(top, "Stop all (F12)", main.stop_all)
-        stop.setStyleSheet(f"color:white; background:{main.theme['rec']}; padding:5px")
+        button(top, "Stop all (F12)", main.stop_all, "stopAll")
         state = QHBoxLayout()
-        layout.addLayout(state)
+        header.addLayout(state)
         self.output = flexible(state)
         self.protocol = flexible(state)
         state.setStretch(0, 3)
         state.setStretch(1, 2)
         body = QHBoxLayout()
         layout.addLayout(body, 1)
-        left = QVBoxLayout()
-        body.addLayout(left, 1)
-        actions = QHBoxLayout()
-        left.addLayout(actions)
-        self.live = button(actions, "Camera Live", lambda: self.invoke(p.live))
-        self.live.setCheckable(True)
-        self.status = flexible(actions)
-        self.snapshot = button(actions, "Snapshot (F7)", lambda: self.invoke(p.snapshot_button))
-        self.record = button(actions, "Record", self.toggle_movie)
+        left = card(body)
+        body.setStretch(0, 1)
+        self.control_grid = QGridLayout()
+        left.addLayout(self.control_grid)
+        self.actions = QWidget()
+        actions = QHBoxLayout(self.actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        self.snapshot = button(actions, "Snapshot (F7)", lambda: self.invoke(p.snapshot_button), "primary")
+        self.record = button(actions, "Record", self.toggle_movie, "stopAll")
         controls = QHBoxLayout()
-        left.addLayout(controls)
-        self.exposure = self.editor(controls, "Exp ms", p.exposure, 1)
-        self.fps = QLabel()
+        self.control_grid.addLayout(controls, 0, 0)
+        self.live = button(controls, "Live", lambda: self.invoke(p.live), "monitor")
+        self.live.setCheckable(True)
+        self.exposure = self.editor(controls, "Exp ms", p.exposure, 58)
+        self.fps = QLabel(objectName="muted")
         controls.addWidget(self.fps)
-        self.gain = self.editor(controls, "Gain", p.gain, 4)
+        self.gain = self.editor(controls, "Gain", p.gain, 92)
         self.auto = QCheckBox("Auto")
         self.auto.clicked.connect(lambda: self.invoke(p.auto))
         controls.addWidget(self.auto)
+        controls.addStretch()
+        self.control_grid.setColumnStretch(0, 1)
         self.canvas = Canvas()
         left.addWidget(self.canvas, 1)
         tools = QHBoxLayout()
         left.addLayout(tools)
-        button(tools, "Fit", lambda: self.canvas.set_zoom(0.))
-        button(tools, "1:1", lambda: self.canvas.set_zoom(1.))
-        button(tools, "+", lambda: self.canvas.magnify(1.2))
-        button(tools, "−", lambda: self.canvas.magnify(1 / 1.2))
-        cross = QCheckBox("Crosshair", checked=True)
-        cross.toggled.connect(self.crosshair)
-        tools.addWidget(cross)
-        self.focus = QProgressBar()
+        self.fit = button(tools, "Fit", lambda: self.canvas.set_zoom(0.))
+        self.actual = button(tools, "1:1", lambda: self.canvas.set_zoom(1.))
+        self.plus = button(tools, "+", lambda: self.canvas.magnify(1.2))
+        self.minus = button(tools, "−", lambda: self.canvas.magnify(1 / 1.2))
+        self.cross = QCheckBox("Crosshair", checked=True)
+        self.cross.toggled.connect(self.crosshair)
+        tools.addWidget(self.cross)
+        tools.addStretch()
+        tools.addWidget(QLabel("Focus", objectName="muted"))
+        self.focus = QProgressBar(textVisible=False)
         self.focus.setRange(0, 1000)
-        tools.addWidget(self.focus, 1)
-        left.addWidget(QLabel("Turn the focus knob manually for a peak. LDA does not control focus."))
+        self.focus.setFixedHeight(4)
+        self.focus.setMaximumWidth(110)
+        self.focus.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        tools.addWidget(self.focus, 2)
+        self.focus_value = QLabel("0.000", objectName="cardTitle")
+        self.focus_value.setAccessibleName("Focus score")
+        self.focus_value.setMinimumWidth(self.focus_value.sizeHint().width())
+        tools.addWidget(self.focus_value)
         self.build_current(body)
+        footer = QHBoxLayout()
+        layout.addLayout(footer)
+        self.status = flexible(footer)
+        self.status.setObjectName("caption")
+        footer.addWidget(QLabel("F8 / Esc / × only hide this window. Live, recording and the camera connection continue.",
+                                objectName="caption"))
         self.canvas.set_zoom(self.settings.value(KEY + "zoom", 0., type=float))
         self.collapse(self.settings.value(KEY + "compact", False, type=bool))
         p.source_changed.connect(self.source_changed)
         self.last_plot = None
-        self.unit = None
         self.subscribed = False
         self.subscriptions = [(p.camera_timer.timeout, self.frame),
                               (main.plot_timer.timeout, self.plot)]
 
-    def editor(self, row, title, source, stretch):
+    def editor(self, row, title, source, width):
         row.addWidget(QLabel(title))
         field = QLineEdit()
         field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         field.setMinimumWidth(42)
         field.setAccessibleName(title)
-        row.addWidget(field, stretch)
+        field.setMaximumWidth(width)
+        row.addWidget(field, 1 if source is self.panel.exposure else 3)
 
         def commit():
             if field.isModified() and source.isEnabled():
@@ -197,33 +228,92 @@ class MicroscopeWindow(QWidget):
         body.addWidget(self.side)
         column = QVBoxLayout(self.side)
         column.setContentsMargins(0, 0, 0, 0)
-        self.fold = button(column, "Collapse", lambda: self.collapse(not self.compact))
+        readings = card(column)
+        heading = QHBoxLayout()
+        readings.addLayout(heading)
+        self.reading_title = QLabel("Readings", objectName="cardTitle")
+        heading.addWidget(self.reading_title)
+        heading.addStretch()
+        self.fold = button(heading, "Collapse", lambda: self.collapse(not self.compact))
+        grid = QGridLayout()
+        grid.setVerticalSpacing(2)
+        readings.addLayout(grid)
         self.readings = {}
-        for key, title in (("i", "I"), ("r", "R"), ("cmd", "Cmd"), ("n", "RMS"), ("g", "G"),
-                           ("Motor Z", "Motor Z"), ("Piezo Z", "Piezo Z")):
+        for index, (key, title) in enumerate((
+                ("r", "Resistance"), ("i", "Current"), ("cmd", "Cmd · not membrane voltage"),
+                ("n", "RMS noise"), ("Motor Z", "Motor Z"), ("g", "Conductance"), ("Piezo Z", "Piezo Z"))):
+            caption = QLabel(title, objectName="caption")
+            caption.setToolTip(title)
+            caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             line = QLabel()
-            line.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            self.readings[key] = (line, title)
-            column.addWidget(line)
-            if key == "cmd":
-                self.warning = QLabel("Cmd is not membrane voltage.")
-                column.addWidget(self.warning)
+            line.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            line.setTextFormat(Qt.RichText)
+            color = {"i": "trace_i", "cmd": "trace_v"}.get(key, "text")
+            line.setStyleSheet(f"color: {self.main.theme[color]}")
+            self.readings[key] = line, caption
+            row, col = divmod(index, 2)
+            grid.addWidget(caption, row * 2, col)
+            grid.addWidget(line, row * 2 + 1, col)
+            grid.setColumnStretch(col, 1)
+        self.chart = card(column)
+        column.setStretch(1, 1)
+        title = QHBoxLayout()
+        self.chart.addLayout(title)
+        channel = self.main.measure.cur
+        self.unit = channel.unit if channel else "pA"
+        self.plot_title = QLabel(f"Live current I ({self.unit}) · last 5 s", objectName="cardTitle")
+        title.addWidget(self.plot_title, 1)
+        self.fit_y = button(title, "Fit Y", self.fit_current)
         self.plot_widget = pg.PlotWidget(background=self.main.theme["plot_bg"])
-        self.plot_widget.setMouseEnabled(x=False, y=False)
+        self.plot_widget.setMouseEnabled(x=False, y=True)
         self.plot_widget.hideButtons()
-        self.plot_widget.setLabel("bottom", "Time", units="s")
+        self.plot_widget.setXRange(-5, 0, padding=0)
+        self.plot_widget.showGrid(y=True, alpha=.12)
+        for axis in ("left", "bottom"):
+            self.plot_widget.getAxis(axis).setTextPen(self.main.theme["plot_fg"])
         self.curve = self.plot_widget.plot(pen=self.main.theme["trace_i"])
-        column.addWidget(self.plot_widget, 1)
-        column.setAlignment(Qt.AlignTop)
+        self.chart.addWidget(self.plot_widget, 1)
+        self.help = card(column)
+        self.help.addWidget(QLabel("Manual focus", objectName="cardTitle"))
+        self.large_focus = QLabel("—")
+        self.large_focus.setStyleSheet("font-size: 26px; font-weight: 600")
+        self.help.addWidget(self.large_focus)
+        hint = "Turn the focus knob by hand to find the peak. LDA does not control focus."
+        self.help.addWidget(QLabel(hint, wordWrap=True, objectName="muted"))
+        self.focus_value.setToolTip(hint)
+        self.focus.setToolTip(hint)
+        self.secondary = button(self.help, "Snapshot (F7)", lambda: self.invoke(self.panel.snapshot_button), "primary")
+        column.addStretch()
+
+    def fit_current(self):
+        view = self.plot_widget.getViewBox()
+        view.enableAutoRange(y=True)
+        view.updateAutoRange()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def arrange(self):
+        width = 212 if self.compact else min(460, max(280, self.width() - 752))
+        self.side.setFixedWidth(width)
+        narrow = self.width() - width < 710
+        row, col = (1, 0) if narrow else (0, 1)
+        if self.control_grid.itemAtPosition(row, col) is None:
+            self.control_grid.removeWidget(self.actions)
+            self.control_grid.addWidget(self.actions, row, col, Qt.AlignRight)
+        self.readings["cmd"][1].setText("Cmd · not Vm" if width < 360 else "Cmd · not membrane voltage")
 
     def collapse(self, compact):
         self.compact = compact
-        self.side.setFixedWidth(112 if compact else 260)
-        self.fold.setText("Expand" if compact else "Collapse")
-        self.warning.setVisible(not compact)
-        self.plot_widget.setVisible(not compact)
-        for key, (line, _) in self.readings.items():
+        self.arrange()
+        self.fold.setText("Expand current" if compact else "Collapse current")
+        self.reading_title.setVisible(not compact)
+        self.chart.parentWidget().setVisible(not compact)
+        self.help.parentWidget().setVisible(compact)
+        for key, (line, caption) in self.readings.items():
             line.setVisible(not compact or key in ("i", "r"))
+            caption.setVisible(not compact or key in ("i", "r"))
         self.sync()
 
     def plot(self):
@@ -249,7 +339,7 @@ class MicroscopeWindow(QWidget):
         self.plot_widget.setXRange(-5, 0, padding=0)
         if self.unit != m.cur.unit:
             self.unit = m.cur.unit
-            self.plot_widget.setLabel("left", f"I ({self.unit})")
+            self.plot_title.setText(f"Live current I ({self.unit}) · last 5 s")
 
     def sync(self):
         w, p = self.main, self.panel
@@ -261,11 +351,13 @@ class MicroscopeWindow(QWidget):
         rec = "Recording" if w.record_b.isChecked() else "Idle"
         self.output.setText(f"{monitoring}   ·   {arm} {w.ao_value.text()}   ·   DAQ {rec}")
         self.protocol.setText(w.pill_proto.text())
-        for key, (line, name) in self.readings.items():
+        for key, (line, _) in self.readings.items():
             value = w.ao_value.text() if key == "cmd" else w.measure.rows[key].text()
             if key.endswith(" Z") and (value == "—" or w.ws.recording.stage_trace is None):
                 value = "— Not connected"
-            line.setText(name + ("\n" if self.compact else "     ") + value)
+            number, _, unit = value.partition(" ")
+            line.setText(f'<span style="font-size:17px; font-weight:600">{escape(number)}</span>'
+                         f' <span style="font-size:12px">{escape(unit)}</span>')
             line.setToolTip(value)
         for target, source in ((self.live, p.live), (self.auto, p.auto), (self.record, p.video_button),
                                (self.snapshot, p.snapshot_button), (self.gain, p.gain), (self.exposure, p.exposure)):
@@ -278,6 +370,10 @@ class MicroscopeWindow(QWidget):
                         target.setCursorPosition(0)
             else:
                 target.setChecked(source.isChecked())
+        # Preserve the full gain readback when the camera only gives a step.
+        gain_width = self.gain.fontMetrics().horizontalAdvance(p.gain.text()) + 24
+        self.gain.setMaximumWidth(min(250, max(92, gain_width)))
+        self.secondary.setEnabled(self.snapshot.isEnabled())
         self.record.setText(p.video_button.text())
         self.auto.setVisible(not p.auto.isHidden())
         self.fps.setText(p.fps.text())
@@ -286,7 +382,8 @@ class MicroscopeWindow(QWidget):
         if p.full_frame is None:
             self.canvas.image = None
             self.canvas.overlay.hide()
-            self.focus.setFormat("Focus —")
+            self.focus_value.setText("—")
+            self.large_focus.setText("—")
             self.focus.setValue(0)
             self.canvas.update()
 
@@ -296,12 +393,14 @@ class MicroscopeWindow(QWidget):
             return
         age = max(0, (time.monotonic_ns() - p.arrival_ns) // 1_000_000)
         overlay = self.canvas.overlay
-        overlay.setText(f"#{p.frame_number}   {age} ms")
+        mode = "  ·  1:1 (actual pixels)" if self.canvas.zoom == 1 else ""
+        overlay.setText(f"Direct camera  ·  1280×1024  ·  Frame #{p.frame_number}  ·  Age {age} ms{mode}")
         overlay.adjustSize()
         overlay.show()
         if self.canvas.image is not p.full_frame:
             self.canvas.image = p.full_frame
-            self.focus.setFormat(f"Focus {p.sharpness:.3f}")
+            self.focus_value.setText(f"{p.sharpness:.3f}")
+            self.large_focus.setText(self.focus_value.text())
             self.focus.setValue(round(1000 * p.sharpness))
             self.canvas.update()
 
@@ -310,11 +409,26 @@ class MicroscopeWindow(QWidget):
         self.canvas.update()
 
     def change_pin(self, checked):
-        rect = self.geometry()
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, checked)
-        self.setGeometry(rect)
-        self.show()
-        self.activateWindow()
+        # QWidget.setWindowFlag hides and recreates the top-level widget.
+        # Update the existing native window, then mirror the hint in QWidget
+        # without asking the platform to apply it a second time.
+        rect, focus = self.geometry(), self.focusWidget()
+        hint = Qt.WindowStaysOnTopHint
+        flags = self.windowFlags()
+        self.changing_pin = True
+        try:
+            self.windowHandle().setFlag(hint, checked)
+            self.overrideWindowFlags(flags | hint if checked else flags & ~hint)
+            if self.isHidden():  # Some window managers remap after a flag change.
+                self.show()
+            if self.geometry() != rect:
+                self.setGeometry(rect)
+            if not self.isActiveWindow():
+                self.activateWindow()
+            if focus:
+                focus.setFocus()
+        finally:
+            self.changing_pin = False
 
     def source_changed(self, direct):
         if not direct:
@@ -347,7 +461,7 @@ class MicroscopeWindow(QWidget):
             self.frame()
 
     def hideEvent(self, event):
-        if self.subscribed:
+        if self.subscribed and not self.changing_pin:
             self.subscribed = False
             for signal, callback in self.subscriptions:
                 signal.disconnect(callback)

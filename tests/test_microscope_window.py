@@ -5,7 +5,8 @@ from multiprocessing import get_context
 import numpy as np
 import pytest
 from PIL import Image, ImageFilter
-from PySide6.QtCore import QRect, QSettings, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
+from PySide6.QtGui import QTextDocumentFragment, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QScrollBar
 
@@ -85,6 +86,9 @@ def test_live_window(main, monkeypatch):
     assert movie and not v.gain.isEnabled()
     v.snapshot.click()
     until(lambda: p.recent_photos.count())
+    assert v.isActiveWindow()
+    QTest.keyClick(v, Qt.Key_F7)
+    until(lambda: p.recent_photos.count() == 2)
     QTest.keyClick(v, Qt.Key_Escape)
     until(lambda: main.isActiveWindow())
     assert not v.isVisible() and not p.view.pixmap().isNull()
@@ -98,7 +102,16 @@ def test_live_window(main, monkeypatch):
     p.video_button.click()
     assert p.movie is None
     p.expand.click()
-    v.pin.click()
+    until(v.isActiveWindow)
+    v.close_button.setFocus()
+    assert v.close_button.hasFocus()
+    rect = v.geometry()
+    for checked in (False, True, False):
+        v.pin.click()
+        QApplication.processEvents()
+        assert v.geometry() == rect and v.close_button.hasFocus()
+        assert bool(v.windowHandle().flags() & Qt.WindowStaysOnTopHint) == checked
+        assert bool(v.windowFlags() & Qt.WindowStaysOnTopHint) == checked
     assert v.isVisible() and p.pause_message and not v.windowFlags() & Qt.WindowStaysOnTopHint
     v.hide()
     assert not v.subscribed and p.pause_message is None
@@ -117,6 +130,7 @@ def test_layout_and_source(main, tmp_path):
     p.select_source(True)
     p.expand.click()
     v = main.large_view
+    v.setStyleSheet(main.theme.stylesheet())
     assert v.windowFlags() & Qt.WindowStaysOnTopHint
     p.show_image(tmp_path / "missing.tif")
     assert p.view.text() == p.pause_message
@@ -128,13 +142,15 @@ def test_layout_and_source(main, tmp_path):
             v.collapse(compact)
             QApplication.processEvents()
             assert v.size() == size
-            assert v.rect().contains(v.canvas.geometry())
+            assert v.canvas.parentWidget().rect().contains(v.canvas.geometry())
             assert v.rect().contains(v.side.geometry())
             assert not any(s.isVisible() and s.orientation() == Qt.Horizontal for s in v.findChildren(QScrollBar))
             if not compact:
                 width = v.canvas.width()
             else:
                 assert v.canvas.width() > width
+                assert v.readings["i"][0].y() == v.readings["r"][0].y() < 90
+                assert v.large_focus.isVisible() and not v.plot_widget.isVisible()
     v.setGeometry(10, 45, 770, 500)
     v.canvas.set_zoom(2.)
     v.close()
@@ -143,7 +159,10 @@ def test_layout_and_source(main, tmp_path):
     restored = main.large_view
     assert restored.compact and restored.canvas.zoom == 2
     assert restored.geometry() == QRect(10, 45, 770, 500)
+    restored.fold.click()
+    assert not restored.compact and restored.plot_widget.isVisible()
     restored.close()
+    assert not p.settings.value(KEY + "compact", type=bool)
     p.settings.setValue(KEY + "rect", QRect(-5000, 0, 770, 500))
     main.open_microscope()
     assert restored.geometry() == default_rect(main.screen().availableGeometry())
@@ -166,8 +185,13 @@ def test_keys_and_readings(main, monkeypatch):
     until(lambda: "Recording" in v.output.text())
     assert main.ao_value.text() in v.output.text()
     assert v.protocol.text() == main.pill_proto.text()
-    for key in ("i", "r", "n", "g"):
-        assert main.measure.rows[key].text() in v.readings[key][0].text()
+    for key in ("i", "r", "n", "g", "cmd"):
+        actual = QTextDocumentFragment.fromHtml(v.readings[key][0].text()).toPlainText().strip()
+        source = main.ao_value if key == "cmd" else main.measure.rows[key]
+        assert actual == source.text()
+    v.plot_widget.setYRange(-999, 999)
+    v.fit_y.click()
+    assert v.plot_widget.getViewBox().autoRangeEnabled()[1]
     for key in ("Motor Z", "Piezo Z"):
         assert "Not connected" in v.readings[key][0].text()
     stopped = []
@@ -175,6 +199,46 @@ def test_keys_and_readings(main, monkeypatch):
     monkeypatch.setattr(main.ws, "stop_all", lambda: stopped.append(True) or stop())
     QTest.keyClick(v, Qt.Key_F12)
     assert stopped
+
+
+def test_local_escape_and_view_controls(main):
+    main.open_microscope()
+    v = main.large_view
+    until(v.isActiveWindow)
+    main.activateWindow()
+    until(main.isActiveWindow)
+    QTest.keyClick(main, Qt.Key_Escape)
+    assert v.isVisible()
+    v.activateWindow()
+    until(v.isActiveWindow)
+    v.live.click()
+    until(lambda: v.canvas.image is not None)
+    c = v.canvas
+    assert c.cross
+    v.cross.click()
+    assert not c.cross
+    v.cross.click()
+    assert c.cross
+    v.actual.click()
+    until(lambda: "1:1 (actual pixels)" in c.overlay.text())
+    assert c.scale() == 1 and "1280×1024" in c.overlay.text()
+    v.plus.click()
+    assert c.zoom == 1.2
+    v.minus.click()
+    assert c.zoom == 1
+    center = c.rect().center()
+    event = QWheelEvent(center, c.mapToGlobal(center), QPoint(), QPoint(0, 120),
+                        Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
+    QApplication.sendEvent(c, event)
+    assert c.zoom == 1.2
+    QTest.mousePress(c, Qt.LeftButton, pos=center)
+    QTest.mouseMove(c, center + QPoint(25, 10))
+    QTest.mouseRelease(c, Qt.LeftButton, pos=center + QPoint(25, 10))
+    assert c.offset == QPointF(25, 10)
+    v.fit.click()
+    assert c.zoom == 0 and c.offset.isNull()
+    QTest.keyClick(v, Qt.Key_Escape)
+    assert not v.isVisible()
 
 
 def benchmark():
@@ -196,6 +260,18 @@ def test_focus(main):
     p = main.microscope
     p.live.click()
     until(lambda: p.full_frame is not None)
+    v.setStyleSheet(main.theme.stylesheet())
+    v.collapse(True)
+    QApplication.processEvents()
+    assert v.focus.height() <= 4 and not v.focus.isTextVisible()
+    assert v.focus_value.isVisible() and v.focus_value.height() >= v.focus_value.fontMetrics().height()
+    assert v.focus_value.text() == f"{p.sharpness:.3f}"
+    initial = v.focus_value.text()
+    # Different frames can round to the same value. Feed a known change.
+    p.full_frame = p.full_frame.copy()
+    p.sharpness = .812
+    v.frame()
+    assert v.focus_value.text() == v.large_focus.text() == "0.812" != initial
     start = time.perf_counter()
     for _ in range(100):
         v.canvas.image = None
