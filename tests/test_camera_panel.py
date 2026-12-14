@@ -105,6 +105,9 @@ def test_camera_movie(panel, monkeypatch, invalid):
     p.video_button.click()
     movie = p.movie
     assert all(not field.isEnabled() for field in (p.exposure, p.gain, p.auto))
+    p.snapshot_button.click()
+    until(lambda: p.recent_photos.count() == 1)
+    assert p.movie is movie
     until(lambda: movie.count >= 15)
     intervals = p.frame_number - p.first_number
     if invalid:
@@ -311,3 +314,58 @@ def test_gain_readback(panel):
     assert panel.gain.text() == "档位 2"
     panel._readback(dict(info, gain_multiplier=1.5))
     assert panel.gain.text() == "1.5×（档位 2）"
+
+
+def test_snapshot(panel, monkeypatch):
+    import sqlite3
+    from PIL import Image
+    from lda.reports.experiment import generate_report
+
+    p = panel
+    p.note.setText("test")
+    p.pipette_button.click()
+    p.live.click()
+    until(lambda: p.full_frame is not None)
+    assert p.snapshot_button.isVisible()
+    p.region, p.region_size = QRect(20, 20, 320, 240), p.full_frame.size()
+    frame = p.feed.latest_frame()
+    with monkeypatch.context() as m:
+        m.setattr(p.feed, "latest_frame", lambda: frame)
+        m.setattr(p.feed, "info", dict(p.feed.info, exposure_display="40", exposure_ms=25))
+        m.setattr(DirectCameraClient, "snapshot", lambda *a, **kw: pytest.fail("unexpected SDK snapshot"))
+        p.snapshot_button.click()
+        p.snapshot()
+    context = p.contexts[-1]
+    p.note.setText("later")
+    until(lambda: p.photo_job is None)
+    assert p.recent_photos.count() == 1 and p.photo_preview.isActive()
+    path = p.media_folder(context) / (context[4]+".tif")
+    assert p.current == path
+    with Image.open(path) as im:
+        assert im.size == (1280, 1024) and im.mode == "L"
+        assert im.tobytes() == frame.pixels.tobytes()
+        meta = json.loads(im.tag_v2[270])
+    assert meta["source"] == "camera-direct" and meta["frame_number"] == frame.number
+    assert meta["arrival_ns"] == frame.arrival_ns and meta["frame_arrival"]
+    assert meta["gain"] == 1 and meta["exposure_ms"] == 25 and meta["exposure_display"] == "40"
+    events = (journal_dir(context[0]) / "events.jsonl").read_text().splitlines()
+    event = next(e for e in map(json.loads, events) if e["type"] == "Image captured")
+    assert meta.items() <= event.items()
+    with sqlite3.connect(context[5]) as db:
+        assert db.execute("SELECT kind,path FROM files").fetchall() == [("photo", event["media_path"])]
+    until(lambda: not p.photo_preview.isActive())
+    assert p.frame_number > frame.number
+    p.note.setText("test")
+    p.snapshot()
+    until(lambda: p.photo_job is None)
+    assert p.current.stem == path.stem + "_2"
+    page = generate_report(context[0].parent, media_index=context[5]).read_text()
+    assert path.name in page.split('<section id="photos"', 1)[1].split('</section>', 1)[0]
+    errors = []
+    p.notice.connect(errors.append)
+    monkeypatch.setattr(p, "media_folder", lambda _: path)
+    p.snapshot()
+    until(lambda: p.photo_job is None)
+    assert "Snapshot failed" in errors[-1] and p.recent_photos.count() == 2
+    p.live.click()
+    assert p.snapshot_button.isHidden()

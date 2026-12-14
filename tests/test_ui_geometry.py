@@ -503,8 +503,32 @@ def test_direct_camera_card(window, size):
     p = w.microscope
     p._readback(dict(exposure_ms=40, gain=1, auto_available=True))
     settle(app)
-    for field in (p.live, p.video_button, p.exposure, p.gain, p.auto, p.view, p.note):
+    p.snapshot_button.show()
+    settle(app)
+    for field in (p.snapshot_button, p.live, p.video_button, p.exposure, p.gain, p.auto, p.view, p.note):
         assert field.isVisible()
         assert p.rect().contains(field.rect().translated(field.mapTo(p, QPoint())))
     assert p.view.height() >= 42
     assert w.experiment_scroll.horizontalScrollBar().maximum() == 0
+
+
+def test_snapshot_shortcut(window):
+    app, w = window
+    p = w.microscope
+    w.activateWindow()
+    settle(app)
+    QTest.keyClick(w, Qt.Key_F7)
+    assert p.photo_job is None and p.snapshot_button.isHidden()
+    p.live.click()
+    end = time.monotonic() + 15
+    while p.full_frame is None:
+        QTest.qWait(20)
+        assert time.monotonic() < end
+    QTest.keyClick(w.session.file_note, Qt.Key_F7)
+    while not p.recent_photos.count():
+        QTest.qWait(20)
+        assert time.monotonic() < end
+    assert p.current.is_file()
+    p.nis_action.trigger()
+    QTest.keyClick(w, Qt.Key_F7)
+    assert p.snapshot_button.isHidden() and p.photo_job is None

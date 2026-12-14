@@ -665,6 +665,7 @@ class MainWindow(QMainWindow):
             heading.setEnabled(False)
 
         self._shortcut("F5", self.toggle_monitoring_key)
+        self._shortcut("F7", self.microscope.snapshot)
         self._shortcut("F9", self.toggle_recording_key)
         self._shortcut("F12", self.stop_all)
         section("Data")

@@ -116,21 +116,26 @@ def photo_stem(value: str) -> str:
     return name
 
 
+def reserve_photo(dest_dir: Path, stem: str, suffix: str):
+    """Return a unique photo path and its open binary stream."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    i = 1
+    while True:
+        base = stem if i == 1 else f"{stem}_{i}"
+        dest = dest_dir / (base + suffix)
+        try:
+            out = dest.open("xb")
+            return dest, out
+        except FileExistsError:
+            i += 1
+
+
 def import_image(src: Path, dest_dir: Path, stem: str | None = None) -> tuple[Path, dict]:
     """Copy and verify, reserving a unique destination for each image."""
     src = Path(src)
     stem = src.stem if stem is None else photo_stem(stem)
-    dest_dir.mkdir(parents=True, exist_ok=True)
     before = _sig(str(src))
-    i = 1
-    while True:
-        base = stem if i == 1 else f"{stem}_{i}"
-        dest = dest_dir / (base + src.suffix)
-        try:
-            out = dest.open("xb")
-            break
-        except FileExistsError:
-            i += 1
+    dest, out = reserve_photo(dest_dir, stem, src.suffix)
     try:
         with out, src.open("rb") as source:
             shutil.copyfileobj(source, out)

@@ -252,14 +252,15 @@ class Workstation:
                 problems.append(f"{c.name}: {exc}")
         return problems
 
-    def media_event(self, kind, path, context, cell, index, start, end, extra):
+    def media_event(self, kind, path, context, cell, index, start, end, extra, *, publish=True):
         folder, experiment, pipette = context
         register(index, kind, path, experiment, pipette, cell, start, end)
         info = dict(extra, cell=cell, experiment=experiment, pipette=pipette,
                     media_index=relative(index, folder), media_path=relative(path, index.parent))
         event = self.experiment.add_event({"photo": "Image captured", "video": "Video saved"}[kind],
                                           path.name, extra=info, folder=folder)
-        self.bus.publish("event.added", event)
+        if publish:  # Background writers publish on the UI thread after completion.
+            self.bus.publish("event.added", event)
         return event
 
     def import_image(self, path: Path, updated: bool = False, context=None, *, cell=None, stem=None, index=None) -> dict:

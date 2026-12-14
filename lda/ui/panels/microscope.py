@@ -8,6 +8,7 @@ import sys
 import time
 from bisect import bisect_right
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
 
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
 from ...hardware.cameras.direct_camera.values import nis_gain_candidate
 from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher, microscope_stem
 from ..camera_feed import camera_feed, unavailable
+from ..camera_snapshot import save_snapshot
 from ..theme import icon
 from ..widgets.common import Card
 
@@ -67,6 +69,15 @@ class MicroscopePanel(Card):
         self.note.setClearButtonEnabled(True)
         self.note.textChanged.connect(lambda _: self.remember_context())
         naming.addWidget(self.note)
+        self.snapshot_button = QToolButton(text="Snapshot")
+        self.snapshot_button.setToolTip("Save full 8-bit TIFF (F7)")
+        self.snapshot_button.clicked.connect(self.snapshot)
+        self.snapshot_button.hide()
+        naming.addWidget(self.snapshot_button)
+        self.photo_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Snapshot")
+        self.photo_job = None
+        self.photo_poll = QTimer(self, interval=30, timeout=self._poll_photo)
+        self.photo_preview = QTimer(self, singleShot=True, interval=900, timeout=self._resume_live)
         self.remember_context()
         self.live = QToolButton(checkable=True)
         self.live.clicked.connect(self._live_clicked)
@@ -314,6 +325,7 @@ class MicroscopePanel(Card):
         if state == "live":
             self._readback(data)
             self.camera_timer.start()
+            self.snapshot_button.show()
             return
         self.detach_live()
         if state == "nis":
@@ -378,7 +390,49 @@ class MicroscopePanel(Card):
                     self.first_number = None
             except (RuntimeError, OSError) as exc:
                 self.finish_movie(str(exc))
-        self._draw(image)
+        if not self.photo_preview.isActive():
+            self._draw(image)
+
+    def snapshot(self):
+        """Shared action for F7 and any view of this live session."""
+        if not self.direct_active or self.feed.state != "live" or self.photo_job is not None:
+            return
+        frame = self.feed.latest_frame()
+        if frame is None or frame.number < 0:
+            self.notice.emit("Snapshot unavailable: waiting for a camera frame.")
+            return
+        stamp = time.time() - (time.monotonic_ns() - frame.arrival_ns) / 1e9
+        self.remember_context()
+        context = self.contexts[-1]
+        # Ring.latest already copied the pixels. Keep that immutable frame alive.
+        self.photo_job = self.photo_writer.submit(save_snapshot, self.ws, frame, dict(self.feed.info),
+                                                  context, self.media_folder(context), stamp)
+        self.photo_frame = frame
+        self.snapshot_button.setEnabled(False)
+        self.photo_poll.start()
+
+    def _poll_photo(self):
+        if self.photo_job is None or not self.photo_job.done():
+            return
+        self.photo_poll.stop()
+        job, self.photo_job = self.photo_job, None
+        frame, self.photo_frame = self.photo_frame, None
+        self.snapshot_button.setEnabled(True)
+        try:
+            event = job.result()
+        except Exception as exc:
+            self.notice.emit(f"Snapshot failed: {exc}")
+            return
+        self.ws.bus.publish("event.added", event)
+        self._add_photo(Path(event["image_file"]))
+        if self.direct_active and frame is not None and self.pause_message is None:
+            self._draw(QImage(frame.pixels.data, frame.width, frame.height,
+                              frame.width, QImage.Format_Grayscale8))
+            self.photo_preview.start()
+
+    def _resume_live(self):
+        if self.direct_active and self.full_frame is not None:
+            self._draw(self._crop(self.full_frame))
 
     def _crop(self, image):
         if isinstance(self.region, QRect) and isinstance(self.region_size, QSize):
@@ -528,10 +582,13 @@ class MicroscopePanel(Card):
         if not self.feed.shutdown(min(timeout, 4)):
             self.notice.emit("相机释放超时，已请求强制退出")
         end = time.monotonic() + timeout
-        while self.finishing and time.monotonic() < end:
+        while (self.finishing or self.photo_job is not None) and time.monotonic() < end:
             self._poll_finishing()
             QApplication.processEvents()
             time.sleep(0.05)
+        self.photo_writer.shutdown(wait=False)
+        if self.photo_job is not None:
+            self.notice.emit("Snapshot still saving at shutdown.")
         for movie, *_ in self.finishing:
             self.notice.emit(f"Video {movie.path.name} was not finished; the MP4 may be incomplete.")
         self.finishing = []
@@ -609,6 +666,9 @@ class MicroscopePanel(Card):
         self.video_button.setEnabled(False)
         self.preview_timer.stop()
         if self.direct_active:
+            self.snapshot_button.hide()
+            self.photo_preview.stop()
+            self.photo_frame = None
             self.direct_active = False
             self.releasing = self.feed.state != "idle"
             self.camera_timer.stop()
@@ -685,7 +745,9 @@ class MicroscopePanel(Card):
             return
         if watched:
             self.watcher.mark_done(path, tuple(ev["signature"]))
-        saved = Path(ev["image_file"])
+        self._add_photo(Path(ev["image_file"]))
+
+    def _add_photo(self, saved):
         self.remember_media_folder(saved)
         selected = self.recent_photos.selectedItems()
         item = QListWidgetItem(saved.name)

@@ -111,10 +111,28 @@ SELECT kind, path, start_time, end_time FROM files
 WHERE cell = 'Cell2' AND pipette = 1 ORDER BY start_time;
 ```
 
-Times are Unix seconds. Photos use file modification time, movies use host start and
+Times are Unix seconds. Imported photos use file modification time, movies use host start and
 stop times, and TDMS uses estimated acquisition times. The shared group also links
 photos taken before or after electrical recording. It does not imply simultaneous
 exposure. Older files retain their original layout and have no automatic Cell labels.
+
+### Direct camera photos
+
+Snapshot writes a full 1280×1024 8-bit grayscale TIFF. The `files` row uses `kind=photo` and identical `start_time` and `end_time` values for estimated host frame arrival. The **Image captured** event retains the media paths, Cell, experiment and pipette. Its `image_file` is the saved path and `signature` contains file size in bytes and modification time in Unix seconds. There is no external source file.
+
+The event's top-level fields and TIFF ImageDescription (tag 270, JSON object) share these values. Exposure and gain come directly from the latest readback at request time and may lag a parameter change.
+
+| Field | Meaning |
+|---|---|
+| `source` | `camera-direct` |
+| `exposure_ms` | Milliseconds converted from the camera setting (bare DS-Qi1Mc x means 1000/x ms, so "40" gives 25 ms), or null for unparseable text |
+| `exposure_display` | Original camera exposure text, or null if unavailable |
+| `gain` | Raw gain value from the camera, or null if unsupported |
+| `frame_number` | Camera frame number of the saved pixels |
+| `arrival_ns` | Host monotonic clock in nanoseconds at frame arrival, meaningful within the same boot |
+| `frame_arrival` | Local ISO 8601 timestamp with UTC offset and millisecond precision, estimated by subtracting frame age from host wall time at the request |
+
+Event `wall_time` records registration. Neither time measures exposure or establishes synchronization with TDMS samples. NIS imports retain their existing fields.
 
 ### Direct camera video events
 
