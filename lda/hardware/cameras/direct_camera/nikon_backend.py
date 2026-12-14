@@ -189,15 +189,15 @@ class Nikon:
             exposure_ms = None
         mode = self.param(self.exposure.Mode)
         try:
-            auto = self.symbol("ExposureAuto")
+            auto = plain(self.symbol("ExposureAuto"), "ExposureAuto", numeric=True)
             available = any(raw == auto for _, raw in options(mode))
-            enabled = mode.RawValue == auto
+            enabled = plain(mode.RawValue, "exposure_mode", numeric=True) == auto
         except Exception:
             available = enabled = False
         return dict(auto_available=available, auto=enabled, model=self.param(self.ctrl.Model).DisplayString,
                     resolution=self.param(self.stream.Resolution).DisplayString,
                     format=self.param(self.stream.Format).DisplayString,
-                    mode=self.param(self.exposure.Mode).DisplayString,
+                    mode=mode.DisplayString,
                     exposure_ms=exposure_ms, exposure_display=display,
                     exposure_raw=value.RawValue, exposure_options=options(value),
                     **self.gain_info())

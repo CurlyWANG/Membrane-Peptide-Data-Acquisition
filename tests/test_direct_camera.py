@@ -370,6 +370,9 @@ def test_nikon_wrapped_info(nikon):
     stream.Format.DisplayString = "Y8"
     exposure = nikon.ctrl.Exposure
     exposure.Mode.DisplayString = "Manual"
+    exposure.Mode.RawValue = ctypes.c_int(1)
+    exposure.Mode.EnumSet.Count = 1
+    exposure.Mode.EnumSet.Item.return_value = Obj(DisplayString="Auto", RawValue=ctypes.c_int(3))
     exposure.Time.DisplayString = Obj(value="40 ms")
     exposure.Time.RawValue = ctypes.c_int(4)
     exposure.Time.EnumSet.Count = 1
@@ -379,6 +382,10 @@ def test_nikon_wrapped_info(nikon):
     info = plain(nikon.connect(), "connect")
     assert info["gain_range"] == [0, 9] and info["exposure_ms"] == 40
     assert info["exposure_options"] == [("40 ms", 4)]
+    assert info["auto_available"] is True and info["auto"] is False
+    auto = nikon.set_auto(True)
+    assert exposure.Mode.RawValue == 3
+    assert auto["auto_available"] is True and auto["auto"] is True
     assert stream.Format.RawValue == stream.Resolution.RawValue == 3
     nikon.set_gain(12)
     assert exposure.Gain.RawValue == 9
