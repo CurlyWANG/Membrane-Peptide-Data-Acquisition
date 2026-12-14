@@ -63,6 +63,7 @@ class _Encoder:
             raise RuntimeError(self.encoder.errorString() or "MP4 encoder error.")
 
     def append(self, image, start_us: int):
+        from PySide6.QtGui import QImage
         from PySide6.QtMultimedia import QVideoFrame
         self.check_error()
         if self.size is None:
@@ -72,9 +73,17 @@ class _Encoder:
         # Chroma-subsampled encoders need even dimensions. Pad the right/bottom edge.
         if image.width() % 2 or image.height() % 2:
             image = image.copy(0, 0, image.width() + image.width() % 2, image.height() + image.height() % 2)
-        frame = QVideoFrame(image)
-        frame.setStartTime(start_us if self.count else 0)
-        if self.input.sendVideoFrame(frame):
+
+        def send(source):
+            frame = QVideoFrame(source)
+            frame.setStartTime(start_us if self.count else 0)
+            return frame.isValid() and self.input.sendVideoFrame(frame)
+
+        accepted = send(image)
+        if not accepted and image.format() == QImage.Format_Grayscale8:
+            # Some Qt backends reject Y8. Keep conversion and retry in the encoder process.
+            accepted = send(image.convertToFormat(QImage.Format_RGB32))
+        if accepted:
             self.count += 1
 
     def stop(self, process_events) -> int:

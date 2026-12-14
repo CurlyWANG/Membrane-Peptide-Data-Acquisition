@@ -153,16 +153,20 @@ class CameraFeed(QObject):
 
     def shutdown(self, timeout=4):
         self.release()
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + min(timeout, 4)
+        aborted = False
         while self.thread and self.thread.is_alive():
             if time.monotonic() >= deadline:
+                if aborted:
+                    return False
+                aborted = True
+                deadline += 2.5  # Allow release() to reap the child and clean up the SDK service.
                 if self.client:
                     self.client.abort()
-                return False
             QApplication.processEvents()
             self.thread.join(.01)
         QApplication.processEvents()
-        return True
+        return not aborted
 
 
 @lru_cache(maxsize=1)

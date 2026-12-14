@@ -229,7 +229,7 @@ class MicroscopePanel(Card):
     def _readback(self, info):
         ms = info.get("exposure_ms")
         self.period_ms = ms + 45 if ms is not None else None
-        self.exposure.setText(str(ms if ms is not None else info.get("exposure_display", "—")))
+        self.exposure.setText(str(ms if ms is not None else info.get("exposure_display") or "—"))
         self.exposure.setToolTip(self.exposure.text())
         self.fps.setText(f"≈{1000/self.period_ms:.1f} fps" if self.period_ms else "— fps")
         self.gain.setText(str(info.get("gain_display", info.get("gain", "—"))))
@@ -238,6 +238,8 @@ class MicroscopePanel(Card):
         self.auto.setChecked(info.get("auto", False))
         self.camera_controls.setEnabled(self.movie is None)
         self.period_anchor = None
+        self.video_button.setEnabled(self.movie is not None or
+                                     (self.full_frame is not None and bool(self.period_ms)))
 
     def select_source(self, direct, *, persist=True):
         if persist:
@@ -279,7 +281,7 @@ class MicroscopePanel(Card):
         self.live.setChecked(True)
         self.recent_photos.clearSelection()
         self.frame_number = None
-        self.view.setText("Connecting…")
+        self.view.setText(self.pause_message if self.pause_message is not None else "Connecting…")
         self._set_status("Starting…")
 
     def _feed_changed(self, state, data):
@@ -317,6 +319,12 @@ class MicroscopePanel(Card):
             self.view.setText(message)
         elif self.full_frame is not None:
             self._draw(self._crop(self.full_frame))
+        elif self.direct_active:
+            self.view.setText("Connecting…")
+        elif self.current is not None:
+            self.show_image(self.current)
+        else:
+            self._show_text()
 
     def _camera_frame(self):
         frame = self.feed.latest_frame()
@@ -594,12 +602,15 @@ class MicroscopePanel(Card):
         self.live.setChecked(False)
         self.view.clear()
         self._set_status("Idle")
+        if self.pause_message is not None:
+            self.view.setText(self.pause_message)
+            return
         self._show_text()
         if self.current is not None:
             self.show_image(self.current)
 
     def _show_text(self):
-        if self.direct_active or self.preview is not None or self.current is not None:
+        if self.pause_message is not None or self.direct_active or self.preview is not None or self.current is not None:
             return
         if self.direct:
             self.view.setText("Press Camera Live to connect." if self.live.isEnabled() else self.live.toolTip())
@@ -700,7 +711,8 @@ class MicroscopePanel(Card):
         self._fit()
 
     def _fit(self):
-        if not self.direct_active and self.preview is None and getattr(self, "_pix", None) is not None and self.current is not None:
+        if (self.pause_message is None and not self.direct_active and self.preview is None
+                and getattr(self, "_pix", None) is not None and self.current is not None):
             self.view.setPixmap(self._pix.scaled(self.view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def resizeEvent(self, e):

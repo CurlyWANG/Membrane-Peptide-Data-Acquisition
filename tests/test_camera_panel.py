@@ -68,6 +68,7 @@ def test_live(panel, monkeypatch):
         field.setModified(True)
         field.editingFinished.emit()
         until(lambda: p.feed.info[key] == value)
+        assert p.video_button.isEnabled()
     p.auto.click()
     until(lambda: p.feed.info["auto"])
     assert p.feed.info["exposure_ms"] == 20
@@ -220,3 +221,47 @@ def test_shutdown_deadline(panel, monkeypatch):
     assert time.monotonic() - start < 1
     until(lambda: panel.feed.state == "idle")
     assert not process.is_alive()
+
+
+@pytest.mark.parametrize("fault", [None, "hang"])
+def test_shutdown_cleans_only_new_services(panel, monkeypatch, fault):
+    services = {41}
+    terminated = []
+    monkeypatch.setattr(guard, "nis_running", lambda: False)
+    monkeypatch.setattr(guard, "services", services.copy)
+    monkeypatch.setattr(guard, "terminate", terminated.append)
+    client = DirectCameraClient("simulated", fault=fault, guard=guard.Guard())
+    monkeypatch.setattr("lda.ui.camera_feed.DirectCameraClient", lambda *_: client)
+    panel.live.click()
+    until(lambda: panel.feed.state == "live")
+    services.add(42)
+    if not fault:
+        # Let the child exit normally and enter the service grace period before abort.
+        panel.live.click()
+        until(lambda: client._process is None)
+    start = time.monotonic()
+    assert not panel.feed.shutdown(.15)
+    assert time.monotonic() - start < 3
+    assert terminated == [42]
+    assert client.cleanup_report["forced"]
+    assert not panel.feed.thread.is_alive()
+
+
+def test_pause_survives_reconnect(panel):
+    panel.live.click()
+    until(lambda: panel.full_frame is not None)
+    panel.pause_drawing("Large view")
+    panel.live.click()
+    until(lambda: panel.feed.state == "idle")
+    assert panel.view.text() == "Large view"
+    panel.live.click()
+    assert panel.view.text() == "Large view"
+    until(lambda: panel.full_frame is not None)
+    assert panel.view.text() == "Large view"
+    panel.pause_drawing()
+    assert not panel.view.pixmap().isNull()
+
+
+def test_readback_unknown_exposure(panel):
+    panel._readback(dict(exposure_ms=None, exposure_display=None))
+    assert panel.exposure.text() == "—"

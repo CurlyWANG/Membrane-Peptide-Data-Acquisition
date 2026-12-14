@@ -165,3 +165,27 @@ def test_video_indicator_is_always_visible_while_recording(tmp_path):
     w._update_ui()
     assert not w.video_label.isVisible()
     w.close()
+
+
+def test_encoder_retries_rejected_grayscale_in_rgb():
+    from PySide6.QtGui import QImage
+    from PySide6.QtMultimedia import QVideoFrameFormat
+    from lda.hardware.cameras.movie_worker import _Encoder
+
+    sent = []
+
+    def send(frame):
+        sent.append((frame.pixelFormat(), frame.startTime()))
+        return frame.pixelFormat() != QVideoFrameFormat.Format_Y8
+
+    encoder = _Encoder.__new__(_Encoder)
+    encoder.input = SimpleNamespace(sendVideoFrame=send)
+    encoder.check_error = lambda: None
+    encoder.size = None
+    encoder.count = 1
+    image = QImage(32, 24, QImage.Format_Grayscale8)
+    image.fill(80)
+    encoder.append(image, 85000)
+    assert sent[0] == (QVideoFrameFormat.Format_Y8, 85000)
+    assert len(sent) == 2 and sent[1][0] != sent[0][0] and sent[1][1] == 85000
+    assert encoder.count == 2 and image.format() == QImage.Format_Grayscale8

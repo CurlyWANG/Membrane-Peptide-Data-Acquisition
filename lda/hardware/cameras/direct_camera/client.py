@@ -32,7 +32,8 @@ class DirectCameraClient:
         self.state = "closed"
         self.last_error = ""
         self.cleanup_report = {}
-        self._aborted = threading.Event()
+        # The guard may still be waiting for DsU2 after the child has exited.
+        self._aborted = self.guard.abort_event if isinstance(self.guard, Guard) else threading.Event()
         self._control = threading.RLock()
         self._memory = threading.Lock()
         self._ids = itertools.count()
@@ -138,7 +139,7 @@ class DirectCameraClient:
         if self._process and isinstance(exc, RuntimeError):
             # A worker reporting a device error enters its cleanup block.
             self._process.join(self.timeout)
-        self._finish(bool(self._process and self._process.is_alive()))
+        self._finish(self._aborted.is_set() or bool(self._process and self._process.is_alive()))
         self.state = "error"
 
     def _finish(self, forced):
@@ -157,7 +158,7 @@ class DirectCameraClient:
                 self._ring = None
         if process and self.guard:
             try:
-                self.cleanup_report = self.guard.cleanup(forced=forced)
+                self.cleanup_report = self.guard.cleanup(forced=forced or self._aborted.is_set())
             except Exception as exc:
                 self.cleanup_report = {"error": repr(exc)}
 

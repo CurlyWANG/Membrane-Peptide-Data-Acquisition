@@ -5,6 +5,7 @@ import ctypes
 import re
 import subprocess
 import sys
+import threading
 import time
 from ctypes import wintypes as wt
 from pathlib import PureWindowsPath
@@ -78,6 +79,7 @@ def terminate(pid):
 class Guard:
     def __init__(self):
         self.baseline = set()
+        self.abort_event = threading.Event()
 
     def prepare(self):
         if nis_running():
@@ -89,9 +91,11 @@ class Guard:
         report = dict(baseline=sorted(self.baseline), forced=forced, terminated={}, retained={})
         while True:
             new = services() - self.baseline
+            if self.abort_event.is_set():
+                forced = report["forced"] = True
             if forced or not new or time.monotonic() >= deadline:
                 break
-            time.sleep(min(.2, max(0, deadline-time.monotonic())))
+            self.abort_event.wait(min(.2, max(0, deadline-time.monotonic())))
         for pid in new:
             try:
                 if not forced and nis_running():
