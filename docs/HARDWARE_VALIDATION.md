@@ -44,14 +44,14 @@ Simulation mode never counts as validation of steps 3–10.
 1. 关闭 NIS。启动 LDA、切换来源均不应连接。按 Camera Live 后核对设备原参数，连续预览 30 分钟，检查帧号持续递增、帧龄正常、画面不中断。每 5 分钟记录主程序、相机子进程和 DsU2.exe 的内存，确认预热后无持续增长。
 2. 修改曝光、增益及可用的 Auto，断开再连接，核对设备回读。框选区域录制 MP4，检查录像时参数锁定、尺寸、亮度、时长以及事件字段。比较不同曝光下的实测帧周期与界面估算。
 3. 录制电生理时保持 Camera Live，期间开始及结束 MP4。确认采集不中断、无 -200290，检查 TDMS 完整性和输出缓冲日志。
-4. 切回 NIS 窗口。等到“相机已释放，可以打开 NIS”，确认 NIS 无需重启电脑即可 Live。核对两种来源分别恢复各自的框选区域。
-5. 保持 NIS 打开，切回直连按 Camera Live，应拒绝连接并提示“请先关闭 NIS”。选择“改用 NIS 窗口”，确认 NIS Live 不受影响。若发现已有 DsU2.exe，取消时不得结束进程，仅在确认无其他客户端使用后测试同意路径。
+4. 切回 NIS 窗口。等到Camera released. You can open NIS.，确认 NIS 无需重启电脑即可 Live。核对两种来源分别恢复各自的框选区域。
+5. 保持 NIS 打开，切回直连按 Camera Live，应拒绝连接并提示Close NIS first.。选择Use NIS window，确认 NIS Live 不受影响。若发现已有 DsU2.exe，取消时不得结束进程，仅在确认无其他客户端使用后测试同意路径。
 
 ## 直连拍照（2c）
 
 仅由操作者在实验室 Windows 电脑上执行，先完成 2b。
 
-1. 实验中开启 Camera Live，框选局部，用 Snapshot 和 F7 各拍几张。核对 Recent photos、整帧短暂预览及自动返回。检查 TIFF 为 1280×1024、8 位灰度，无裁剪和叠加。核对事件和 TIFF 中的帧号、到达时间、曝光及增益。
+1. 实验中开启 Camera Live，框选局部，用 Snapshot 和 F7 各拍几张。核对 Recent photos、边框闪烁和实际保存名。检查 TIFF 为 1280×1024、8 位灰度，无裁剪和叠加。核对事件和 TIFF 中的帧号、到达时间、曝光及增益。
 2. 修改 Cell、Pipette 勾选和 Note，检查目录、文件名和重名编号与已有照片规则一致。保存中连按 F7 不排队。录制 MP4 和电生理时再拍照，检查预览恢复、录像连续性和采集日志。关闭 Live 或切到 NIS 后 F7 不生成文件。
 3. 导出实验报告，确认照片分组、缩略图和原图链接正确。在 Notebook 导入该报告，核对照片可见。
 
@@ -71,3 +71,12 @@ Simulation mode never counts as validation of steps 3–10.
 1. 在 summary.json 核对 `sdk_properties.Levels`、`sdk_properties.Effects` 和 `probe_params` 中的子参数、ImageStream.Transform、Exposure.DetailedGain、Exposure.DetailedTime。检查 DisplayString、RawValue、EnumSet 的 Count 和 items、失败时的错误码、文字和 Range。核对 Transform 仅列为候选，缺少明确 Contrast/ContrastMode 时 initial.contrast 仍为 null。
 2. 对照 `gain_table` 每档的 DetailedGain、DetailedTime 与原档位、曝光读数。退出诊断后再打开 NIS，分别核对增益倍数、曝光单位及 Contrast 选项，记录无法确定的对应关系。
 3. 关闭 NIS，在程序内重复连接并断开 Camera Live，比较程序日志的 `Camera connect_timing (ms)` 和两次 summary 的 `connect_timing`。重点比较 nis_check、worker_ready、device_connect、pump_after_connect、start_live、first_frame_wait 和 total。诊断的 connected_to_start 含拍照等操作。按 2a 测试 NIS 拒绝时也应有失败计时行。
+
+## alpha.6 连接和中断验收
+
+仅供操作者在实验室 Windows 电脑上使用测试视野验证。先记下服务 PID 和日志时间。
+
+1. Camera Live 后按 Pause Live，核对 Connected · paused、子进程和服务仍在。再次按 Camera Live，确认无需重连即可出画面。查看旧照片后重复。
+2. 选择 ≡ → Disconnect camera，等待释放完成，确认 NIS 可直接 Live。停止 NIS Live 并关闭 NIS。
+3. 重新连接，保持 LDA Live，打开 NIS 并点 Live。确认 LDA 进入 Connection lost，释放期间 UI 和 DAQ 正常，释放完成后没有本会话残留的 DsU2.exe。记录实际回调、停帧时间和清理结果。先停 NIS Live、关闭 NIS，再按 Reconnect，核对恢复。暂停时重复，若未收到后端事件，恢复后无帧应触发超时。
+4. 录像中重复中断步骤。检查保存提示、实际文件名、MP4 可播放、末尾帧和时长。长曝光时确认正常等待不会误报断线。

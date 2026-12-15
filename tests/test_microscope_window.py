@@ -62,12 +62,10 @@ def test_live_window(main, monkeypatch):
     assert times[0] < .2
     v = main.large_view
     assert p.view.text() == "In microscope view"
-    assert v.gain.text() == p.gain.text()
-    v.exposure.setText("55")
-    v.exposure.setModified(True)
-    v.exposure.editingFinished.emit()
+    assert v.gain.currentText() == p.gain.currentText()
+    v.exposure.activated.emit(v.exposure.findData(55))
     until(lambda: p.feed.info["exposure_ms"] == 55 and v.gain.isEnabled())
-    assert p.exposure.text() == v.exposure.text() == "55"
+    assert p.exposure.currentText() == v.exposure.currentText() == "55 ms"
     assert v.canvas.image is p.full_frame
     assert 0 < p.sharpness < 1
     v.canvas.set_zoom(1.)
@@ -84,8 +82,11 @@ def test_live_window(main, monkeypatch):
     v.record.click()
     movie = p.movie
     assert movie and not v.gain.isEnabled()
+    assert p.folder_button.parentWidget() is p.header
     v.snapshot.click()
+    assert not main.snapshot_action.isEnabled() and not p.snapshot_button.isEnabled()
     until(lambda: p.recent_photos.count())
+    assert p.folder_button.isEnabled() and main.snapshot_action.isEnabled()
     assert v.isActiveWindow()
     QTest.keyClick(v, Qt.Key_F7)
     until(lambda: p.recent_photos.count() == 2)
@@ -220,7 +221,7 @@ def test_local_escape_and_view_controls(main):
     v.cross.click()
     assert c.cross
     v.actual.click()
-    until(lambda: "1:1 (actual pixels)" in c.overlay.text())
+    until(lambda: "1:1" in c.overlay.text())
     assert c.scale() == 1 and "1280×1024" in c.overlay.text()
     v.plus.click()
     assert c.zoom == 1.2
@@ -285,3 +286,29 @@ def test_focus(main):
         v.frame()
         v.canvas.repaint()
     print("UI including offscreen image paint ms", (time.perf_counter() - start) * 10)
+
+
+def test_shared_naming_and_controls(main, monkeypatch):
+    import re
+    from PySide6.QtWidgets import QWidget
+    main.open_microscope()
+    v, p = main.large_view, main.microscope
+    monkeypatch.setattr(QInputDialog, "getInt", lambda *_: (12, True))
+    v.cell_button.click()
+    assert p.cell_button.text() == v.cell_button.text() == "Cell12"
+    v.pipette_button.click()
+    assert p.pipette_button.isChecked()
+    p.note.setText("one")
+    assert v.note.text() == "one"
+    v.note.setText("two")
+    assert p.note.text() == "two"
+    assert v.context.text() == p.contexts[-1][4] + ".tif"
+    v.resize(760, 460)
+    v.live.click()
+    until(lambda: v.canvas.image is not None)
+    v.actual.click()
+    until(lambda: "1:1" in v.canvas.overlay.text())
+    assert v.context.isHidden() and v.canvas.rect().contains(v.canvas.overlay.geometry())
+    assert v.exposure.geometry().right() < v.controls.gain_label.x()
+    for obj in v.findChildren(QWidget):
+        assert not re.search(r"[一-龥]", obj.toolTip() + str(getattr(obj, "text", lambda: "")()))

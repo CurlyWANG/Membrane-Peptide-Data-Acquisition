@@ -340,6 +340,7 @@ def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch
     settings = QSettings(str(tmp_path / "nis.ini"), QSettings.IniFormat)
     settings.setValue("camera/folder", str(source))
     panel = MicroscopePanel(ws, Theme("light"), settings)
+    panel.select_source(False)
     assert panel.watcher.folder == source and panel.status.text() == "Idle"
     frame = QImage(64, 48, QImage.Format_RGB32)
     frame.fill(Qt.white)
@@ -368,13 +369,14 @@ def test_nis_preview_reconnect_and_first_frame_timeout(ws, tmp_path, monkeypatch
     panel._import(photo)
     assert panel.preview is not None and panel.status.text() == "Live"
     item = panel.recent_photos.item(0)
+    panel.photos_button.click()
     QTest.mouseClick(panel.recent_photos.viewport(), Qt.LeftButton,
                      pos=panel.recent_photos.visualItemRect(item).center())
-    assert panel.preview is None and panel.current.name == item.text()
+    assert panel.preview is None and item.text().endswith(panel.current.name)
     assert panel.status.text() == "Idle"
     assert not panel.view.pixmap().isNull()
     panel._import(photo)
-    assert panel.current.name == item.text()
+    assert item.text().endswith(panel.current.name)
     assert panel.recent_photos.count() == 2
     panel.toggle_live(True)
     assert panel.preview is not None and not panel.recent_photos.selectedItems()

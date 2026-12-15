@@ -1,4 +1,5 @@
 """One camera session per process. Only the control thread calls the blocking API."""
+import logging
 import queue
 import sys
 import threading
@@ -17,7 +18,7 @@ def unavailable(simulated):
     if simulated:
         return ""
     if sys.platform != "win32" or sys.maxsize <= 2**32:
-        return "需要 64 位 Windows 和 Nikon DS-U2 SDK"
+        return "Requires 64-bit Windows and the Nikon DS-U2 SDK"
     import winreg
     from ..hardware.cameras.direct_camera.nikon_backend import CONTROLLER, sdk_directory
     try:
@@ -28,7 +29,7 @@ def unavailable(simulated):
             return ""
     except OSError:
         pass
-    return "缺少 Nikon DS-U2 SDK、COM 注册或 comtypes"
+    return "Missing Nikon DS-U2 SDK, COM registration or comtypes"
 
 
 class NisRunning(RuntimeError):
@@ -46,19 +47,39 @@ class InteractiveGuard(guard.Guard):
 
     def prepare(self):
         if self.check_nis():
-            raise NisRunning("请先关闭 NIS")
+            raise NisRunning("Close NIS first.")
         existing = guard.services()
         if existing - self.approved:
             raise ExistingService(existing)
         for pid in existing:
             if self.check_nis():
-                raise NisRunning("请先关闭 NIS")
+                raise NisRunning("Close NIS first.")
             guard.terminate(pid)
         if self.check_nis():
-            raise NisRunning("请先关闭 NIS")
+            raise NisRunning("Close NIS first.")
         self.baseline = guard.services()
         if self.baseline:
-            raise RuntimeError("DsU2.exe 仍在运行，请稍后重试")
+            raise RuntimeError("DsU2.exe is still running. Try again later.")
+
+    def claim(self):
+        self.owned = guard.services() - self.baseline
+        if len(self.owned) > 1 or self.check_nis():
+            self.owned = set()
+            raise RuntimeError("Camera service ownership is unclear. Check NIS and DsU2.exe.")
+
+    def retain_for_nis(self, pid):
+        if pid in getattr(self, "owned", ()):
+            return False
+        return super().retain_for_nis(pid)
+
+    def new_services(self):
+        if not hasattr(self, "owned"):
+            # Connection itself failed. Retain the original guarded cleanup policy.
+            return super().new_services()
+        return guard.services() & self.owned
+
+
+log = logging.getLogger(__name__)
 
 
 class CameraFeed(QObject):
@@ -75,21 +96,47 @@ class CameraFeed(QObject):
 
     @Slot(str, object)
     def _receive(self, state, data):
-        if state == "live":
-            if self.state == "stopping":
+        if state == "lost":
+            self.lost(data)
+            return
+        if state in ("live", "paused"):
+            if self.state == "stopping" or (self.state == "pausing" and state == "live"):
                 return
             self.info = data
+            self.state = state
+        elif state == "failed":
+            self.state = state
         else:
             self.client = self.frame = None
             self.info = {}
-        self.state = "live" if state == "live" else "idle"
+            self.state = "idle"
         self.changed.emit(state, data)
+
+    def pause(self):
+        if self.state == "live":
+            self.state = "pausing"
+            self.commands.put(("pause", None))
+
+    def resume(self):
+        if self.state == "paused":
+            self.frame = None
+            self.state = "starting"
+            self.commands.put(("resume", None))
+
+    def lost(self, reason):
+        if self.state in ("idle", "stopping", "failed"):
+            return
+        age = (time.monotonic_ns() - self.last_ns) / 1e9
+        log.warning("Camera connection lost: %s, last frame or start %.3fs ago", reason, age)
+        self.release()
+        self.changed.emit("lost", reason)
 
     def start(self, simulated, approved=frozenset()):
         if self.state != "idle":
             return False
         requested = time.monotonic_ns()
         self.frame = None
+        self.last_ns = requested
         self.state = "starting"
         self.stop = threading.Event()
         self.commands = queue.Queue()
@@ -102,15 +149,22 @@ class CameraFeed(QObject):
 
     def _run(self):
         client = self.client
+        connected = False
         result = ("released", None)
         try:
             if self.stop.is_set():
                 return
             info = client.connect()
+            if isinstance(client.guard, InteractiveGuard):
+                client.guard.claim()
+            connected = True
             if not self.stop.is_set():
+                self.live_since = time.monotonic_ns()
                 client.start_live()
                 self._result.emit("live", info)
             while not self.stop.is_set():
+                if client.event_errors:
+                    raise RuntimeError(f"Camera callback failed: {client.first_event_error}")
                 if client.state == "error":
                     raise RuntimeError(client.last_error)
                 try:
@@ -118,21 +172,50 @@ class CameraFeed(QObject):
                 except queue.Empty:
                     continue
                 if not self.stop.is_set():
-                    self._result.emit("live", getattr(client, method)(value))
+                    if method == "pause":
+                        client.stop_live()
+                        self._result.emit("paused", info)
+                    elif method == "resume":
+                        self.live_since = time.monotonic_ns()
+                        client.start_live()
+                        self._result.emit("live", info)
+                    else:
+                        info = getattr(client, method)(value)
+                        self._result.emit("live", info)
         except NisRunning as exc:
             result = ("nis", str(exc))
         except ExistingService as exc:
             result = ("confirm", exc.args[0])
         except Exception as exc:
-            result = ("error", str(exc) or repr(exc))
+            if connected:
+                self._result.emit("lost", str(exc) or repr(exc))
+            else:
+                result = ("error", str(exc) or repr(exc))
         finally:
-            try:
-                report = client.release()
-                if report and (report.get("error") or report.get("retained")):
-                    result = ("error", f"相机服务清理未完成 {report}")
-            except Exception as exc:
-                result = ("error", str(exc))
-            self._result.emit(*result)
+            self._cleanup(result)
+
+    def _cleanup(self, result=("released", None), retry=False):
+        client = self.client
+        try:
+            report = client.release()
+            if retry and report and client.guard:
+                report = client.cleanup_report = client.guard.cleanup()
+            if report and (report.get("error") or report.get("retained")):
+                result = ("failed", f"Camera service cleanup incomplete: {report}")
+        except Exception as exc:
+            if (client._aborted.is_set() and not client._process
+                    and not (client.cleanup_report.get("error") or client.cleanup_report.get("retained"))):
+                log.warning("Camera worker exited during release: %s", exc)
+            else:
+                result = ("failed", str(exc) or repr(exc))
+        log.info("Camera release: %s %s, cleanup=%s", *result, client.cleanup_report)
+        self._result.emit(*result)
+
+    def retry(self):
+        if self.state == "failed":
+            self.state = "stopping"
+            self.thread = threading.Thread(target=self._cleanup, kwargs={"retry": True}, daemon=True)
+            self.thread.start()
 
     def configure(self, method, value):
         if self.state == "live":
@@ -143,13 +226,16 @@ class CameraFeed(QObject):
         if self.state != "live":
             return None
         frame = self.client.latest_frame(self.frame.sequence if self.frame else 0)
-        if frame is not None:
+        if frame is not None and frame.arrival_ns >= self.live_since:
+            self.last_ns = frame.arrival_ns
             frame.pixels.flags.writeable = False
             self.frame = frame
         return self.frame
 
     def release(self):
-        if self.state in ("starting", "live"):
+        if self.state == "failed":
+            self.retry()
+        elif self.state in ("starting", "live", "paused", "pausing"):
             self.state = "stopping"
             self.stop.set()
 
@@ -168,7 +254,7 @@ class CameraFeed(QObject):
             QApplication.processEvents()
             self.thread.join(.01)
         QApplication.processEvents()
-        return not aborted
+        return not aborted and self.state != "failed"
 
 
 @lru_cache(maxsize=1)

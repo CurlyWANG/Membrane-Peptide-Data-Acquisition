@@ -508,7 +508,9 @@ def test_direct_camera_card(window, size):
     for field in (p.snapshot_button, p.live, p.video_button, p.exposure, p.gain, p.auto, p.view, p.note):
         assert field.isVisible()
         assert p.rect().contains(field.rect().translated(field.mapTo(p, QPoint())))
-    assert p.view.height() >= 42
+    assert p.width() >= 343 and p.height() >= 198
+    assert p.view.height() >= 135
+    assert p.photos_button.mapTo(p, p.photos_button.rect().bottomRight()).y() < p.height()
     assert w.experiment_scroll.horizontalScrollBar().maximum() == 0
 
 
@@ -518,7 +520,7 @@ def test_snapshot_shortcut(window):
     w.activateWindow()
     settle(app)
     QTest.keyClick(w, Qt.Key_F7)
-    assert p.photo_job is None and p.snapshot_button.isHidden()
+    assert p.photo_job is None and not p.snapshot_button.isEnabled()
     p.live.click()
     end = time.monotonic() + 15
     while p.full_frame is None:
@@ -531,4 +533,4 @@ def test_snapshot_shortcut(window):
     assert p.current.is_file()
     p.nis_action.trigger()
     QTest.keyClick(w, Qt.Key_F7)
-    assert p.snapshot_button.isHidden() and p.photo_job is None
+    assert not p.snapshot_button.isEnabled() and p.photo_job is None

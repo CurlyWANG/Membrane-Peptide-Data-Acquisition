@@ -35,6 +35,8 @@ class Simulated(Nikon):
         return dict(model="Simulated", contrast=None, resolution=options(self.Resolution)[0][0], format="Y8",
                     auto_available=True, auto=self.auto, mode="Auto" if self.auto else "Manual", exposure_ms=self.ms,
                     exposure_display=f"{self.ms:g} ms", exposure_raw=self.ms,
+                    exposure_options=[(f"{ms} ms", ms) for ms in (1, 5, 10, 20, 25, 40, 55, 100, 500, 1000, 5000)],
+                    gain_options=[(f"{n}x", n) for n in range(23)],
                     exposure_range=[1, 5000], gain_range=[0, 22],
                     **gain_fields(self.gain, f"{self.gain}x"))
 

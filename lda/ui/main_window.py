@@ -394,14 +394,14 @@ class MainWindow(QMainWindow):
         self.rsplit = QSplitter(Qt.Vertical)
         self.rsplit.addWidget(self.microscope)
         self.rsplit.addWidget(self.events)
-        self.rsplit.setSizes([178, 132])
+        self.rsplit.setSizes([198, 116])
         self.rsplit.setChildrenCollapsible(False)
         self.hsplit = QSplitter(Qt.Horizontal)
         for w in (plot_card, self.measure, self.rsplit):
             self.hsplit.addWidget(w)
         self.hsplit.setChildrenCollapsible(False)
         self.hsplit.setStretchFactor(0, 1)
-        self.hsplit.setSizes([980, 250, 320])
+        self.hsplit.setSizes([980, 250, 343])
         self.hsplit.setHandleWidth(8)
 
         self.tabs = QTabWidget(objectName="bottomTabs")
@@ -601,11 +601,11 @@ class MainWindow(QMainWindow):
         imports.addWidget(QPushButton("Import newest", clicked=self.microscope.import_latest))
         imports.addWidget(QPushButton("Import file…", clicked=self.microscope.import_file))
         camera.body.addLayout(imports)
-        self.microscope.folder_button.setParent(camera)
-        self.microscope.folder_button.setText("Open media folder")
-        self.microscope.folder_button.setFixedSize(self.microscope.folder_button.sizeHint().expandedTo(QSize(148, 30)))
-        self.microscope.folder_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        camera.body.addWidget(self.microscope.folder_button)
+        folder = QToolButton()
+        folder.setDefaultAction(self.microscope.folder_action)
+        folder.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        folder.setFixedSize(folder.sizeHint().expandedTo(QSize(148, 30)))
+        camera.body.addWidget(folder)
         camera.body.addStretch()
         grid.addWidget(camera, 1, 1)
         return page
@@ -667,7 +667,9 @@ class MainWindow(QMainWindow):
             heading.setEnabled(False)
 
         self._shortcut("F5", self.toggle_monitoring_key)
-        self._shortcut("F7", self.microscope.snapshot)
+        self.snapshot_action = self._shortcut("F7", self.microscope.snapshot)
+        self.microscope.changed.connect(self._sync_snapshot)
+        self._sync_snapshot()
         self._shortcut("F8", self.toggle_microscope)
         self._shortcut("F9", self.toggle_recording_key)
         self._shortcut("F12", self.stop_all)
@@ -799,6 +801,10 @@ class MainWindow(QMainWindow):
         a.setShortcutContext(Qt.ApplicationShortcut)
         a.triggered.connect(fn)
         self.addAction(a)
+        return a
+
+    def _sync_snapshot(self):
+        self.snapshot_action.setEnabled(self.microscope.snapshot_button.isEnabled())
 
     # ==================================================================
     # Navigation
@@ -1083,6 +1089,9 @@ class MainWindow(QMainWindow):
         dlg = HardwareDialog(self.ws, self)
         if dlg.exec() and hasattr(dlg, "result_profile"):
             old_sim = self.ws.profile.simulated
+            if old_sim != dlg.result_profile.simulated and self.microscope.feed.state != "idle":
+                self._error("Hardware configuration", "Disconnect the camera before changing simulation mode.")
+                return
             try:
                 self.ws.set_profile(dlg.result_profile)
             except WorkstationError as exc:
@@ -1165,11 +1174,11 @@ class MainWindow(QMainWindow):
             b.inject_error()
 
     def _reset_layout(self):
-        self.hsplit.setSizes([980, 250, 320])
+        self.hsplit.setSizes([980, 250, 343])
         self.vsplit.setStretchFactor(0, 1)
         self.vsplit.setStretchFactor(1, 0)
         self.vsplit.setSizes([318, 354])
-        self.rsplit.setSizes([178, 132])
+        self.rsplit.setSizes([198, 116])
         for w in (self.measure, self.microscope, self.events):
             w.show()
 

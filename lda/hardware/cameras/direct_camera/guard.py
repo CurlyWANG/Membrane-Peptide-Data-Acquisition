@@ -94,11 +94,17 @@ class Guard:
             raise RuntimeError("NIS-Elements 正在运行，请关闭后再连接")
         self.baseline = services()
 
+    def new_services(self):
+        return services() - self.baseline
+
+    def retain_for_nis(self, pid):
+        return nis_running()
+
     def cleanup(self, forced=False, wait=10):
         deadline = time.monotonic() + wait
         report = dict(baseline=sorted(self.baseline), forced=forced, terminated={}, retained={})
         while True:
-            new = services() - self.baseline
+            new = self.new_services()
             if self.abort_event.is_set():
                 forced = report["forced"] = True
             if forced or not new or time.monotonic() >= deadline:
@@ -106,7 +112,7 @@ class Guard:
             self.abort_event.wait(min(.2, max(0, deadline-time.monotonic())))
         for pid in new:
             try:
-                if not forced and nis_running():
+                if not forced and self.retain_for_nis(pid):
                     report["retained"][pid] = "NIS-Elements"
                 else:
                     report["terminated"][pid] = terminate(pid)
