@@ -177,6 +177,7 @@ class DirectCameraClient:
                     return message.result
                 raise TimeoutError(f"camera {name} timeout")
             except _ReplyError:
+                self._log_connection("failed")
                 raise
             except Exception as exc:
                 self._fail(exc)
@@ -247,9 +248,10 @@ class DirectCameraClient:
                 self._call("start")
 
     def stop_live(self):
-        result = self._call("stop")
-        self._log_connection("stopped_before_frame")
-        return result
+        with self._control:
+            result = self._call("stop")
+            self._log_connection("stopped_before_frame")
+            return result
 
     def set_exposure_ms(self, ms):
         return self._call("set_exposure", ms)

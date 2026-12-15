@@ -876,3 +876,71 @@ def test_nis_failure_timing(monkeypatch, caplog):
     timing = camera.connect_timing
     assert timing["total"] >= timing["guard"] >= timing["nis_check"] >= 0
     assert "nis_check" in caplog.text
+
+
+def test_stop_serializes_first_frame_heartbeat(caplog):
+    from concurrent.futures import ThreadPoolExecutor
+    from lda.hardware.cameras.direct_camera.protocol import Heartbeat, Reply
+
+    caplog.set_level("INFO")
+    camera = DirectCameraClient("simulated")
+    camera._process = Mock()
+    camera._pipe = Mock()
+    camera._pipe.recv.side_effect = [
+        Reply(0, "connected", result={"frames": 0}),
+        Heartbeat("live", timing={"first_frame_wait": 1.0}),
+    ]
+    camera._started_ns = time.monotonic_ns()
+    camera._timing_open = True
+    log_connection = camera._log_connection
+
+    def receive_if_unlocked():
+        if not camera._control.acquire(blocking=False):
+            return False
+        try:
+            camera._receive()
+            return True
+        finally:
+            camera._control.release()
+
+    with ThreadPoolExecutor(max_workers=1) as watcher:
+        def log_during_stop(outcome):
+            # Try the watcher exactly between the stop reply and the log write.
+            if outcome == "stopped_before_frame":
+                assert not watcher.submit(receive_if_unlocked).result(timeout=2)
+            log_connection(outcome)
+
+        camera._log_connection = log_during_stop
+        assert camera.stop_live() == {"frames": 0}
+        assert watcher.submit(receive_if_unlocked).result(timeout=2)
+
+    lines = [line for line in caplog.messages if "connect_timing" in line]
+    assert len(lines) == 1 and "stopped_before_frame" in lines[0]
+    assert "first_frame_wait" not in camera.connect_timing
+
+
+@pytest.mark.parametrize("command", ["start", "set_gain"])
+def test_reply_error_before_first_frame(command, caplog):
+    from lda.hardware.cameras.direct_camera.client import _ReplyError
+    from lda.hardware.cameras.direct_camera.protocol import Reply
+
+    caplog.set_level("INFO")
+    camera = DirectCameraClient("simulated")
+    camera._process = Mock()
+    camera._process.is_alive.return_value = False
+    camera._pipe = Mock()
+    camera._pipe.recv.side_effect = [
+        Reply(0, "live", error="bad result"), Reply(1, "connected"),
+        Reply(2, "idle"), Reply(3, "closed"),
+    ]
+    camera._started_ns = camera._previous_ns = time.monotonic_ns()
+    camera._timing_open = True
+    camera.state = "connected" if command == "start" else "live"
+    with pytest.raises(_ReplyError, match="bad result"):
+        if command == "start":
+            camera.start_live()
+        else:
+            camera.set_gain(2)
+    camera.release()
+    lines = [line for line in caplog.messages if "connect_timing" in line]
+    assert len(lines) == 1 and "failed" in lines[0]
