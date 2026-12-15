@@ -56,6 +56,7 @@ Simulation mode never counts as validation of steps 3–10.
 2. 修改 Cell、Pipette 勾选和 Note，检查目录、文件名和重名编号与已有照片规则一致。保存中连按 F7 不排队。录制 MP4 和电生理时再拍照，检查预览恢复、录像连续性和采集日志。关闭 Live 或切到 NIS 后 F7 不生成文件。
 3. 导出实验报告，确认照片分组、缩略图和原图链接正确。在 Notebook 导入该报告，核对照片可见。
 4. 在 Windows 本机直接操作和通过 Chrome Remote Desktop 远程操作各做一轮。仅打开主窗口，保持 Camera Live，缩短显微镜面板至显示 Recent photos ▾，拍一张照片。每次从 Live 打开菜单，分别单击照片、单击菜单外、按 Esc。每次都应立即关闭，无需右键点标题栏或菜单栏。单击照片应暂停并预览，另两种操作应继续刷新画面。每次关闭后点击 Note 并键入字符，验证鼠标和键盘均可用。记录缩放、帧率、操作方式及失败步骤。
+5. Windows 本机和 Chrome Remote Desktop 各测试一次。打开 Recent photos 菜单后，点击其他程序（如 Chrome）或用 Alt+Tab 切换。确认菜单收起，目标程序持续接收鼠标和键盘输入，LDA 不抢回焦点。返回 LDA 后重新打开菜单，确认仍可选照片。
 
 ## 显微镜大窗口（2d）
 

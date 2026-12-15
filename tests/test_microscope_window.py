@@ -337,6 +337,15 @@ def test_disconnected_gain_and_status_message(main):
     assert view.gain.currentText() == "—" and not view.gain.isEnabled()
 
 
+def add_test_photo(panel, path, gray):
+    from PySide6.QtGui import QImage
+
+    image = QImage(40, 30, QImage.Format_Grayscale8)
+    image.fill(gray)
+    assert image.save(str(path))
+    panel._add_photo(path)
+
+
 def test_recent_owners_and_selection(main, tmp_path, monkeypatch):
     from PySide6.QtGui import QDesktopServices
 
@@ -346,9 +355,9 @@ def test_recent_owners_and_selection(main, tmp_path, monkeypatch):
     v = main.large_view
     v.resize(760, 460)
     for i in range(12):
-        p._add_photo(tmp_path / f"Cell1_long_filename_{i}.tif")
+        add_test_photo(p, tmp_path / f"Cell1_long_filename_{i}.tif", 20 + i)
     until(lambda: p.photos.button.isVisible() and v.photos.button.isVisible())
-    for widget, owner in ((p, main), (v, v)):
+    for row, (widget, owner) in enumerate(((p, main), (v, v)), 1):
         shelf = widget.photos
         shelf.button.click()
         popup = shelf.popup
@@ -357,12 +366,14 @@ def test_recent_owners_and_selection(main, tmp_path, monkeypatch):
         assert bool(popup.windowFlags() & Qt.WindowStaysOnTopHint) == (owner is v)
         assert owner.screen().availableGeometry().contains(popup.geometry())
         assert QApplication.activePopupWidget() is popup
-        action = popup.actions()[1]
+        action = popup.actions()[row]
         QTest.mouseClick(popup, Qt.LeftButton, pos=popup.actionGeometry(action).center())
         assert not popup.isVisible() and QApplication.activePopupWidget() is None
-        until(lambda: p.current.name.endswith("_10.tif"))
+        until(lambda: p.current.name.endswith(f"_{11 - row}.tif"))
+        assert v.canvas.image is not None
+        assert v.canvas.image.pixelColor(0, 0).red() == 31 - row
         assert v.photos.list.selectionModel() is p.recent_photos.selectionModel()
-        assert p.recent_photos.selectedItems() == [p.recent_photos.item(1)]
+        assert p.recent_photos.selectedItems() == [p.recent_photos.item(row)]
         shelf.button.click()
         assert popup.isVisible()
         p.releasing = True
@@ -387,7 +398,7 @@ def test_recent_owners_and_selection(main, tmp_path, monkeypatch):
         view = shelf.list
         assert view.viewport().height() >= 3 * view.sizeHintForRow(0)
         assert view.textElideMode() == Qt.ElideMiddle
-        assert view.currentIndex().row() == 2
+        assert view.currentIndex().row() == 3
         first = view.model().index(0, 0)
         assert first.data(Qt.ToolTipRole).endswith("new.tif")
         assert first.data(Qt.BackgroundRole)
@@ -566,3 +577,56 @@ def test_hidden_view_does_not_intercept_photo_escape(main):
     QTest.keyClick(menu, Qt.Key_Escape)
     assert QApplication.activePopupWidget() is None
     assert not menu.isVisible() and not main.large_view.isVisible()
+
+
+@pytest.mark.parametrize("state", ["disconnected", "paused", "live"])
+def test_recent_photo_pixels(main, tmp_path, state):
+    p = main.microscope
+    for gray in (40, 90, 140, 190):
+        add_test_photo(p, tmp_path / f"photo_{gray}.tif", gray)
+    for large, inline, row in ((True, True, 1), (True, False, 2), (False, True, 3), (False, False, 0)):
+        if large:
+            main.open_microscope()
+            widget = main.large_view
+            widget.resize(760, 600 if inline else 460)
+        else:
+            main.large_view.close()
+            widget = p
+            p.setFixedSize(343, 320 if inline else 198)
+        if state != "disconnected":
+            p.live.click()
+            until(lambda: p.feed.state == "live" and p.full_frame is not None)
+            if state == "paused":
+                p.live.click()
+                until(lambda: p.feed.state == "paused")
+        shelf = widget.photos
+        until(lambda: shelf.isEnabled() and shelf.list.isVisible() == inline and shelf.button.isVisible() != inline)
+        if inline:
+            view = shelf.list
+            index = view.model().index(row, 0)
+            QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(index).center())
+        else:
+            shelf.button.click()
+            menu = shelf.popup
+            QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(menu.actions()[row]).center())
+        gray = 190 - 50 * row
+        until(lambda: p.current == tmp_path / f"photo_{gray}.tif")
+        if state != "disconnected":
+            until(lambda: p.feed.state == "paused")
+        image = widget.canvas.image if large else p.view.pixmap().toImage()
+        assert image is not None and not image.isNull()
+        assert image.pixelColor(0, 0).red() == gray
+
+
+def test_recent_menu_does_not_reactivate_inactive_app(main, monkeypatch):
+    p = main.microscope
+    p.setFixedSize(343, 198)
+    until(p.photos_button.isVisible)
+    activated = []
+    monkeypatch.setattr(main, "activateWindow", lambda: activated.append(True))
+    p.photos_button.click()
+    assert p.photos.popup.isVisible()
+    monkeypatch.setattr(QApplication, "applicationState", lambda: Qt.ApplicationInactive)
+    p.photos.popup.close()
+    QApplication.processEvents()
+    assert not activated

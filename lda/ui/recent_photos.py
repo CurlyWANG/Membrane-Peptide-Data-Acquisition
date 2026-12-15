@@ -1,6 +1,6 @@
 """Two presentations of the panel's photo model, with one shared selection."""
 from PySide6.QtCore import QEvent, QPersistentModelIndex, Qt, QTimer
-from PySide6.QtWidgets import (QLabel, QListView, QListWidget, QMenu, QSizePolicy,
+from PySide6.QtWidgets import (QApplication, QLabel, QListView, QListWidget, QMenu, QSizePolicy,
                                QToolButton, QVBoxLayout, QWidget)
 
 
@@ -70,13 +70,20 @@ class RecentPhotos(QWidget):
         self.dismiss()
         super().hideEvent(event)
 
+    def restore_focus(self):
+        owner = self.window()
+        # activeWindow() can be None while the menu itself has native focus.
+        if (QApplication.applicationState() == Qt.ApplicationActive and owner.isVisible()
+                and QApplication.focusWindow() in (owner.windowHandle(), self.popup.windowHandle())):
+            owner.activateWindow()
+
     def show_popup(self):
         if not self.button.isVisible() or not self.isEnabled():
             return
         owner = self.window()
         if self.popup is None:
             self.popup = QMenu(owner)
-            self.popup.aboutToHide.connect(owner.activateWindow)
+            self.popup.aboutToHide.connect(self.restore_focus)
             self.popup.setToolTipsVisible(True)
         menu = self.popup
         menu.clear()

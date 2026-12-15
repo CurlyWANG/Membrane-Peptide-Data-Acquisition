@@ -362,6 +362,8 @@ class MicroscopePanel(Card):
                 self.detach_live()
             self.settings.setValue("camera/source", "camera-direct" if direct else "nis")
         self.direct = direct
+        if not direct:
+            self.photo_mode = False
         self.expand.setVisible(direct)
         self.source_changed.emit(direct)
         self.direct_action.setChecked(direct)
@@ -914,8 +916,10 @@ class MicroscopePanel(Card):
         if self.movie is not None or self.releasing or self.failed:
             return
         path = Path(item.data(Qt.UserRole))
-        if self.direct_active:
+        # Photo display belongs to both direct-camera canvases, even offline.
+        if self.direct:
             self.photo_mode = True
+        if self.direct_active:
             self.feedback = ""
             if self.feed.state == "live":
                 self._live_clicked(False)
