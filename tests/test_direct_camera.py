@@ -227,7 +227,7 @@ def test_nikon_stub():
     camera.ctrl.Devices.Item.return_value.Address = "U2 Demo"
     camera.client = Mock()
     camera.client.CreateObject.return_value = camera.ctrl
-    with pytest.raises(RuntimeError, match="未连接"):
+    with pytest.raises(RuntimeError, match=r"^No camera connected\.$"):
         camera.connect()
     camera.ctrl.Device.Connect.assert_not_called()
     gain = Obj(RawValue=2, RangeLowerLimit=0, RangeHigherLimit=10)
@@ -944,3 +944,11 @@ def test_reply_error_before_first_frame(command, caplog):
     camera.release()
     lines = [line for line in caplog.messages if "connect_timing" in line]
     assert len(lines) == 1 and "failed" in lines[0]
+
+
+def test_no_connected_camera_message(nikon):
+    nikon.client = Mock()
+    nikon.client.CreateObject.return_value = nikon.ctrl
+    nikon.ctrl.Devices.Count = 0
+    with pytest.raises(RuntimeError, match=r"^No camera connected\.$"):
+        nikon.connect()

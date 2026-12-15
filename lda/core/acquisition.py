@@ -110,9 +110,12 @@ class AcquisitionEngine:
         watch = StallWatch(min(0.15, 0.6 * self.profile.ao_lead_ms / 1000))
         st = self.stats
         t0 = None
+        wall = serviced = returned = delivered = end = None
         previous_ms = None
 
         def timing(end):
+            if t0 is None:
+                return "loop not started"
             # A failed phase includes time through the exception. Later phases
             # have not run. Only format strings on a stall or error.
             service = serviced if serviced is not None else end
@@ -193,12 +196,18 @@ class AcquisitionEngine:
                 watch.check(end - t0, context)
         except Exception as exc:  # HardwareError or anything unexpected
             end = time.perf_counter()
-            watch.error(context)
-            watch.close()
             self.error = str(exc)
+            try:
+                watch.error(context)
+            except Exception:
+                log.exception("Could not report acquisition failure to the hang log")
+            watch.close()
             log.exception("Acquisition stopped by error")
             if fault_sample is not None:
-                log.error("AO command missing loop timing: %s", timing(end))
+                try:
+                    log.error("AO command missing loop timing: %s", timing(end))
+                except Exception:
+                    log.exception("Could not format AO command missing loop timing")
             self.bus.publish("acquisition.fault", {"message": self.error,
                                                    "sample": self.next_index if fault_sample is None else fault_sample})
         finally:

@@ -1286,9 +1286,7 @@ class MainWindow(QMainWindow):
         self.stage_ip_button.setEnabled(can_change)
         self.stage_connect.setEnabled(can_change)
         self.stage_disconnect.setEnabled(can_change and trace is not None)
-        self.stage_label.setVisible(True)
-        if trace is None:
-            self.stage_label.setText("SICM ○ not connected")
+        self.stage_label.setVisible(trace is not None and not self.statusBar().currentMessage())
         values = {}
         self.measure.sicm_timing.setVisible(trace is not None)
         if trace:

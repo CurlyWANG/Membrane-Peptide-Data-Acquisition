@@ -312,3 +312,16 @@ def test_shared_naming_and_controls(main, monkeypatch):
     assert v.exposure.geometry().right() < v.controls.gain_label.x()
     for obj in v.findChildren(QWidget):
         assert not re.search(r"[一-龥]", obj.toolTip() + str(getattr(obj, "text", lambda: "")()))
+
+
+def test_disconnected_gain_and_status_message(main):
+    main.resize(1536, 824)
+    main.statusBar().showMessage("Snapshot saved")
+    main._update_ui()
+    assert main.stage_label.isHidden()
+    main.statusBar().clearMessage()
+    main._update_ui()
+    assert main.stage_label.isHidden()
+    main.open_microscope()
+    view = main.large_view
+    assert view.gain.currentText() == "—" and not view.gain.isEnabled()

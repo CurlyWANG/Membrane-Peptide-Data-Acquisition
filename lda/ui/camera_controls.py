@@ -150,7 +150,7 @@ class Controls:
             if factor is None and fallback and 0 <= n <= 22:
                 factor = NIS_GAIN_TABLE[n]
             rows.append((f"{factor:.2f}x" if factor is not None else f"Step {n}", n))
-        self.gain.populate(rows or [("Unsupported", None)], step)
+        self.gain.populate(rows or [("—", None)], step)
         self.gain.setEnabled(step is not None)
         self.gain_label.setText("Gain ⓘ" if fallback else "Gain")
         self.gain_label.setToolTip(NIS_HINT if fallback else "")

@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from lda import diagnostics
 from lda.core.acquisition import AcquisitionEngine
@@ -119,3 +120,87 @@ def test_scheduler_jitter_rate_limit_and_summary(monkeypatch, caplog):
     assert re.search(r"\d\d:\d\d:\d\d\.\d{3}", warnings[0])
     summaries = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
     assert summaries == ["Scheduler jitter last minute: max=150.000 ms p99=5.000 ms"]
+
+
+@pytest.mark.parametrize("failure", ["none", "context", "report"])
+def test_first_iteration_fault_survives_diagnostic_failure(tmp_path, monkeypatch, caplog, failure):
+    class FailingRead(SimulatedDAQ):
+        def read(self, timeout):
+            raise RuntimeError("first read failed")
+
+    def broken(*args):
+        raise RuntimeError("diagnostic failure")
+
+    if failure == "context":
+        monkeypatch.setattr("lda.core.acquisition.timestamp", broken)
+    elif failure == "report":
+        monkeypatch.setattr(StallWatch, "error", broken)
+
+    events = {}
+    bus = EventBus()
+    for topic in ("acquisition.fault", "acquisition.error"):
+        bus.subscribe(topic, events.__setitem__)
+    acq = AcquisitionEngine(bus)
+    output = OutputEngine(bus)
+    profile = default_profile()
+    output.configure(profile)
+    path = tmp_path / "hang.log"
+    with HangWatchdog(path, lambda: "", timeout=60):
+        acq.start(FailingRead(profile), profile, output)
+        acq._thread.join(2)
+    assert not acq.worker_alive and acq.error == "first read failed"
+    assert events["acquisition.fault"] == {"message": acq.error, "sample": 0}
+    assert events["acquisition.error"]["message"] == acq.error
+    if failure == "none":
+        assert "previous_ms=n/a" in path.read_text()
+    else:
+        assert "diagnostic failure" in caplog.text
+        if failure == "context":
+            assert "context unavailable" in path.read_text()
+
+
+def test_probe_repeated_sessions_leave_no_threads():
+    bus = EventBus()
+    engine = AcquisitionEngine(bus)
+    profile = default_profile()
+    output = OutputEngine(bus)
+    probes = []
+    for _ in range(4):
+        output.configure(profile)
+        engine.start(SimulatedDAQ(profile), profile, output)
+        probes.append(engine.jitter)
+        assert engine.stop()
+        engine.jitter.join(.5)
+    assert len(set(probes)) == 4
+    assert not any(probe.is_alive() for probe in probes)
+
+
+@pytest.mark.parametrize("missing_name", [False, True])
+def test_unreadable_dump_is_unknown(tmp_path, monkeypatch, caplog, missing_name):
+    def unreadable(*args):
+        raise OSError("read denied")
+
+    path = tmp_path / "hang.log"
+    with HangWatchdog(path, lambda: "", timeout=60):
+        watch = StallWatch(.15)
+        try:
+            watch.arm()
+            if missing_name:
+                watch.file = SimpleNamespace(write=watch.file.write, tell=watch.file.tell)
+            else:
+                monkeypatch.setattr("lda.hang_watchdog.open", unreadable, raising=False)
+            watch.error(lambda: "first read")
+        finally:
+            watch.close()
+    assert "dump_triggered=unknown first read" in path.read_text()
+    assert "Could not check the hang log" in caplog.text
+
+
+def test_stall_warning_handles_broken_context(caplog):
+    def broken():
+        raise RuntimeError("cannot format context")
+
+    watch = StallWatch(.15)
+    assert watch.check(.2, broken)
+    assert "Could not format acquisition stall context" in caplog.text
+    assert "context unavailable" in caplog.text

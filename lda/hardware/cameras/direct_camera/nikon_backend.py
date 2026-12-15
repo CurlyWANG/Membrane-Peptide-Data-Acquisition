@@ -244,7 +244,7 @@ class Nikon:
             if selected is None and "DEMO" not in address.upper():
                 selected = item
         if selected is None:
-            raise RuntimeError("相机未连接")
+            raise RuntimeError("No camera connected.")
         self.ctrl.Device = selected
         self.device = self.ctrl.Device
         self.timing.begin("device_connect")

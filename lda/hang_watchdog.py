@@ -60,6 +60,14 @@ class StallWatch:
             faulthandler.dump_traceback_later(self.limit, file=self.file)
             self._armed = True
 
+    @staticmethod
+    def _context(context):
+        try:
+            return str(context())
+        except Exception:
+            log.exception("Could not format acquisition stall context")
+            return "context unavailable"
+
     def _report(self, message, context):
         # A delayed native timer may never have fired. Check its actual header
         # after cancellation instead of inferring a dump from elapsed time.
@@ -72,14 +80,15 @@ class StallWatch:
                     with open(self.file.name, "rb") as reader:
                         reader.seek(self._offset)
                         status = "yes" if any(line.startswith(b"Timeout (") for line in reader) else "no"
-                except OSError:
+                except (OSError, ValueError, AttributeError, TypeError):
+                    log.exception("Could not check the hang log for a native dump")
                     status = "unknown"
             note = " thread stacks above were captured" if status == "yes" else ""
-            self.file.write(f"{_now()} {message} dump_triggered={status}{note} {context()}\n"
+            self.file.write(f"{_now()} {message} dump_triggered={status}{note} {self._context(context)}\n"
                             f"{_thread_names()}\n")
             self._offset = self.file.tell()
         except (OSError, ValueError):
-            pass
+            log.exception("Could not write acquisition diagnostics to the hang log")
 
     def error(self, context):
         if self.file is not None:
@@ -98,7 +107,7 @@ class StallWatch:
         if now - self._last_warning >= 5.0:
             more = f" ({self._suppressed} more since the last warning)" if self._suppressed else ""
             log.warning("Acquisition loop delayed %.0f ms%s; %s. Details in the hang log.",
-                        seconds * 1000, more, context())
+                        seconds * 1000, more, self._context(context))
             self._last_warning, self._suppressed = now, 0
         else:
             self._suppressed += 1
