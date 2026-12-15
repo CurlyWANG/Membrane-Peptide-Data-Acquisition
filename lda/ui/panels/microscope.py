@@ -14,7 +14,7 @@ from statistics import median
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import (
-    QGridLayout, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QWidgetAction, QListWidget,
+    QGridLayout, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QWidgetAction,
     QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -23,6 +23,7 @@ from ...hardware.cameras.folder_watch import PREVIEW_EXT, FolderWatcher, microsc
 from ..camera_feed import camera_feed, unavailable
 from ..camera_snapshot import save_snapshot
 from ..theme import icon
+from ..recent_photos import RecentPhotos
 from ..widgets.common import Card
 
 
@@ -130,13 +131,30 @@ class MicroscopePanel(Card):
         self.region_action.setEnabled(False)
         menu.addAction("Show full image", self.reset_region)
         menu.addSection("Photos")
-        menu.addAction("Watch NIS save folder…", self.choose_folder)
+        self.folder_choice = menu.addAction("Watch NIS save folder…", self.choose_folder)
         self.open_photo_action = menu.addAction("Open last imported photo", self.open_current)
         self.open_photo_action.setEnabled(False)
         menu.addSection("Manual import")
         menu.addAction("Import newest from watched folder", self.import_latest)
-        menu.addAction("Import image file…", self.import_file)
+        self.file_choice = menu.addAction("Import image file…", self.import_file)
         menu_button.setMenu(menu)
+
+    def window_menu(self, owner):
+        # QWidgetAction's default widget can only belong to one menu.
+        menu = QMenu(owner)
+        dialogs = {self.region_action: self.choose_region, self.folder_choice: self.choose_folder,
+                   self.file_choice: self.import_file}
+        for action in self.device_menu.menu().actions():
+            if action in dialogs:
+                local = menu.addAction(action.text(), lambda checked=False, fn=dialogs[action]: fn(owner=owner))
+            elif action is self.disconnect_action:
+                local = menu.addAction(action.text(), action.trigger)
+            else:
+                menu.addAction(action)
+                continue
+            local.setEnabled(action.isEnabled())
+            action.enabledChanged.connect(local.setEnabled)
+        return menu
 
     def _build_view(self, c):
         self.view = QLabel()
@@ -153,7 +171,8 @@ class MicroscopePanel(Card):
         self.overlay = Overlay(self.view, self)
         self.recovery = Recovery(self.view, self)
         grid = QGridLayout()
-        grid.setSpacing(4)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(2)
         grid.setColumnStretch(0, 1)
         grid.setRowStretch(1, 1)
         self.body.addLayout(grid)
@@ -170,19 +189,17 @@ class MicroscopePanel(Card):
         grid.addWidget(sidebar, 1, 1)
         stack = QVBoxLayout(sidebar)
         stack.setContentsMargins(0, 0, 0, 0)
-        stack.setSpacing(4)
+        stack.setSpacing(2)
         self.camera_controls = QWidget()
         stack.addWidget(self.camera_controls)
         self.camera_controls.setEnabled(False)
-        self.photos_button = QToolButton(text="Recent photos ▾")
-        self.photos_button.setStyleSheet("QToolButton {border:1px solid #c0cedd;border-radius:4px;font-weight:bold}")
-        self.photos_button.clicked.connect(self._photos)
         for parent, rows in ((self.camera_controls, [(QLabel("Exposure"), self.exposure),
                                                        (None, self.auto), (c.gain_label, self.gain)]),
                              (sidebar, [(self.cell_button, self.pipette_button),
-                                        (QLabel("Note"), self.note), (None, self.photos_button)])):
+                                        (QLabel("Note"), self.note)])):
             fields = QGridLayout()
-            fields.setSpacing(4)
+            fields.setHorizontalSpacing(4)
+            fields.setVerticalSpacing(1)
             fields.setContentsMargins(0, 0, 0, 0)
             if parent is sidebar:
                 stack.addLayout(fields)
@@ -191,21 +208,14 @@ class MicroscopePanel(Card):
             fields.setColumnMinimumWidth(0, 52)
             for i, (label, field) in enumerate(rows):
                 if label:
-                    label.setFixedSize(52, 19)
+                    label.setFixedSize(52, 24 if field in (self.exposure, self.gain) else 19)
                     fields.addWidget(label, i, 0)
-                field.setFixedSize(102, 20 if field is self.photos_button else 19)
+                field.setFixedSize(102, 24 if field in (self.exposure, self.gain) else 19)
                 fields.addWidget(field, i, 1)
-        stack.addStretch()
-        self.recent_photos = QListWidget(self)
-        self.recent_photos.setWindowFlags(Qt.Popup)
-        self.recent_photos.hide()
-        self.recent_photos.setStyleSheet("QListWidget::item {padding:4px 6px} QListWidget {font-size:12px}")
-        self.recent_photos.setAccessibleName("Recent photos")
-        self.recent_photos.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.recent_photos.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.recent_photos.setTextElideMode(Qt.ElideMiddle)
-        self.recent_photos.itemClicked.connect(self.select_photo)
-        self.recent_photos.itemDoubleClicked.connect(self.open_photo)
+        self.photos = RecentPhotos(self)
+        stack.addWidget(self.photos, 1)
+        self.photos_button = self.photos.button
+        self.recent_photos = self.photos.list
         self.header.layout().insertWidget(1, self.status)
 
     def remember_context(self):
@@ -236,8 +246,8 @@ class MicroscopePanel(Card):
             self.contexts.append(context)
         self.changed.emit()
 
-    def choose_cell(self):
-        number, ok = QInputDialog.getInt(self, "Select Cell", "Cell number", self.cell, 1, 999999)
+    def choose_cell(self, owner):
+        number, ok = QInputDialog.getInt(owner, "Select Cell", "Cell number", self.cell, 1, 999999)
         if ok and number != self.cell:
             previous = self.cell
             self.cell = number
@@ -246,13 +256,6 @@ class MicroscopePanel(Card):
             self.remember_context()
             self.ws.add_event("Cell changed", f"Cell{previous} → Cell{number}", internal=True,
                               extra_info={"cell": f"Cell{number}"})
-
-    def _photos(self):
-        popup = self.recent_photos
-        popup.setFixedSize(310, min(240, max(52, 26 * popup.count() + 8)))
-        popup.move(self.photos_button.mapToGlobal(self.photos_button.rect().bottomRight())
-                   - popup.rect().topRight())
-        popup.show()
 
     def _feedback(self, text):
         self.feedback = text
@@ -302,9 +305,8 @@ class MicroscopePanel(Card):
                         self.open_photo_action, self.recent_photos):
             control.setToolTip(locked or (reason if control is self.direct_action else ""))
         self.snapshot_button.setEnabled(live and self.photo_job is None and self.full_frame is not None)
-        self.photos_button.setEnabled(not (recording or busy or waiting or self.lost))
+        self.photos.setEnabled(not (recording or busy or waiting or self.lost))
         self.open_photo_action.setEnabled(bool(self.recent_photos.count()) and not recording)
-        self.recent_photos.setEnabled(not recording)
         self.disconnect_action.defaultWidget().setToolTip(locked)
         seconds = self.video_elapsed
         self.controls.recording(seconds)
@@ -380,7 +382,7 @@ class MicroscopePanel(Card):
         self._refresh()
         self._show_text()
 
-    def _live_clicked(self, checked):
+    def _live_clicked(self, checked, owner=None):
         if self.movie or self.releasing or self.failed:
             return
         if not checked and self.direct_active:
@@ -393,6 +395,7 @@ class MicroscopePanel(Card):
         elif not checked:
             self.detach_live()
         elif self.direct:
+            self.connection_owner = owner or self.window()
             self._connect_camera()
         else:
             self.toggle_live(True)
@@ -442,14 +445,17 @@ class MicroscopePanel(Card):
             self.select_source(False)
         if state == "released" and not self.lost:
             self.notice.emit("Camera released. You can open NIS.")
+        owner = getattr(self, "connection_owner", self.window())
+        if not owner.isVisible():
+            owner = self.window()
         if state == "nis":
-            box = QMessageBox(QMessageBox.Warning, "Camera Live", data, QMessageBox.Cancel, self)
+            box = QMessageBox(QMessageBox.Warning, "Camera Live", data, QMessageBox.Cancel, owner)
             switch = box.addButton("Use NIS window", QMessageBox.AcceptRole)
             box.exec()
             if box.clickedButton() == switch:
                 self.select_source(False)
         elif state == "confirm":
-            if QMessageBox.question(self, "Camera Live",
+            if QMessageBox.question(owner, "Camera Live",
                     f"DsU2.exe is running (PID {sorted(data)}). End it and connect?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
                 self._connect_camera(data)
@@ -602,7 +608,7 @@ class MicroscopePanel(Card):
         while (directory / (suggested + ".mp4")).exists():
             number += 1
             suggested = f"{context[4]}_{number}"
-        name, accepted = QInputDialog.getText(dialog_parent or self, "Record microscope video",
+        name, accepted = QInputDialog.getText(dialog_parent or self.window(), "Record microscope video",
                                                f"File name in {directory}", text=suggested)
         self.controls.recording(None)
         if not accepted or self.full_frame is None:
@@ -714,12 +720,12 @@ class MicroscopePanel(Card):
         from ...hardware.cameras.movie_worker import shared_worker
         shared_worker().shutdown()
 
-    def choose_region(self):
+    def choose_region(self, *, owner=None):
         if self.movie is not None or self.full_frame is None:
             return
         from ..dialogs.nis_region import select_region
         frame = self.full_frame
-        rect = select_region(frame, self)
+        rect = select_region(frame, owner or self.window())
         if rect is not None:
             self.region, self.region_size = rect, frame.size()
             self.settings.setValue(self.region_key, rect)
@@ -829,8 +835,8 @@ class MicroscopePanel(Card):
         else:
             self.view.setText("Choose the NIS save folder on Devices.")
 
-    def choose_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "Folder where the camera software saves images",
+    def choose_folder(self, *, owner=None):
+        d = QFileDialog.getExistingDirectory(owner or self.window(), "Folder where the camera software saves images",
                                              str(self.watcher.folder or Path.home()))
         if d:
             self.watcher.set_folder(Path(d))
@@ -875,7 +881,7 @@ class MicroscopePanel(Card):
     def _add_photo(self, saved):
         self.remember_media_folder(saved)
         selected = self.recent_photos.selectedItems()
-        item = QListWidgetItem(time.strftime("%H:%M:%S  ") + saved.name)
+        item = QListWidgetItem(saved.name)
         item.setBackground(QColor("#d9eafe"))
         QTimer.singleShot(2000, self, lambda: self._unhighlight(item))
         item.setData(Qt.UserRole, str(saved))
@@ -898,8 +904,9 @@ class MicroscopePanel(Card):
             return
         self._import(p)
 
-    def import_file(self):
-        fn, _ = QFileDialog.getOpenFileName(self, "Import image", "", "Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.nd2)")
+    def import_file(self, *, owner=None):
+        fn, _ = QFileDialog.getOpenFileName(owner or self.window(), "Import image", "",
+                                            "Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.nd2)")
         if fn:
             self._import(Path(fn))
 
@@ -971,7 +978,7 @@ class MicroscopePanel(Card):
 
     def open_photo(self, item):
         if self.movie is None:
-            self.recent_photos.hide()
+            self.photos.popup.hide()
             QDesktopServices.openUrl(QUrl.fromLocalFile(item.data(Qt.UserRole)))
 
     @staticmethod

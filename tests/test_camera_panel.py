@@ -409,9 +409,10 @@ def test_pause_resume_photo_and_disconnect(panel):
     assert p.current.name in p.feedback
     p._clear_feedback()
     p.photos_button.click()
-    assert p.recent_photos.isVisible()
-    p.recent_photos.itemClicked.emit(p.recent_photos.item(0))
-    p.recent_photos.hide()
+    popup = p.photos.popup
+    assert popup.isVisible()
+    popup.clicked.emit(popup.model().index(0, 0))
+    assert not popup.isVisible()
     until(lambda: p.feed.state == "paused")
     assert client.state == "connected" and child.is_alive()
     assert "Camera held by LDA" in p.overlay.caption.text()

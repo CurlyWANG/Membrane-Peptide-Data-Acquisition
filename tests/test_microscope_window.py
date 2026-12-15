@@ -79,7 +79,15 @@ def test_live_window(main, monkeypatch):
         return "test", True
 
     monkeypatch.setattr(QInputDialog, "getText", name)
+    v.resize(760, 460)
+    until(v.photos.button.isVisible)
+    v.photos.button.click()
+    assert v.photos.popup.isVisible()
     v.record.click()
+    for shelf in (p.photos, v.photos):
+        assert not shelf.isEnabled() and not shelf.popup.isVisible()
+        shelf.show_popup()
+        assert not shelf.popup.isVisible()
     movie = p.movie
     assert movie and not v.gain.isEnabled()
     assert p.folder_button.parentWidget() is p.header
@@ -327,3 +335,164 @@ def test_disconnected_gain_and_status_message(main):
     main.open_microscope()
     view = main.large_view
     assert view.gain.currentText() == "—" and not view.gain.isEnabled()
+
+
+def test_recent_owners_and_selection(main, tmp_path, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+
+    p = main.microscope
+    p.setFixedSize(343, 198)
+    main.open_microscope()
+    v = main.large_view
+    v.resize(760, 460)
+    for i in range(12):
+        p._add_photo(tmp_path / f"Cell1_long_filename_{i}.tif")
+    until(lambda: p.photos.button.isVisible() and v.photos.button.isVisible())
+    for widget, owner in ((p, main), (v, v)):
+        shelf = widget.photos
+        shelf.button.click()
+        popup = shelf.popup
+        assert popup.parentWidget() is owner and popup.windowType() == Qt.Popup
+        assert popup.windowHandle().transientParent() is owner.windowHandle()
+        assert bool(popup.windowFlags() & Qt.WindowStaysOnTopHint) == (owner is v)
+        assert owner.screen().availableGeometry().contains(popup.geometry())
+        assert QApplication.activePopupWidget() is popup
+        index = popup.model().index(1, 0)
+        QTest.mouseClick(popup.viewport(), Qt.LeftButton, pos=popup.visualRect(index).center())
+        assert not popup.isVisible() and QApplication.activePopupWidget() is None
+        assert p.current.name.endswith("_10.tif")
+        assert v.photos.list.selectionModel() is p.recent_photos.selectionModel()
+        assert p.recent_photos.selectedItems() == [p.recent_photos.item(1)]
+        shelf.button.click()
+        assert popup.isVisible()
+        p.releasing = True
+        p._refresh()
+        assert not popup.isVisible()
+        shelf.show_popup()
+        assert not popup.isVisible()
+        p.releasing = False
+        p._refresh()
+    for pinned in (False, True):
+        v.pin.click()
+        v.photos.button.click()
+        popup = v.photos.popup
+        assert bool(popup.windowHandle().flags() & Qt.WindowStaysOnTopHint) == pinned
+        QTest.keyClick(popup, Qt.Key_Escape)
+        assert not popup.isVisible() and v.isVisible()
+    p.setFixedSize(480, 380)
+    v.resize(1000, 700)
+    until(lambda: v.photos.list.isVisible() and p.recent_photos.isVisible())
+    p._add_photo(tmp_path / "new.tif")
+    for shelf in (p.photos, v.photos):
+        view = shelf.list
+        assert view.viewport().height() >= 3 * view.sizeHintForRow(0)
+        assert view.textElideMode() == Qt.ElideMiddle
+        assert view.currentIndex().row() == 2
+        first = view.model().index(0, 0)
+        assert first.data(Qt.ToolTipRole).endswith("new.tif")
+        assert first.data(Qt.BackgroundRole)
+    until(lambda: not first.data(Qt.BackgroundRole))
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    for shelf in (p.photos, v.photos):
+        shelf.list.doubleClicked.emit(first)
+        assert shelf.list.isVisible()
+    assert opened == [str(tmp_path / "new.tif")] * 2
+
+
+def test_window_popups(main, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QFileDialog
+
+    main.open_microscope()
+    v, p = main.large_view, main.microscope
+    for widget, owner in ((p, main), (v, v)):
+        menu = widget.device_menu.menu()
+        assert menu.parentWidget().window() is owner
+        assert p.nis_action in menu.actions() and p.direct_action in menu.actions()
+        menu.popup(QPoint(20, 20))
+        assert menu.windowType() == Qt.Popup
+        assert menu.windowHandle().transientParent() is owner.windowHandle()
+        assert owner.screen().availableGeometry().contains(menu.geometry())
+        menu.hide()
+        seen = []
+
+        def dismiss():
+            dialog = QApplication.activeModalWidget()
+            seen.append((dialog.parentWidget(), dialog.windowType(), dialog.windowHandle().transientParent()))
+            dialog.reject()
+
+        QTimer.singleShot(0, dismiss)
+        widget.cell_button.click()
+        assert seen == [(owner, Qt.Dialog, owner.windowHandle())]
+        p.full_frame = QImage(64, 64, QImage.Format_Grayscale8)
+        p.region_action.setEnabled(True)
+        region = next(a for a in menu.actions() if a.text() == p.region_action.text())
+        QTimer.singleShot(0, dismiss)
+        region.trigger()
+        assert seen.pop() == (owner, Qt.Dialog, owner.windowHandle())
+        QTimer.singleShot(0, dismiss)
+        p.video_button.setEnabled(True)
+        widget.toggle_movie()
+        assert seen.pop() == (owner, Qt.Dialog, owner.windowHandle())
+        p.full_frame = None
+        parents = []
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda parent, *a: parents.append(parent))
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda parent, *a: (parents.append(parent), ""))
+        for action in menu.actions():
+            if action.text() in (p.folder_choice.text(), p.file_choice.text()):
+                action.trigger()
+        assert parents == [owner, owner]
+        p.camera_controls.setEnabled(True)
+        for combo in (widget.exposure, widget.gain):
+            combo.setEnabled(True)
+            combo.addItem("test")
+            combo.showPopup()
+            popup = combo.view().window()
+            assert popup.windowType() == Qt.Popup
+            assert popup.parentWidget().window() is owner
+            assert popup.windowHandle().transientParent() is owner.windowHandle()
+            combo.setEnabled(False)
+            assert not popup.isVisible()
+
+
+def test_header_widths(main):
+    main.open_microscope()
+    v = main.large_view
+    for width in (760, 820, 909, 910, 990, 1000, 1018, 1218, 760):
+        v.resize(width, 600)
+        QApplication.processEvents()
+        assert v.width() == width
+        assert v.actions.rect().contains(v.snapshot.geometry())
+        assert v.note.x() - v.note_label.geometry().right() <= 6
+        assert 120 <= v.note.width() <= 260
+        assert (v.note_group.y() > v.cell_button.geometry().bottom()) == (width < 910)
+        assert v.stop.mapTo(v, v.stop.rect().topRight()).x() == width - 18
+        row = (v.controls.status, v.cell_button, v.pipette_button, v.device_menu,
+               v.pin, v.close_button, v.stop)
+        assert all(a.geometry().right() < b.x() for a, b in zip(row, row[1:]))
+
+
+def test_camera_prompts_follow_initiator(main, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    main.open_microscope()
+    p, v = main.microscope, main.large_view
+    monkeypatch.setattr(p, "_connect_camera", lambda: None)
+    seen = []
+
+    def dismiss():
+        box = QApplication.activeModalWidget()
+        seen.append((type(box), box.parentWidget(), box.windowType(),
+                     box.windowHandle().transientParent() is owner.windowHandle()))
+        box.reject()
+
+    for widget, owner in ((p, main), (v, v)):
+        for state, data in (("nis", "Close NIS first."), ("confirm", {123})):
+            widget.live.click()
+            p.direct_active = True
+            QTimer.singleShot(0, dismiss)
+            p._feed_changed(state, data)
+            assert seen.pop() == (QMessageBox, owner, Qt.Dialog, True)

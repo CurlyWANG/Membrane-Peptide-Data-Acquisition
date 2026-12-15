@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QGridLayout, QHBoxLayout, QLabel,
                                QProgressBar, QPushButton,
                                QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
+from .recent_photos import RecentPhotos
 from .camera_controls import Controls, Overlay, Recovery
 from ..analysis.decimate import minmax
 from ..hardware.cameras.folder_watch import photo_stem
@@ -125,25 +126,41 @@ class MicroscopeWindow(QWidget):
         self.live, self.record, self.snapshot = c.live, c.record, c.snapshot
         self.exposure, self.gain, self.auto = c.exposure, c.gain, c.auto
         self.cell_button, self.pipette_button, self.note = c.cell, c.pipette, c.note
-        self.note.setFixedWidth(95)
+        self.note.setMinimumWidth(120)
+        self.note.setMaximumWidth(260)
+        self.note_group = QWidget()
+        note_row = QHBoxLayout(self.note_group)
+        note_row.setContentsMargins(0, 0, 0, 0)
+        note_row.setSpacing(4)
+        self.note_label = QLabel("Note")
+        self.note_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        note_row.addWidget(self.note_label)
+        note_row.addWidget(self.note)
+        self.note_group.setMaximumWidth(self.note_label.sizeHint().width() + 4 + 260)
         self.note.textChanged.connect(p.note.setText)
         self.pipette_button.clicked.connect(p.pipette_button.click)
         top.setSpacing(4)
-        for widget in (c.status, c.cell, c.pipette, QLabel("Note"), c.note):
-            top.addWidget(widget)
+        for widget in (c.status, c.cell, c.pipette):
+            top.addWidget(widget, 0, Qt.AlignLeft)
+        self.top = top
+        top.addWidget(self.note_group)
         self.context = flexible(top)
+        top.addStretch(1)
         self.context.setObjectName("muted")
         self.context.setTextFormat(Qt.PlainText)
         self.context.setToolTip("If the name already exists, the saved file will include a numeric suffix.")
         self.device_menu = QToolButton(text="≡")
-        self.device_menu.setMenu(p.device_menu.menu())
+        self.device_menu.setMenu(p.window_menu(self))
         self.device_menu.setPopupMode(QToolButton.InstantPopup)
         top.addWidget(self.device_menu)
         self.pin = button(top, "On top", self.change_pin)
         self.pin.setCheckable(True)
         self.pin.setChecked(True)
         self.close_button = button(top, "Close (F8 / Esc)", self.close)
-        button(top, "Stop all (F12)", main.stop_all, "stopAll")
+        self.stop = button(top, "Stop all (F12)", main.stop_all, "stopAll")
+        self.note_line = QHBoxLayout()
+        header.addLayout(self.note_line)
+        self.note_line.addStretch()
         state = QHBoxLayout()
         header.addLayout(state)
         self.output = flexible(state)
@@ -166,6 +183,8 @@ class MicroscopeWindow(QWidget):
         self.parameters = QWidget()
         controls = QHBoxLayout(self.parameters)
         controls.setContentsMargins(0, 0, 0, 0)
+        c.exposure.setFixedHeight(26)
+        c.gain.setFixedHeight(26)
         c.exposure.setFixedWidth(94)
         c.gain.setFixedWidth(88)
         for widget in (QLabel("Exposure"), c.exposure, c.gain_label, c.gain, c.auto):
@@ -230,6 +249,7 @@ class MicroscopeWindow(QWidget):
         column = QVBoxLayout(self.side)
         column.setContentsMargins(0, 0, 0, 0)
         readings = card(column)
+        readings.parentWidget().setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         heading = QHBoxLayout()
         readings.addLayout(heading)
         self.reading_title = QLabel("Readings", objectName="cardTitle")
@@ -266,6 +286,7 @@ class MicroscopeWindow(QWidget):
         title.addWidget(self.plot_title, 1)
         self.fit_y = button(title, "Fit Y", self.fit_current)
         self.plot_widget = pg.PlotWidget(background=self.main.theme["plot_bg"])
+        self.plot_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.plot_widget.setMouseEnabled(x=False, y=True)
         self.plot_widget.hideButtons()
         self.plot_widget.setXRange(-5, 0, padding=0)
@@ -275,6 +296,7 @@ class MicroscopeWindow(QWidget):
         self.curve = self.plot_widget.plot(pen=self.main.theme["trace_i"])
         self.chart.addWidget(self.plot_widget, 1)
         self.help = card(column)
+        self.help.parentWidget().setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.help.addWidget(QLabel("Manual focus", objectName="cardTitle"))
         self.large_focus = QLabel("—")
         self.large_focus.setStyleSheet("font-size: 26px; font-weight: 600")
@@ -284,7 +306,11 @@ class MicroscopeWindow(QWidget):
         self.focus_value.setToolTip(hint)
         self.focus.setToolTip(hint)
         self.secondary = button(self.help, "Snapshot (F7)", lambda: self.invoke(self.panel.snapshot_button), "primary")
-        column.addStretch()
+        self.photos = RecentPhotos(self.panel, self.panel.recent_photos)
+        column.addWidget(self.photos, 1)
+        self.chart.parentWidget().setMinimumHeight(110)
+        self.chart.parentWidget().setMaximumHeight(265)
+        self.photos.setEnabled(self.panel.photos.isEnabled())
 
     def fit_current(self):
         view = self.plot_widget.getViewBox()
@@ -300,15 +326,33 @@ class MicroscopeWindow(QWidget):
     def arrange(self):
         width = 212 if self.compact else min(460, max(280, self.width() - 752))
         self.side.setFixedWidth(width)
-        narrow = self.width() - width < 710
+        # Reserve the two card margins, the inter-card gap and both groups.
+        required = self.actions.sizeHint().width() + self.parameters.sizeHint().width() + 44
+        narrow = self.width() - width < max(738, required)
         row, col = (1, 0) if narrow else (0, 1)
         if self.control_grid.itemAtPosition(row, col) is None:
             self.control_grid.removeWidget(self.parameters)
             self.control_grid.addWidget(self.parameters, row, col, 1, 2 if narrow else 1)
-        self.context.setVisible(self.width() >= 980)
         self.close_button.setText("Close" if self.width() < 910 else "Close (F8 / Esc)")
+        self.arrange_header()
         self.recovery.display(self.panel.lost, self.panel.releasing, self.panel.failed)
         self.readings["cmd"][1].setText("Cmd · not Vm" if width < 360 else "Cmd · not membrane voltage")
+
+    def arrange_header(self):
+        # Allow for platform fonts, a running REC timer and long Cell numbers.
+        fixed = (self.cell_button, self.pipette_button, self.device_menu,
+                 self.pin, self.close_button, self.stop)
+        required = (34 + 8 * self.top.spacing() + max(170, self.controls.status.sizeHint().width())
+                    + sum(w.sizeHint().width() for w in fixed)
+                    + self.note_group.minimumSizeHint().width())
+        wide = self.width() >= max(910, required)
+        target = self.top if wide else self.note_line
+        if target.indexOf(self.note_group) < 0:
+            target.insertWidget(3 if wide else 0, self.note_group, 2 if wide else 0)
+        # A filename is optional. Never show a truncated, misleading suffix.
+        filename = self.context.sizeHint().width()
+        self.context.setMinimumWidth(filename)
+        self.context.setVisible(wide and self.width() >= required + max(150, filename))
 
     def collapse(self, compact):
         self.compact = compact
@@ -320,6 +364,8 @@ class MicroscopeWindow(QWidget):
         for key, (line, caption) in self.readings.items():
             line.setVisible(not compact or key in ("i", "r"))
             caption.setVisible(not compact or key in ("i", "r"))
+        self.reading_title.parentWidget().layout().activate()
+        self.side.layout().activate()
         self.sync()
 
     def plot(self):
@@ -387,6 +433,8 @@ class MicroscopeWindow(QWidget):
         c.recording(p.video_elapsed)
         self.secondary.setEnabled(self.snapshot.isEnabled())
         c.status.display(p.status.value)
+        self.photos.setEnabled(p.photos.isEnabled())
+        self.arrange_header()
         self.status.setText(p.feedback)
         self.recovery.display(p.lost, p.releasing, p.failed)
         self._overlay()

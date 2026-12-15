@@ -1,7 +1,7 @@
 """Shared microscope controls. Only the panel owns camera and recording state."""
 import time
 
-from PySide6.QtCore import Qt, QSize, QTimer
+from PySide6.QtCore import QEvent, Qt, QSize, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QLabel, QLineEdit, QPushButton,
                                QProgressBar, QSizePolicy, QToolButton, QWidget)
@@ -28,8 +28,13 @@ class Selector(QComboBox):
     def __init__(self, panel, method):
         super().__init__()
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.setStyleSheet("QComboBox { padding: 0 3px; min-height: 0; font-size: 11px }")
+        self.setStyleSheet("QComboBox { padding: 0 3px; min-height: 22px; font-size: 11px }")
         self.activated.connect(lambda i: panel._configure(method, self.itemData(i)))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.EnabledChange and not self.isEnabled():
+            self.hidePopup()
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
@@ -75,7 +80,7 @@ class Controls:
     def __init__(self, panel, theme, record):
         self.status = Status()
         self.live = QPushButton("Camera Live", checkable=True)
-        self.live.clicked.connect(panel._live_clicked)
+        self.live.clicked.connect(lambda checked: panel._live_clicked(checked, self.live.window()))
         self.record = QPushButton("Record", objectName="record", checkable=True)
         self.record.clicked.connect(record)
         self.record.setIconSize(QSize(10, 10))
@@ -87,9 +92,9 @@ class Controls:
         self.snapshot.setIcon(camera)
         self.snapshot.clicked.connect(panel.snapshot)
         for button in (self.live, self.record, self.snapshot):
-            button.setFixedHeight(24)
+            button.setFixedHeight(26)
             button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            button.setStyleSheet("QPushButton {padding:0;min-height:0;font:bold 11px}"
+            button.setStyleSheet("QPushButton {padding:0;min-height:24px;font:bold 11px}"
                                  "QPushButton:disabled {color:#8994a2;background:#edf1f6;border-color:#d5dce5}")
         self.record_style = self.record.styleSheet()
         self.live.setStyleSheet(self.live.styleSheet() +
@@ -100,7 +105,7 @@ class Controls:
         self.auto = QCheckBox("Auto")
         self.auto.clicked.connect(lambda checked: panel._configure("set_auto", checked))
         self.cell = QToolButton()
-        self.cell.clicked.connect(panel.choose_cell)
+        self.cell.clicked.connect(lambda: panel.choose_cell(self.cell.window()))
         self.cell.setStyleSheet("QToolButton {border:1px solid #c0cedd;border-radius:4px;font-weight:bold;padding:1px}")
         self.cell.setToolTip("Choose the Cell for data, photos and videos.")
         self.pipette = QCheckBox()
@@ -219,7 +224,7 @@ class Recovery(QWidget):
         self.reconnect = QPushButton("Reconnect", self)
         self.nis = QPushButton("Use NIS window", self)
         self.retry = QPushButton("Retry release", self)
-        self.reconnect.clicked.connect(panel.live.click)
+        self.reconnect.clicked.connect(lambda: panel._live_clicked(True, self.window()))
         self.nis.clicked.connect(lambda: panel.select_source(False))
         self.retry.clicked.connect(panel.retry_release)
         self.hide()
