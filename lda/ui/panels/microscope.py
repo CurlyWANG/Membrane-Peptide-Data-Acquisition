@@ -978,7 +978,7 @@ class MicroscopePanel(Card):
 
     def open_photo(self, item):
         if self.movie is None:
-            self.photos.popup.hide()
+            self.photos.dismiss()
             QDesktopServices.openUrl(QUrl.fromLocalFile(item.data(Qt.UserRole)))
 
     @staticmethod

@@ -85,9 +85,9 @@ def test_live_window(main, monkeypatch):
     assert v.photos.popup.isVisible()
     v.record.click()
     for shelf in (p.photos, v.photos):
-        assert not shelf.isEnabled() and not shelf.popup.isVisible()
+        assert not shelf.isEnabled() and (shelf.popup is None or not shelf.popup.isVisible())
         shelf.show_popup()
-        assert not shelf.popup.isVisible()
+        assert shelf.popup is None or not shelf.popup.isVisible()
     movie = p.movie
     assert movie and not v.gain.isEnabled()
     assert p.folder_button.parentWidget() is p.header
@@ -357,10 +357,10 @@ def test_recent_owners_and_selection(main, tmp_path, monkeypatch):
         assert bool(popup.windowFlags() & Qt.WindowStaysOnTopHint) == (owner is v)
         assert owner.screen().availableGeometry().contains(popup.geometry())
         assert QApplication.activePopupWidget() is popup
-        index = popup.model().index(1, 0)
-        QTest.mouseClick(popup.viewport(), Qt.LeftButton, pos=popup.visualRect(index).center())
+        action = popup.actions()[1]
+        QTest.mouseClick(popup, Qt.LeftButton, pos=popup.actionGeometry(action).center())
         assert not popup.isVisible() and QApplication.activePopupWidget() is None
-        assert p.current.name.endswith("_10.tif")
+        until(lambda: p.current.name.endswith("_10.tif"))
         assert v.photos.list.selectionModel() is p.recent_photos.selectionModel()
         assert p.recent_photos.selectedItems() == [p.recent_photos.item(1)]
         shelf.button.click()
@@ -466,6 +466,8 @@ def test_header_widths(main):
         assert v.width() == width
         assert v.actions.rect().contains(v.snapshot.geometry())
         assert v.note.x() - v.note_label.geometry().right() <= 6
+        if width >= 910:
+            assert v.note_group.x() - v.pipette_button.geometry().right() >= 13
         assert 120 <= v.note.width() <= 260
         assert (v.note_group.y() > v.cell_button.geometry().bottom()) == (width < 910)
         assert v.stop.mapTo(v, v.stop.rect().topRight()).x() == width - 18
@@ -496,3 +498,71 @@ def test_camera_prompts_follow_initiator(main, monkeypatch):
             QTimer.singleShot(0, dismiss)
             p._feed_changed(state, data)
             assert seen.pop() == (QMessageBox, owner, Qt.Dialog, True)
+
+
+def test_recent_live_dismissal(main, tmp_path, monkeypatch):
+    """Exercise the popup while the main window alone is receiving frames."""
+    p = main.microscope
+    p.setFixedSize(343, 198)
+    p.live.click()
+    until(lambda: p.full_frame is not None and p.photos.button.isVisible())
+    path = tmp_path / "Cell1_E.coli.tif"
+    assert p.full_frame.save(str(path))
+    p._add_photo(path)
+    from PySide6.QtCore import QThread
+    from PySide6.QtWidgets import QMenu
+
+    select = p.select_photo
+    calls, nested = [], []
+    level = QThread.currentThread().loopLevel()
+
+    def traced_select(item):
+        calls.append((QApplication.activePopupWidget(), QThread.currentThread().loopLevel()))
+        with monkeypatch.context() as patch:
+            patch.setattr(QApplication, "processEvents", lambda *args: nested.append("processEvents"))
+            select(item)
+
+    monkeypatch.setattr(p, "select_photo", traced_select)
+    for how in ("outside", "escape", "select"):
+        assert main.large_view is None
+        QTest.mouseClick(p.photos_button, Qt.LeftButton)
+        menu = QApplication.activePopupWidget()
+        assert isinstance(menu, QMenu) and menu is p.photos.popup
+        frame = p.frame_number
+        until(lambda: p.frame_number >= frame + 2)
+        assert QApplication.activePopupWidget() is menu
+        if how == "outside":
+            # A grabbed mouse press arrives at the popup with an out-of-bounds position.
+            QTest.mouseClick(menu.windowHandle(), Qt.LeftButton, pos=QPoint(-20, -20))
+        elif how == "escape":
+            QTest.keyClick(menu, Qt.Key_Escape)
+        else:
+            assert len(menu.actions()) == 1
+            row = menu.actionGeometry(menu.actions()[0])
+            assert menu.height() - row.bottom() <= 8
+            QTest.mouseClick(menu, Qt.LeftButton, pos=row.center())
+            assert not calls and not menu.isVisible()
+        QApplication.processEvents()
+        assert not menu.isVisible() and QApplication.activePopupWidget() is None
+        assert main.isActiveWindow()
+        QTest.mouseClick(p.note, Qt.LeftButton)
+        QTest.keyClicks(p.note, "x")
+        assert p.note.hasFocus() and p.note.text().endswith("x")
+        p.note.clear()
+    assert calls == [(None, level)] and not nested
+    assert p.photo_mode and p.current == path
+    until(lambda: p.feed.state == "paused")
+
+
+def test_hidden_view_does_not_intercept_photo_escape(main):
+    p = main.microscope
+    p.setFixedSize(343, 198)
+    main.open_microscope()
+    main.large_view.close()
+    until(lambda: main.isActiveWindow() and p.photos_button.isVisible())
+    p.photos_button.click()
+    menu = p.photos.popup
+    assert QApplication.activePopupWidget() is menu
+    QTest.keyClick(menu, Qt.Key_Escape)
+    assert QApplication.activePopupWidget() is None
+    assert not menu.isVisible() and not main.large_view.isVisible()

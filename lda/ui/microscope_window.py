@@ -143,6 +143,7 @@ class MicroscopeWindow(QWidget):
         for widget in (c.status, c.cell, c.pipette):
             top.addWidget(widget, 0, Qt.AlignLeft)
         self.top = top
+        top.addSpacing(10)
         top.addWidget(self.note_group)
         self.context = flexible(top)
         top.addStretch(1)
@@ -342,13 +343,13 @@ class MicroscopeWindow(QWidget):
         # Allow for platform fonts, a running REC timer and long Cell numbers.
         fixed = (self.cell_button, self.pipette_button, self.device_menu,
                  self.pin, self.close_button, self.stop)
-        required = (34 + 8 * self.top.spacing() + max(170, self.controls.status.sizeHint().width())
+        required = (34 + 10 + 8 * self.top.spacing() + max(170, self.controls.status.sizeHint().width())
                     + sum(w.sizeHint().width() for w in fixed)
                     + self.note_group.minimumSizeHint().width())
         wide = self.width() >= max(910, required)
         target = self.top if wide else self.note_line
         if target.indexOf(self.note_group) < 0:
-            target.insertWidget(3 if wide else 0, self.note_group, 2 if wide else 0)
+            target.insertWidget(4 if wide else 0, self.note_group, 2 if wide else 0)
         # A filename is optional. Never show a truncated, misleading suffix.
         filename = self.context.sizeHint().width()
         self.context.setMinimumWidth(filename)

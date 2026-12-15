@@ -1,6 +1,6 @@
 """Two presentations of the panel's photo model, with one shared selection."""
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtWidgets import (QLabel, QListView, QListWidget, QSizePolicy,
+from PySide6.QtCore import QEvent, QPersistentModelIndex, Qt, QTimer
+from PySide6.QtWidgets import (QLabel, QListView, QListWidget, QMenu, QSizePolicy,
                                QToolButton, QVBoxLayout, QWidget)
 
 
@@ -17,9 +17,7 @@ class RecentPhotos(QWidget):
         self.title.setFixedHeight(20)
         self.list = QListWidget() if source is None else QListView()
         self.source = self.list if source is None else source
-        self.popup = QListView(self)
-        self.popup.installEventFilter(self)
-        self.popup.hide()
+        self.popup = None  # The panel is not attached to its top-level window yet.
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
@@ -31,38 +29,22 @@ class RecentPhotos(QWidget):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         if source is None:
             self.button.setFixedWidth(102)
-        for view in (self.list, self.popup):
-            if view is not self.source:
-                view.setModel(self.source.model())
-                view.setSelectionModel(self.source.selectionModel())
-            view.setAccessibleName("Recent photos")
-            view.setStyleSheet("QListView::item {padding:4px 6px} QListView {font-size:12px}")
-            view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-            view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            view.setTextElideMode(Qt.ElideMiddle)
-            view.clicked.connect(self.select)
-            view.doubleClicked.connect(lambda index: panel.open_photo(self.source.item(index.row())))
+        if source is not None:
+            self.list.setModel(source.model())
+            self.list.setSelectionModel(source.selectionModel())
+        self.list.setAccessibleName("Recent photos")
+        self.list.setStyleSheet("QListView::item {padding:4px 6px} QListView {font-size:12px}")
+        self.list.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.ElideMiddle)
+        self.list.clicked.connect(lambda index: panel.select_photo(self.source.item(index.row())))
+        self.list.doubleClicked.connect(lambda index: panel.open_photo(self.source.item(index.row())))
         self.title.hide()
         self.list.hide()
 
-    def eventFilter(self, obj, event):
-        if obj is self.popup and event.type() == QEvent.KeyPress:
-            if event.key() == Qt.Key_Escape:
-                self.dismiss()
-                return True
-            if event.key() in (Qt.Key_Return, Qt.Key_Enter) and obj.currentIndex().isValid():
-                self.select(obj.currentIndex())
-                return True
-        return super().eventFilter(obj, event)
-
     def dismiss(self):
-        if self.popup.isVisible():
-            self.popup.hide()
-            self.window().activateWindow()
-
-    def select(self, index):
-        self.dismiss()
-        self.panel.select_photo(self.source.item(index.row()))
+        if self.popup and self.popup.isVisible():
+            self.popup.close()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -85,24 +67,50 @@ class RecentPhotos(QWidget):
             self.dismiss()
 
     def hideEvent(self, event):
-        self.popup.hide()
+        self.dismiss()
         super().hideEvent(event)
 
     def show_popup(self):
         if not self.button.isVisible() or not self.isEnabled():
             return
         owner = self.window()
-        popup = self.popup
-        flags = Qt.Popup | (owner.windowFlags() & Qt.WindowStaysOnTopHint)
-        popup.setParent(owner, flags)
+        if self.popup is None:
+            self.popup = QMenu(owner)
+            self.popup.aboutToHide.connect(owner.activateWindow)
+            self.popup.setToolTipsVisible(True)
+        menu = self.popup
+        menu.clear()
+        menu.setWindowFlag(Qt.WindowStaysOnTopHint, bool(owner.windowFlags() & Qt.WindowStaysOnTopHint))
         area = self.button.screen().availableGeometry()
-        anchor = self.button.mapToGlobal(self.button.rect().bottomRight())
         width = min(310, area.width())
-        height = min(240, area.height(), max(52, 26 * self.source.count() + 8))
+        menu.setFixedWidth(width)
+        for row in range(self.source.count()):
+            item = self.source.item(row)
+            label = menu.fontMetrics().elidedText(item.text(), Qt.ElideMiddle, width - 68)
+            action = menu.addAction(label.replace("&", "&&"))
+            action.setToolTip(item.toolTip())
+            action.setCheckable(True)
+            action.setChecked(item.isSelected())
+            # A new snapshot may shift the row while the menu is open.
+            index = QPersistentModelIndex(self.source.indexFromItem(item))
+            action.triggered.connect(lambda checked, i=index: self.queue_selection(i))
+        if not menu.actions():
+            menu.addAction("No recent photos").setEnabled(False)
+        anchor = self.button.mapToGlobal(self.button.rect().bottomRight())
+        height = menu.sizeHint().height()
         x, y = anchor.x() - width + 1, anchor.y() + 1
         if y + height > min(area.bottom(), owner.geometry().bottom()) + 1:
             y -= height + self.button.height()
-        popup.setGeometry(max(area.left(), min(x, area.right() - width + 1)),
-                          max(area.top(), min(y, area.bottom() - height + 1)), width, height)
-        popup.show()
-        popup.setFocus()
+        anchor.setX(max(area.left(), min(x, area.right() - width + 1)))
+        anchor.setY(max(area.top(), min(y, area.bottom() - height + 1)))
+        menu.popup(anchor)
+
+    def queue_selection(self, index):
+        self.dismiss()
+        # Return to Qt before pausing Live or decoding a file on the UI thread.
+        QTimer.singleShot(0, self, lambda: self.select(index))
+
+    def select(self, index):
+        if index.isValid() and self.isEnabled():
+            self.source.setCurrentRow(index.row())
+            self.panel.select_photo(self.source.item(index.row()))

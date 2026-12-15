@@ -55,6 +55,7 @@ Simulation mode never counts as validation of steps 3–10.
 1. 实验中开启 Camera Live，框选局部，用 Snapshot 和 F7 各拍几张。核对 Recent photos、边框闪烁和实际保存名。检查 TIFF 为 1280×1024、8 位灰度，无裁剪和叠加。核对事件和 TIFF 中的帧号、到达时间、曝光及增益。
 2. 修改 Cell、Pipette 勾选和 Note，检查目录、文件名和重名编号与已有照片规则一致。保存中连按 F7 不排队。录制 MP4 和电生理时再拍照，检查预览恢复、录像连续性和采集日志。关闭 Live 或切到 NIS 后 F7 不生成文件。
 3. 导出实验报告，确认照片分组、缩略图和原图链接正确。在 Notebook 导入该报告，核对照片可见。
+4. 在 Windows 本机直接操作和通过 Chrome Remote Desktop 远程操作各做一轮。仅打开主窗口，保持 Camera Live，缩短显微镜面板至显示 Recent photos ▾，拍一张照片。每次从 Live 打开菜单，分别单击照片、单击菜单外、按 Esc。每次都应立即关闭，无需右键点标题栏或菜单栏。单击照片应暂停并预览，另两种操作应继续刷新画面。每次关闭后点击 Note 并键入字符，验证鼠标和键盘均可用。记录缩放、帧率、操作方式及失败步骤。
 
 ## 显微镜大窗口（2d）
 

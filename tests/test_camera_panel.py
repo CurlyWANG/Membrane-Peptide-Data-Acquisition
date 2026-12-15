@@ -411,7 +411,7 @@ def test_pause_resume_photo_and_disconnect(panel):
     p.photos_button.click()
     popup = p.photos.popup
     assert popup.isVisible()
-    popup.clicked.emit(popup.model().index(0, 0))
+    popup.actions()[0].trigger()
     assert not popup.isVisible()
     until(lambda: p.feed.state == "paused")
     assert client.state == "connected" and child.is_alive()
