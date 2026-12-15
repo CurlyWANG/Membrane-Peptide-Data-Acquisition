@@ -320,8 +320,10 @@ def test_disconnected_gain_and_status_message(main):
     main._update_ui()
     assert main.stage_label.isHidden()
     main.statusBar().clearMessage()
+    assert main.stage_label.isVisible()
     main._update_ui()
-    assert main.stage_label.isHidden()
+    assert main.stage_label.isVisible()
+    assert main.stage_label.text() == "SICM ○ not connected"
     main.open_microscope()
     view = main.large_view
     assert view.gain.currentText() == "—" and not view.gain.isEnabled()
