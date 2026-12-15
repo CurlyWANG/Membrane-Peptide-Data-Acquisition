@@ -17,6 +17,7 @@ Use this checklist to qualify the acquisition setup on the lab PC. For routine s
 8. **Multichannel sampling.** 4 inputs at 50 kS/s (200 kS/s aggregate) run 10 min without errors.
 9. **Long recording.** 1 h continuous recording at 50 kS/s: `file_status = completed`, `integrity = ok`,
    sample count = duration × rate, no "Output buffer margin" warnings. Check disk throughput.
+   If `AO command missing` occurs, collect the main log (`lda-YYYYMMDD.log`), hang log (`lda-YYYYMMDD-hang-PID.log`), the recording's `events.jsonl`, and the Windows Event Viewer **System** log for the same time interval.
 10. **Error handling.** Unplug nothing; instead use a bad configuration (e.g. wrong device name) and confirm an
     explicit error. Fill a small USB disk during recording to confirm the disk-error path.
 

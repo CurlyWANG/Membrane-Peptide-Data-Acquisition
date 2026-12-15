@@ -31,8 +31,8 @@ def _thread_names() -> str:
 class StallWatch:
     """Arm before each DAQ loop iteration; check() reports the iteration that just finished.
 
-    If an iteration runs past `limit` seconds, faulthandler dumps every thread's stack into the
-    hang log at that moment (from a native thread, no interpreter lock needed). After a stall the
+    A native timer requests a stack dump after `limit` seconds without needing the interpreter
+    lock. A process-wide stall can delay the timer itself. After a stall the
     native dumps pause for `quiet` seconds so a persistent problem does not flood the file; the
     main log still gets a rate-limited warning for each stall.
     """
@@ -46,12 +46,44 @@ class StallWatch:
         self._last_warning = 0.0
         self._suppressed = 0
         self.stalls = 0
+        self._armed = False
         if self.file is not None:
-            _acquisition_watch = True
+            try:
+                self._offset = self.file.tell()
+            except (OSError, ValueError):
+                self.file = None
+            else:
+                _acquisition_watch = True
 
     def arm(self) -> None:
         if self.file is not None and time.monotonic() >= self._quiet_until:
             faulthandler.dump_traceback_later(self.limit, file=self.file)
+            self._armed = True
+
+    def _report(self, message, context):
+        # A delayed native timer may never have fired. Check its actual header
+        # after cancellation instead of inferring a dump from elapsed time.
+        faulthandler.cancel_dump_traceback_later()
+        armed, self._armed = self._armed, False
+        try:
+            status = "suppressed"
+            if armed:
+                try:
+                    with open(self.file.name, "rb") as reader:
+                        reader.seek(self._offset)
+                        status = "yes" if any(line.startswith(b"Timeout (") for line in reader) else "no"
+                except OSError:
+                    status = "unknown"
+            note = " thread stacks above were captured" if status == "yes" else ""
+            self.file.write(f"{_now()} {message} dump_triggered={status}{note} {context()}\n"
+                            f"{_thread_names()}\n")
+            self._offset = self.file.tell()
+        except (OSError, ValueError):
+            pass
+
+    def error(self, context):
+        if self.file is not None:
+            self._report("Acquisition loop error", context)
 
     def check(self, seconds: float, context) -> bool:
         """Report a finished iteration that took `seconds`. Returns True for a stall."""
@@ -59,18 +91,10 @@ class StallWatch:
             return False
         self.stalls += 1
         now = time.monotonic()
-        dumped = self.file is not None and now >= self._quiet_until
         if self.file is not None:
-            faulthandler.cancel_dump_traceback_later()
-            note = (f"thread stacks above were captured {self.limit * 1000:.0f} ms into the delay"
-                    if dumped else "no stack capture (pausing captures after a recent stall)")
-            try:
-                self.file.write(f"{_now()} Acquisition loop delayed {seconds * 1000:.0f} ms; {note}\n"
-                                f"{context()}\n{_thread_names()}\n")
-            except (OSError, ValueError):
-                pass
-            if dumped:
+            if self._armed:
                 self._quiet_until = now + self.quiet
+            self._report(f"Acquisition loop delayed {seconds * 1000:.0f} ms", context)
         if now - self._last_warning >= 5.0:
             more = f" ({self._suppressed} more since the last warning)" if self._suppressed else ""
             log.warning("Acquisition loop delayed %.0f ms%s; %s. Details in the hang log.",

@@ -20,6 +20,7 @@ from typing import Callable
 
 import numpy as np
 
+from ..diagnostics import SchedulerJitterProbe, timestamp
 from ..hang_watchdog import StallWatch
 from .event_bus import EventBus
 from .models import DataBlock
@@ -81,7 +82,12 @@ class AcquisitionEngine:
         self._stop.clear()
         self.running = True
         self._thread = threading.Thread(target=self._loop, name="Acquisition", daemon=True)
+        self.jitter = SchedulerJitterProbe()
         self._thread.start()
+        try:
+            self.jitter.start()
+        except RuntimeError:
+            log.warning("Scheduler jitter probe unavailable", exc_info=True)
         self.bus.publish("acquisition.started", None)
 
     @property
@@ -97,21 +103,43 @@ class AcquisitionEngine:
 
     def _loop(self) -> None:
         b = self.backend
-        last = last_data = time.perf_counter()
+        last_data = time.perf_counter()
         stall_limit = max(5.0, 3.0 / self.rate)
         fault_sample = None
         # Record what every thread was doing when an iteration runs well into the AO lead time.
         watch = StallWatch(min(0.15, 0.6 * self.profile.ao_lead_ms / 1000))
         st = self.stats
-        context = lambda: (f"AI={self.next_index} AO_submitted={st.get('ao_submitted')} "
-                           f"AO_generated={st.get('ao_generated')} lead={self.profile.ao_lead_ms:g} ms")
+        t0 = None
+        previous_ms = None
+
+        def timing(end):
+            # A failed phase includes time through the exception. Later phases
+            # have not run. Only format strings on a stall or error.
+            service = serviced if serviced is not None else end
+            read = returned if returned is not None else end
+            sinks = delivered if delivered is not None else end
+            previous = "n/a" if previous_ms is None else f"{previous_ms:.3f}"
+            return (f"start={timestamp(wall)} service_ms={(service-t0)*1000:.3f} "
+                    f"read_ms={(read-service)*1000:.3f} sinks_ms={(sinks-read)*1000:.3f} "
+                    f"total_ms={(end-t0)*1000:.3f} previous_ms={previous}")
+
+        def context():
+            return (f"AI={self.next_index} AO_submitted={st.get('ao_submitted')} "
+                    f"AO_generated={st.get('ao_generated')} lead={self.profile.ao_lead_ms:g} ms "
+                    f"{timing(end)}")
+
         try:
             while not self._stop.is_set():
-                t0 = time.perf_counter()
-                st["max_gap_ms"] = max(st["max_gap_ms"], (t0 - last) * 1000)
-                watch.check(t0 - last, context)
+                end = time.perf_counter()
+                wall_start = time.time()
+                if t0 is not None:
+                    gap = end - t0
+                    st["max_gap_ms"] = max(st["max_gap_ms"], gap * 1000)
+                    watch.check(gap, context)
+                    previous_ms = gap * 1000
+                t0, wall = end, wall_start
+                serviced = returned = delivered = None
                 watch.arm()
-                last = t0
                 if self.output.outputs:
                     backlog = b.ao_backlog()
                     st["ao_generated"] = st["ao_submitted"] - backlog
@@ -124,9 +152,12 @@ class AcquisitionEngine:
                         log.warning("Low AO buffer margin %.1f ms before refill at AI %d (now submitted %d, last generated %d)",
                                     margin, self.next_index, st["ao_submitted"], st["ao_generated"])
                         self.bus.publish("acquisition.ao_margin_low", margin)
+                serviced = time.perf_counter()
                 ai = b.read(timeout=0.2)
+                returned = time.perf_counter()
                 n = ai.shape[1]
                 if n == 0:
+                    delivered = returned
                     elapsed = time.perf_counter() - last_data
                     if not self._stop.is_set() and elapsed >= stall_limit:
                         raise RuntimeError(f"No input samples for {elapsed:.1f} s at sample {self.next_index}. "
@@ -143,6 +174,7 @@ class AcquisitionEngine:
                 self._check_saturation(ai)
                 for sink in self.sinks:
                     sink(block)
+                delivered = time.perf_counter()
                 if fault_sample is not None:
                     raise RuntimeError(f"AO command missing from sample {fault_sample}: AI reached {block.end}, "
                                        f"AO submitted {st['ao_submitted']}, last observed generated {st['ao_generated']}.")
@@ -156,13 +188,21 @@ class AcquisitionEngine:
                 st["input_backlog"] = b.input_backlog()
                 st["input_fill"] = st["input_backlog"] / size if size else 0.0
                 st["loop_ms"] = (time.perf_counter() - t0) * 1000
+            if t0 is not None:
+                end = time.perf_counter()
+                watch.check(end - t0, context)
         except Exception as exc:  # HardwareError or anything unexpected
+            end = time.perf_counter()
+            watch.error(context)
             watch.close()
             self.error = str(exc)
             log.exception("Acquisition stopped by error")
+            if fault_sample is not None:
+                log.error("AO command missing loop timing: %s", timing(end))
             self.bus.publish("acquisition.fault", {"message": self.error,
                                                    "sample": self.next_index if fault_sample is None else fault_sample})
         finally:
+            self.jitter.stop()
             watch.close()
             safe_ok = False
             try:

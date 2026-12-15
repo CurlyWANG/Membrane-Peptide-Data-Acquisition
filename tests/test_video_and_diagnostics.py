@@ -119,6 +119,7 @@ def test_acquisition_stall_records_thread_stacks(ws, tmp_path, caplog):
             ws.stop_monitoring()
     text = log_file.read_text(encoding="utf-8")
     assert "Acquisition loop delayed" in text and "thread stacks above were captured" in text
+    assert "dump_triggered=yes" in text and "sinks_ms=" in text and "previous_ms=" in text
     assert "slow_sink_for_test" in text                   # the native dump shows where the DAQ thread was
     assert "AI=" in text and "AO_submitted=" in text
     assert any("Acquisition loop delayed" in r.getMessage() for r in caplog.records)
