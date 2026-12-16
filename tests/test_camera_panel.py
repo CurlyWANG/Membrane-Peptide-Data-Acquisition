@@ -69,7 +69,7 @@ def test_live(panel, monkeypatch):
         assert p.video_button.isEnabled()
     p.auto.click()
     until(lambda: p.feed.info["auto"])
-    assert p.feed.info["exposure_ms"] == 20
+    assert p.feed.info["exposure_ms"] == 40 / 1.4
     assert not any("gain" in k.lower() or "exposure" in k.lower() for k in p.settings.allKeys())
     p.live.click()
     until(lambda: p.feed.state == "paused")

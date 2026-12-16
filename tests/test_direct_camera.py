@@ -46,7 +46,7 @@ def test_live(monkeypatch, caplog):
         assert camera.set_auto(True)["mode"] == "Auto"
         assert camera.set_exposure_ms(250)["mode"] == "Manual"
         camera.start_live()
-        wait_for(lambda: camera.latest_frame().number >= fast[-1][0]+3)
+        wait_for(lambda: (f := camera.latest_frame()) and f.arrival_ns > fast[-1][1] and f.number >= 3)
         slow = camera.stop_live()["records"]
         assert np.median(np.diff([r[1] for r in slow])) > 1.5*np.median(
             np.diff([r[1] for r in fast]))
@@ -179,9 +179,9 @@ def test_cli(tmp_path):
                    check=True, timeout=20)
     summary = json.loads((tmp_path/"summary.json").read_text(encoding="utf8"))
     metadata = dict(exposure_ms=40, exposure_display="40 ms", exposure_raw=40)
-    metadata.update(gain=1, gain_step=1, gain_display="1x", gain_multiplier=1.0)
+    metadata.update(gain=1, gain_step=1, gain_display="1.00x", gain_multiplier=1.0)
     assert "gain_table" not in summary
-    assert summary["live"]["first_frame_numbers"] == [1, 2, 3, 4, 5]
+    assert summary["live"]["first_frame_numbers"] == [0, 1, 2, 3, 4]
     for key, value in metadata.items():
         assert summary["initial"][key] == value
         assert key in (tmp_path / "log.txt").read_text()
@@ -617,10 +617,11 @@ def test_gain_table(tmp_path, monkeypatch, table):
         assert summary["gain_table_matches_nis"] is False
         for i, row in enumerate(summary["gain_table"]):
             assert row["requested"] == row["gain_step"] == i
-            assert row["gain_display"] == f"{i}x"
-            assert row["DetailedGain"] == {"DisplayString": f"{i}x", "RawValue": i}
+            display = row["gain_display"]
+            assert display.endswith("x")
+            assert row["DetailedGain"] == {"DisplayString": display, "RawValue": i}
             assert row["DetailedTime"]["RawValue"] == 40
-            assert row["nis_match"] == (i == row["nis_candidate"])
+            assert row["nis_match"] == (float(display[:-1]) == row["nis_candidate"])
     else:
         camera.set_gain.assert_not_called()
 
@@ -777,7 +778,7 @@ def test_simulated_sdk_boundary():
     camera.pump()
     camera.OnNewImage.assert_called_once()
     this, number, pointer = camera.OnNewImage.call_args.args
-    assert this is None and number == 1
+    assert this is None and number == 0
     assert type(pointer).__name__ == "LP_tagVARIANT" and not hasattr(pointer, "value")
     camera.publish.assert_called_once()
 

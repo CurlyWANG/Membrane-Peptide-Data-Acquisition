@@ -1,7 +1,10 @@
 import time
+from pathlib import Path
+from tempfile import gettempdir
 from types import SimpleNamespace
 
 import numpy as np
+from PySide6.QtCore import QLockFile
 from PIL import Image, ImageDraw
 
 from .frames import HEIGHT, WIDTH
@@ -10,6 +13,29 @@ from .nikon_backend import Nikon, gain_fields, options
 
 class LP_tagVARIANT:
     """Opaque second argument, like the Nikon event pointer."""
+
+
+class Parameter:
+    RawValue = 1
+
+    @property
+    def EnumSet(self):
+        error = RuntimeError("EnumSet unavailable (-536739836)")
+        error.hresult = -536739836
+        raise error
+
+
+class Gain(Parameter):
+    RangeLowerLimit = 0
+    RangeHigherLimit = 22
+    # Synthetic display labels only. Never use these to calibrate a camera.
+    labels = ("0.90x 1.00x 1.40x 1.50x 1.60x 1.80x 2.00x 2.20x 2.40x 2.60x "
+              "2.80x 3.00x 3.20x 3.50x 3.80x 4.00x 4.50x 5.00x 5.50x 6.00x "
+              "7.00x 8.00x 9.00x").split()
+
+    @property
+    def DisplayString(self):
+        return self.labels[self.RawValue]
 
 
 class Simulated(Nikon):
@@ -23,12 +49,29 @@ class Simulated(Nikon):
             Count=SimpleNamespace(value=1), Item={1: (size,)}.__getitem__))
         self.fault = fault
         self.live = self.auto = False
-        self.ms, self.gain = 40, 1
+        self.ms = 40
+        self.exposure = SimpleNamespace(Gain=Gain())
+        self.TransformGamma = Parameter()
+        self.ctrl = self
+        self._locked = False
+        self._connection = QLockFile(str(Path(gettempdir()) / "lda-simulated-nikon.lock"))
+        self._connection.setStaleLockTime(0)
         self.number = 0
         self.y, self.x = np.ogrid[:HEIGHT, :WIDTH]
 
+    def LockDevice(self, timeout):
+        if self._locked:
+            raise RuntimeError("Device lock is not reentrant")
+        self._locked = True
+
+    def UnlockDevice(self):
+        if not self._locked:
+            raise RuntimeError("Device is not locked")
+        self._locked = False
+
     def details(self, *, limits=False):
-        return dict(DetailedGain=dict(DisplayString=f"{self.gain}x", RawValue=self.gain),
+        return dict(DetailedGain=dict(DisplayString=self.exposure.Gain.DisplayString,
+                                      RawValue=self.exposure.Gain.RawValue),
                     DetailedTime=dict(DisplayString=f"{self.ms:g} ms", RawValue=self.ms))
 
     def info(self):
@@ -36,23 +79,27 @@ class Simulated(Nikon):
                     auto_available=True, auto=self.auto, mode="Auto" if self.auto else "Manual", exposure_ms=self.ms,
                     exposure_display=f"{self.ms:g} ms", exposure_raw=self.ms,
                     exposure_options=[(f"{ms} ms", ms) for ms in (1, 5, 10, 20, 25, 40, 55, 100, 500, 1000, 5000)],
-                    gain_options=[(f"{n}x", n) for n in range(23)],
-                    exposure_range=[1, 5000], gain_range=[0, 22],
-                    **gain_fields(self.gain, f"{self.gain}x"))
+                    exposure_range=[1, 5000], **self.gain_info())
 
     def connect(self):
         if self.fault == "connect":
             raise RuntimeError("simulated connection failure")
+        if self._connection.isLocked() or not self._connection.tryLock(0):
+            raise RuntimeError("Simulated camera is already connected")
         return self.info()
+
+    def _multiplier(self):
+        gain = self.exposure.Gain
+        return gain_fields(gain.RawValue, gain.DisplayString)["gain_multiplier"]
 
     def set_auto(self, enabled):
         self.auto = enabled
         if enabled:
-            self.ms = 40 / max(self.gain, 0.1)
+            self.ms = 40 / self._multiplier()
         return self.info()
 
     def set_gain(self, gain):
-        self.gain = min(22, max(0, round(gain)))
+        super().set_gain(gain)
         return self.set_auto(self.auto)
 
     def set_exposure(self, ms):
@@ -64,7 +111,7 @@ class Simulated(Nikon):
         cx = 640 + 450*np.sin(phase)
         cy = 512 + 300*np.cos(phase)
         spot = np.maximum(0, 1 - ((self.x-cx)**2 + (self.y-cy)**2)/12000)
-        level = (20 + self.x/12 + 140*spot) * self.gain*self.ms/40
+        level = (20 + self.x/12 + 140*spot) * self._multiplier() * self.ms / 40
         image = Image.fromarray(level.clip(0, 255).astype(np.uint8))
         ImageDraw.Draw(image).text((4, 4), str(self.number), fill=255)
         pixels = np.asarray(image)
@@ -79,6 +126,8 @@ class Simulated(Nikon):
         return len(data), data.decode("utf-16-le", "surrogatepass")
 
     def start(self):
+        self.lock()
+        self.number = -1
         self.live = True
         self.next_frame = time.monotonic()
 
@@ -96,7 +145,10 @@ class Simulated(Nikon):
                 raise error
 
     def stop(self):
-        self.live = False
+        if self.live:
+            self.live = False
+            self.unlock()
 
     def disconnect(self):
         self.stop()
+        self._connection.unlock()
