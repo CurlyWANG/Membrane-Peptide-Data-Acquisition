@@ -165,7 +165,7 @@ def test_existing_service(panel, monkeypatch):
     assert not services
 
 
-def test_camera_crash_reconnect(panel):
+def test_camera_crash_reconnect(panel, ui_sim_clock):
     panel.ws.start_monitoring()
     panel.live.click()
     until(lambda: panel.full_frame is not None)

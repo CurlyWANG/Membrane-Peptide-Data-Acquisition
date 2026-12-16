@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 
-def test_main_window_runs_protocol(tmp_path):
+def test_main_window_runs_protocol(tmp_path, ui_sim_clock):
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
 
@@ -104,7 +104,7 @@ def test_command_port_and_monitor_scaling(tmp_path, factor, ao_volts):
         w.close()
 
 
-def test_library_voltage_presets_and_manual_return(tmp_path):
+def test_library_voltage_presets_and_manual_return(tmp_path, ui_sim_clock):
     from pathlib import Path
     import numpy as np
     from PySide6.QtWidgets import QApplication
@@ -545,7 +545,7 @@ def test_psd_tab_calibrated_input_spectra(tmp_path):
         w.close()
 
 
-def test_data_overview_after_amplifier_change(tmp_path):
+def test_data_overview_after_amplifier_change(tmp_path, ui_sim_clock):
     from PySide6.QtCore import QSettings
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
@@ -631,7 +631,7 @@ def test_file_browser_groups_pipettes_and_reads_other_experiment(tmp_path):
         catalog.shutdown()
 
 
-def test_status_bar_uses_worker_buffer_snapshot(tmp_path, monkeypatch):
+def test_status_bar_uses_worker_buffer_snapshot(tmp_path, ui_sim_clock, monkeypatch):
     import threading
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication

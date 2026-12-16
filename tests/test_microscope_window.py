@@ -487,6 +487,7 @@ def test_header_widths(main):
         assert all(a.geometry().right() < b.x() for a, b in zip(row, row[1:]))
 
 
+@pytest.mark.real_message_prompts
 def test_camera_prompts_follow_initiator(main, monkeypatch):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QMessageBox

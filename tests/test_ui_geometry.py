@@ -15,7 +15,7 @@ def settle(app):
 
 
 @pytest.fixture(params=['light', 'dark'])
-def window(request, tmp_path):
+def window(request, tmp_path, ui_sim_clock):
     from lda.core.workstation import Workstation
     from lda.hardware.config import default_profile
     from lda.ui.main_window import MainWindow
