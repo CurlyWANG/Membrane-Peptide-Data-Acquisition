@@ -1,3 +1,4 @@
+import os
 import time
 from pathlib import Path
 from tempfile import gettempdir
@@ -54,7 +55,8 @@ class Simulated(Nikon):
         self.TransformGamma = Parameter()
         self.ctrl = self
         self._locked = False
-        self._connection = QLockFile(str(Path(gettempdir()) / "lda-simulated-nikon.lock"))
+        lock_dir = Path(os.environ.get("LDA_SIM_CAMERA_LOCK_DIR", gettempdir()))
+        self._connection = QLockFile(str(lock_dir / "lda-simulated-nikon.lock"))
         self._connection.setStaleLockTime(0)
         self.number = 0
         self.y, self.x = np.ogrid[:HEIGHT, :WIDTH]
