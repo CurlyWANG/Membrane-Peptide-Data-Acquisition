@@ -1,5 +1,7 @@
 # LDA 代码审查报告
 
+> 历史快照（2026-12-08，基于 4.1.0-alpha.11）。正文不再更新，仍未解决的条目见 [HANDOFF.md](HANDOFF.md#2026-12-08-代码审查未解决项)。
+
 **审查日期**：2026-12-08（美东时间）
 **审查对象**：LDA 4.1.0-alpha.11，提交 `a810f7a2ec833b758721886e863a71be7818f997`，标签 `v4.1.0-alpha.11`
 **代码状态**：本机工作区与 `origin/main` 一致，无未提交修改（`git status` clean）。被 `.gitignore` 排除的本机目录（`tools/npa_report/`、`legacy/private/`、`Nanolipid Tube-015 实验报告.html`）不在本次审查范围内。

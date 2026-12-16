@@ -1,6 +1,6 @@
 # LDA 文档入口
 
-LDA 4.0.0 是 Python / Qt 第四代首个正式版。当前工作树核对基线为 4.1.0-alpha.5；报告、现场备注和日志集中归档属于 4.1 系列预发布功能，并非 4.0.0 自带。实验室电脑以 **Help → About** 实际显示为准。
+LDA 4.0.0 是 Python / Qt 第四代首个正式版。报告、现场备注和日志集中归档属于 4.1 系列预发布功能，并非 4.0.0 自带。版本以 **Help → About** 和 [CHANGELOG](../CHANGELOG.md) 为准。
 
 | 要做什么 | 看哪份 |
 |---|---|
@@ -11,7 +11,7 @@ LDA 4.0.0 是 Python / Qt 第四代首个正式版。当前工作树核对基线
 | 读取 TDMS、日志、双机位置或媒体索引 | [数据格式](DATA_FORMAT.md) |
 | 导出、阅读或验收实验报告 | [实验报告 1.0](EXPERIMENT_REPORT_1.0.md) |
 | 新接线或变更硬件后验收 | [硬件验收清单](HARDWARE_VALIDATION.md) |
-| 单独诊断 Nikon DS-U2 相机直连 | [相机直连（2a）](DIRECT_CAMERA.md) |
+| 单独诊断 Nikon DS-U2 相机直连 | [相机直连](DIRECT_CAMERA.md) |
 | 安装指定版本、升级、发布和回退 | [版本管理](VERSIONING.md) |
 | 了解后续归档、跨实验检索与论文追溯方案（待实施） | [数据追溯设计](DATA_TRACEABILITY_DESIGN.md) |
 | 查每版变更及其验证记录 | [CHANGELOG](../CHANGELOG.md) |
