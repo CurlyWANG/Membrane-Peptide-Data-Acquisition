@@ -640,7 +640,7 @@ def test_rejected_ao_has_no_success_markers(stepped_ws, case):
         assert f.status == "completed_with_issues" and f.props["integrity"] == "incomplete"
         assert f.props["stop_reason"] == "hardware error"
         assert (f.props["sample_count"] == 0) == (case == "auto")
-        assert not [m for m in f.markers if m["kind"] in ("output_change", "protocol_start", "protocol_end")]
+        assert not [m for m in f.markers if m["kind"] in ("output_change", "protocol_start", "protocol_end", "protocol_aborted")]
     assert not any(e["type"] in ("Output changed", "Protocol started") for e in w.experiment.events)
     accepted = backend._ao_written
     assert w.output.write_index == w.acquisition.stats["ao_submitted"] == accepted
@@ -750,8 +750,10 @@ def test_workstation_safety_tdms(stepped_ws, actions, lead, duration):
 
 
 @pytest.mark.parametrize("action", ["U", "D"])
-def test_zero_length_owned_run_keeps_both_markers(stepped_ws, action):
+@pytest.mark.parametrize("pre", [0, 1000])
+def test_zero_length_owned_run_keeps_both_markers(stepped_ws, action, pre):
     w, gate = stepped_ws
+    w.record_options.pre_record_s = pre / 50000
     w.start_monitoring()
     assert gate.ready.wait(5)
     w.arm_output(True)
@@ -777,8 +779,81 @@ def test_zero_length_owned_run_keeps_both_markers(stepped_ws, action):
     run = w.protocols.run
     assert run.state == ProtocolState.ABORTED and run.start_sample == run.end_sample
     with RecordingFile(run.session.path) as f:
-        assert f.props["sample_count"] == 0
-        markers = [m for m in f.markers if m["kind"].startswith("protocol_")]
-        assert [(m["kind"], m["sample"]) for m in markers] == [
-            ("protocol_start", run.start_sample), ("protocol_aborted", run.start_sample)]
-        assert markers[-1]["final_value"] == (60 if action == "U" else 0)
+        assert f.props["sample_count"] == pre
+        kinds = ["protocol_start", "protocol_aborted"]
+        if action == "D":
+            kinds.insert(0, "output_change")
+            assert f.markers[0]["channel"] == "ao_cmd" and f.markers[0]["value"] == 0
+        assert [(m["kind"], m["sample"], m["file_sample"]) for m in f.markers] == [
+            (kind, run.start_sample, pre) for kind in kinds]
+        assert f.markers[-1]["final_value"] == (60 if action == "U" else 0)
+
+
+@pytest.mark.parametrize("timed", [False, True], ids=["fast_owned", "timed_boundary"])
+def test_protocol_snapshot_precedes_output(stepped_ws, monkeypatch, timed):
+    w, gate = stepped_ws
+    w.start_monitoring()
+    assert gate.ready.wait(5)
+    w.arm_output(True)
+    if timed:
+        w.record_options.mode = "timed"
+        w.record_options.duration_s = .020
+        w.start_recording()
+    attach = w.recording.attach_protocol
+
+    def preempt_if_live(*args, **kwargs):
+        # If registration has already exposed the program, the next AI read
+        # can close the timed file before the control thread gets another turn.
+        if w.output.busy:
+            gate.resume.set()
+            assert gate.recorded.wait(5)
+        return attach(*args, **kwargs)
+
+    monkeypatch.setattr(w.recording, "attach_protocol", preempt_if_live)
+    run_id = w.run_protocol(step_trial("ao_cmd", 100, .010, 25, record=True))
+    gate.resume.set()
+    gate.begin.set()
+    assert gate.recorded.wait(5) and gate.stopped.wait(5)
+    w.acquisition._thread.join(5)
+    with RecordingFile(w.recording.last_session.path) as f:
+        assert f.props["sample_count"] == (1000 if timed else 500)
+        assert [(m["kind"], m["run_id"]) for m in f.markers] == [
+            ("protocol_start", run_id), ("protocol_end", run_id)]
+        assert [p["run_id"] for p in f.json_prop("protocols_json")] == [run_id]
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_protocol_snapshot_registration_rollback(stepped_ws, monkeypatch, manual):
+    from lda.core.output import OutputError
+
+    w, gate = stepped_ws
+    w.start_monitoring()
+    assert gate.ready.wait(5)
+    w.arm_output(True)
+    trial = step_trial("ao_cmd", 100, .010, 25, record=True)
+    previous = []
+    if manual:
+        w.start_recording()
+        previous.append(w.run_protocol(trial))
+        gate.resume.set()
+        assert gate.held.wait(5)
+    attached = []
+
+    def fail(program, **kwargs):
+        attached.extend(p["run_id"] for p in w.recording.active.protocols)
+        assert attached == [*previous, program.run_id]
+        raise OutputError("registration rejected")
+
+    monkeypatch.setattr(w.output, "start_program", fail)
+    with pytest.raises(WorkstationError, match="registration rejected"):
+        w.run_protocol(trial)
+    if manual:
+        assert w.recording.active is not None
+        w.stop_recording()
+    gate.resume.set()
+    gate.begin.set()
+    assert gate.recorded.wait(5) and gate.stopped.wait(5)
+    w.acquisition._thread.join(5)
+    with RecordingFile(w.recording.last_session.path) as f:
+        assert [m["run_id"] for m in f.markers if m["kind"] == "protocol_start"] == previous
+        assert [p["run_id"] for p in f.json_prop("protocols_json")] == previous

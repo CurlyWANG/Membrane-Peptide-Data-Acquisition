@@ -301,6 +301,12 @@ def acquisition_rig():
     return out, AcquisitionEngine(out.bus), NIDAQBackend(p)
 
 
+def ni_write_error(accepted, requested):
+    if accepted is None:
+        return "AO write failed: reject"
+    return f"Partial AO write: driver accepted {accepted} of {requested} samples per channel."
+
+
 @pytest.mark.parametrize("release_error", [False, True])
 @pytest.mark.parametrize("accepted", [None, 0, 7, 1000])
 def test_failed_start_reports_confirmed_preload(accepted, release_error):
@@ -308,7 +314,7 @@ def test_failed_start_reports_confirmed_preload(accepted, release_error):
     calls = []
 
     def writer(data, timeout):
-        calls.append(data.shape[1])
+        calls.append((data.shape[1], timeout))
         if accepted is None:
             raise RuntimeError("reject")
         return accepted
@@ -324,9 +330,10 @@ def test_failed_start_reports_confirmed_preload(accepted, release_error):
             raise HardwareError("release")
 
     backend.start, backend.stop = start, stop
-    with pytest.raises(HardwareError, match="clock" if accepted == 1000 else "reject" if accepted is None else "Partial"):
+    with pytest.raises(HardwareError) as error:
         acq.start(backend, out.profile, out)
-    assert not acq.worker_alive and calls == [1000]
+    assert str(error.value) == ("clock" if accepted == 1000 else ni_write_error(accepted, 1000))
+    assert not acq.worker_alive and calls == [(1000, 1.0)]
     assert bool(acq.release_error) == release_error
     assert acq.stats["ao_generated"] is None
     assert acq.stats["ao_submitted"] == out.write_index == backend._ao_written == (accepted or 0)
@@ -337,11 +344,12 @@ def test_failed_start_reports_confirmed_preload(accepted, release_error):
 @pytest.mark.parametrize("accepted", [200, 7, 0, None])
 def test_ni_runtime_prefix(accepted, release_error):
     out, acq, backend = acquisition_rig()
-    starts, pointers, order = [], [], []
+    starts, pointers, order, timeouts = [], [], [], []
     stream = SimpleNamespace(total_samp_per_chan_generated=200)
     backend.ao_task = SimpleNamespace(out_stream=stream)
 
     def writer(data, timeout):
+        timeouts.append(timeout)
         starts.append(backend._ao_written)
         pointers.append(out.write_index)
         if len(starts) < 3:
@@ -368,6 +376,8 @@ def test_ni_runtime_prefix(accepted, release_error):
     acq.start(backend, out.profile, out)
     acq._thread.join(5)
     assert not acq.worker_alive and starts == pointers == [0, 1000, 1200]
+    assert timeouts == [1.0, 1.0, 1.0]
+    assert acq.error == (None if accepted == 200 else ni_write_error(accepted, 200))
     end = 1200 + (accepted or 0)
     assert out.write_index == acq.stats["ao_submitted"] == backend._ao_written == end
     assert np.isfinite(out.written(0, end)).all() and np.isnan(out.written(end, 1)).all()

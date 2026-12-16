@@ -7,10 +7,11 @@
 ## [4.2.0-alpha.9] — 2026-12-16
 
 - AO 整块写入成功后才提交协议进度、手动变更和协议标记。短写只保留驱动确认的命令前缀，不重发。每个通道在同一块生成前多次设值，只记录实际生效的最后一次。
-- Stop Protocol 来不及截短波形时保留自然结束值。Disarm / Stop All 优先级更高，重新 Arm 不恢复原协议。末块已冻结但尚未提交时收到安全请求，保留该块并记中止，下一可写块切至安全值。末块已提交则保留既有结束记录。安全块整块确认前拒绝手动设值和新协议。
+- Stop Protocol 来不及截短波形时保留自然结束值。Disarm / Stop All 优先级更高，重新 Arm 不恢复原协议。末块已生成且最终写入成功时，驱动确认前按 Disarm / Stop All 记中止（Aborted），确认写入后、波形仍在播放时按则保留正常结束（Completed）。两种情况都会播完整段波形，从下一可写块切回安全值，另记输出变更。安全块整块确认前拒绝手动设值和新协议。
+- 协议输出开放前将快照绑定到选定录制文件，登记失败撤销本次快照。单文件收尾时按实际起点补齐首块安全变更的文件内样本位置。
 - 修复 C-5。仿真预填完成后起钟，AO 欠载时停止采集并拒绝补写。两次补写前均统计余量，写失败时同步已确认点数。
 
-**验证**：macOS 27.3 arm64、Qt 离屏仿真和假 NI 写入器。运行 `tools/dev/run_tests.sh -q tests/test_{output_commit,recording_logic,acquisition_diagnostics,sim_underflow}.py`，2435 项通过（18.32 秒）。`tools/dev/run_tests.sh -q` 全量 2677 项通过（1040.16 秒）。两次均无失败或跳过。已验证停止交错、TDMS 命令与标记、写失败、短写和仿真欠载。未在 Windows 实机验证 PCI-6281 的写入、欠载、任务释放、AI/AO 同步、物理输出切换或静态安全写。
+**验证**：macOS 27.3 arm64、Qt 离屏仿真和假 NI 写入器。运行 `tools/dev/run_tests.sh -q tests/test_{output_commit,recording_logic,acquisition_diagnostics,sim_underflow}.py`，2441 项通过（18.33 秒）。`tools/dev/run_tests.sh -q` 全量 2683 项通过（1078.91 秒）。两次均无失败或跳过。已验证停止交错、TDMS 协议快照、命令与标记坐标、写失败、短写和仿真欠载。未在 Windows 实机验证 PCI-6281 的写入、欠载、任务释放、AI/AO 同步、物理输出切换或静态安全写。
 
 ## [4.2.0-alpha.8] — 2026-12-16
 

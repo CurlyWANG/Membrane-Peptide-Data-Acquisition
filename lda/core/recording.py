@@ -29,6 +29,7 @@ import queue
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -223,11 +224,11 @@ class RecordingEngine:
                 self.bus.publish("recording.ownership", s)
             return s
 
-    def stop(self, reason: str = "user") -> Optional[RecordingSession]:
+    def stop(self, reason: str = "user", *, expected: Optional[RecordingSession] = None) -> Optional[RecordingSession]:
         """End the active session at the newest acquired sample."""
         with self._lock:
             s = self.active
-            if not s:
+            if not s or (expected is not None and s is not expected):
                 return None
             s.stop_reason = reason
             now = self.acquisition.next_index if self.acquisition else 0
@@ -277,11 +278,18 @@ class RecordingEngine:
                 m.update(extra)
             s.markers.append(m)
 
-    def attach_protocol(self, snapshot: dict) -> None:
+    @contextmanager
+    def attach_protocol(self, session: RecordingSession, snapshot: dict):
+        """Keep the selected file open until output registration succeeds or rolls back."""
         with self._lock:
-            s = self.active
-            if s:
-                s.protocols.append(snapshot)
+            if self.active is not session:
+                raise RuntimeError("Recording ended during protocol preparation.")
+            session.protocols.append(snapshot)
+            try:
+                yield
+            except Exception:
+                session.protocols[:] = [p for p in session.protocols if p["run_id"] != snapshot["run_id"]]
+                raise
 
     # ---- data path (acquisition thread) --------------------------------------
     def consume(self, block: DataBlock) -> None:
@@ -569,6 +577,12 @@ class RecordingEngine:
         s.writer.finalize(props)
 
     def _final_props(self, s: RecordingSession) -> dict:
+        # AO changes may precede begin(), and pre-record backfill can move
+        # the start. Series files use their own origins in _finalize_file.
+        if s.series is None and s.start_sample is not None:
+            for marker in s.markers:
+                if marker.get("sample") is not None:
+                    marker["file_sample"] = marker["sample"] - s.start_sample
         # _finalize_file adds the missing AO interval only to files it intersects.
         integrity = "ok" if s.integrity == "command_missing" else s.integrity
         status = "completed" if integrity == "ok" else "completed_with_issues"

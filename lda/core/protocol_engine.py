@@ -20,6 +20,7 @@ import logging
 import math
 import threading
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -168,18 +169,20 @@ class ProtocolEngine:
                                     run_id=run.run_id,
                                     on_start=lambda p, r=run: self._on_start(r, p),
                                     on_end=lambda p, r=run: self._on_end(r, p))
+        session = run.session or run.marked_session
         try:
-            with self._lock:
+            # Match recording.data_lost: recorder -> protocol -> output.
+            # Only registration runs here, never file creation or driver I/O.
+            binding = self.recording.attach_protocol(session, snap) if session is not None else nullcontext()
+            with binding, self._lock:
                 if self.active:
                     raise ProtocolError("Another protocol is running.")
                 self.output.start_program(run.program, epoch=epoch)
                 self.run = run
         except Exception as exc:
             if run.session is not None:
-                self.recording.stop("protocol could not start")
+                self.recording.stop("protocol could not start", expected=run.session)
             raise ProtocolError(str(exc)) from exc
-        if manual is not None or run.session is not None:
-            self.recording.attach_protocol(snap)
         self.bus.publish("protocol.state", run)
         return run
 
