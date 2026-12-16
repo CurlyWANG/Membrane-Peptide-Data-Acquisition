@@ -16,7 +16,7 @@
 - **真实硬件**：Agent 不运行硬件模式（不带 `--simulation` 的启动、`run_windows.bat`、NI/放大器/相机/SICM 连接）。真机验证只由用户在实验室 Windows 电脑上按 [docs/HARDWARE_VALIDATION.md](docs/HARDWARE_VALIDATION.md) 进行。
 - **实验数据**：不读取、移动、改写或删除 `~/LDA-Data`（仿真数据 `~/LDA-Data/Simulated` 除外）及任何真实实验目录。测试只用临时目录和 `tests/fixtures/` 里的合成数据。
 - **本机设置**：不改 `~/Library/Application Support/LDA`（Windows 为 `%APPDATA%\LDA`）。
-- **私有材料**：`legacy/private/`、`tools/npa_report/` 等 `.gitignore` 中的私有目录，文件和内容不提交进公开仓库，代码不在运行时读取它们。仓库是公开的。新增提及由测试拦截（现有几处在测试白名单里）。
+- **私有材料**：代码不在运行时读取 `.gitignore` 中的私有目录（`legacy/private/`、`tools/npa_report/` 等）。仓库是公开的。
 
 ## 改动要求
 
