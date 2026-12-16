@@ -119,6 +119,7 @@ class NIDAQBackend(DAQBackend):
 
     # ------------------------------------------------------------------
     def start(self, initial_ao: np.ndarray) -> None:
+        self._ao_written = 0
         if nidaqmx is None:
             raise HardwareError(f"NI-DAQmx is not available: {_IMPORT_ERROR}")
         p = self.profile
@@ -148,12 +149,12 @@ class NIDAQBackend(DAQBackend):
                 self.ao_task.out_stream.regen_mode = RegenerationMode.DONT_ALLOW_REGENERATION
                 self.ao_task.out_stream.output_buf_size = max(lead * 4, 4096)
                 self.writer = AnalogMultiChannelWriter(self.ao_task.out_stream, auto_start=False)
-                self._ao_written = 0
                 self.write_ao(initial_ao)
                 self.ao_task.start()          # armed, waits for the AI sample clock
             self.ai_task.start()
         except Exception as exc:
-            self.stop()
+            # AcquisitionEngine.start releases partially created tasks and
+            # records any cleanup failure separately from this driver error.
             raise HardwareError(f"Could not start NI-DAQmx tasks on {dev}: {exc}") from exc
 
     def read(self, timeout: float) -> np.ndarray:
@@ -184,6 +185,11 @@ class NIDAQBackend(DAQBackend):
             raise HardwareError(f"AO write failed: {exc}") from exc
         if n != data.shape[1]:
             raise HardwareError(f"Partial AO write: driver accepted {n} of {data.shape[1]} samples per channel.")
+
+    @property
+    def ao_samples_written(self) -> int:
+        """Count confirmed by the driver, including any partial final write."""
+        return self._ao_written
 
     def ao_backlog(self) -> int:
         if self.ao_task is None:

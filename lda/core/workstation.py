@@ -203,10 +203,7 @@ class Workstation:
             time.sleep(min(1.0, self.profile.ao_lead_ms / 1000.0 + 0.06))  # let safe values play out
         stopped = self.acquisition.stop()
         self.recording.force_finish(reason)
-        if self.protocols.run and self.protocols.run.state.active:
-            self.protocols.run.state = ProtocolState.ABORTED
-            self.protocols.run.message = reason
-            self.bus.publish("protocol.state", self.protocols.run)
+        self.protocols.monitoring_stopped(reason)
         self.monitoring = False
         self.bus.publish("monitoring", False)
         if not stopped:
@@ -226,12 +223,15 @@ class Workstation:
         if armed:
             if not self.monitoring:
                 raise WorkstationError("Start monitoring before arming the output.")
-            self.output.arm()
+            try:
+                self.output.arm()
+            except OutputError as exc:
+                raise WorkstationError(str(exc)) from exc
             self.add_event("Output armed", "", internal=True)
         else:
             self._sweep_auto = None
             if self.monitoring:
-                self.output.disarm("disarm")
+                self.protocols.safety_stop("disarm")
             self.add_event("Output disarmed", "Safe output requested", internal=True)
 
     def set_output(self, channel_id: str, value: float) -> None:
@@ -450,10 +450,9 @@ class Workstation:
         """Stop protocol, end recording, return outputs to safe values and disarm."""
         self._sweep_auto = None
         self._repeat = None
-        self.protocols.stop("stop all")
-        self.recording.stop("stop all")
         if self.monitoring:
-            self.output.disarm("stop all")
+            self.protocols.safety_stop("stop all")
+        self.recording.stop("stop all")
         self.add_event("Stop all", "Protocol and recording stop requested; safe output requested", internal=True)
 
     def _on_acquisition_stopped(self, _topic, payload) -> None:
@@ -470,9 +469,9 @@ class Workstation:
         self.last_error = msg
         self._sweep_auto = None
         self._repeat = None
+        self.output.fault()
         self.protocols.fail(msg, payload["sample"])
         self.recording.force_finish("hardware error")
-        self.output.armed = False
         self.monitoring = False
         self._deferred.append(("event", "Hardware error", msg, payload.get("sample")))
         self.bus.publish("monitoring", False)
@@ -481,7 +480,7 @@ class Workstation:
         s = payload.get("session")
         run = self.protocols.run
         if run and run.state.active and (run.session is s or run.marked_session is s):
-            self.protocols.stop("recording error")
+            self.protocols.stop("recording error", run_id=run.run_id)
         self._deferred.append(("event", "Recording problem", payload.get("message", ""), None))
 
     def _on_output_changed(self, _topic, payload) -> None:

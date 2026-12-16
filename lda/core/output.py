@@ -8,15 +8,17 @@ Because the engine decides which AO sample index each protocol sample lands on,
 protocol start/end sample indices are exact by construction (relative to the AO
 stream; see hardware/base.py for how that maps to AI samples).
 
-During healthy streaming, queued samples introduce up to one lead interval
-of latency for a manual change, Disarm or Stop All. Stopping monitoring or
+During healthy streaming, queued samples and one frozen write introduce a delay
+for a manual change, Disarm or Stop All. Stopping monitoring or
 ending acquisition on error releases the tasks before a static safe write.
 """
 from __future__ import annotations
 
 import logging
 import threading
+from copy import copy
 from dataclasses import dataclass, field
+from enum import IntEnum
 from typing import Callable, Optional
 
 import numpy as np
@@ -29,6 +31,16 @@ log = logging.getLogger(__name__)
 
 class OutputError(RuntimeError):
     pass
+
+
+class StopLevel(IntEnum):
+    NONE = 0
+    USER = 1
+    SAFETY = 2
+    ALL = 3
+
+
+SAFE_PENDING = "Safe output pending. Wait for the safe block to be submitted."
 
 
 @dataclass
@@ -47,6 +59,29 @@ class OutputProgram:
     finished: bool = False
     aborted: bool = False
     meta: dict = field(default_factory=dict)
+    run_id: str = ""
+    stop_level: StopLevel = StopLevel.NONE
+    stop_seq: int = 0
+
+
+@dataclass(frozen=True)
+class _Change:
+    seq: int
+    channel: str
+    value: float
+    source: str
+
+
+@dataclass(frozen=True)
+class _Block:
+    epoch: int
+    start: int
+    raw: np.ndarray
+    current: Optional[OutputProgram]
+    prepared: Optional[OutputProgram]
+    changes: tuple[_Change, ...]
+    safety: int
+    clipped: tuple[str, ...]
 
 
 class OutputEngine:
@@ -59,11 +94,18 @@ class OutputEngine:
         self.write_index = 0
         self.hold: dict[str, float] = {}
         self.history: Optional[RingBuffer] = None
-        self._pending: list[tuple[str, float, str]] = []
+        self._pending: dict[str, _Change] = {}
+        self._seq = self._epoch = self._safety = 0
+        self._faulted = self._writing = False
 
     # ------------------------------------------------------------------
     def configure(self, profile) -> None:
         with self._lock:
+            if self._writing:
+                raise OutputError("AO write still in progress.")
+            self._epoch += 1
+            self._safety = 0
+            self._faulted = False
             self.profile = profile
             self.outputs = profile.outputs()
             self.index = {c.id: i for i, c in enumerate(self.outputs)}
@@ -85,23 +127,73 @@ class OutputEngine:
         return None
 
     # ---- arming & manual values ------------------------------------------
+    @property
+    def epoch(self) -> int:
+        with self._lock:
+            return self._epoch
+
+    @property
+    def safety_pending(self) -> bool:
+        with self._lock:
+            return bool(self._safety)
+
+    def _request(self) -> int:
+        if self._faulted:
+            raise OutputError("Output stream failed. Restart monitoring.")
+        self._seq += 1
+        return self._seq
+
+    def _check_ready(self):
+        if self._safety:
+            raise OutputError(SAFE_PENDING)
+        if not self.armed:
+            raise OutputError("Output is not armed.")
+
     def arm(self) -> None:
         with self._lock:
             if not self.outputs:
                 raise OutputError("No analog output channel is configured.")
+            self._request()
             self.armed = True
         self.bus.publish("output.armed", True)
 
-    def disarm(self, reason: str = "user") -> None:
+    def _upgrade(self, level: StopLevel, reason: str, seq: int, run_id=None) -> bool:
+        p = self.program
+        if not p or p.finished or (run_id is not None and p.run_id != run_id):
+            return False
+        if level > p.stop_level:
+            p.stop_level, p.abort_reason, p.stop_seq = level, reason, seq
+        return True
+
+    def disarm(self, reason: str = "user") -> Optional[str]:
         with self._lock:
+            if self._faulted:
+                return
+            seq = self._request()
             self.armed = False
-            if self.program and not self.program.finished:
-                self.program.abort_reason = reason
-            for c in self.outputs:
-                if self.hold.get(c.id) != c.safe_value:
+            level = StopLevel.ALL if reason == "stop all" else StopLevel.SAFETY
+            stopped = self._upgrade(level, reason, seq)
+            run_id = self.program.run_id if stopped else None
+            if self.outputs and not self._safety:
+                self._safety = seq
+                for c in self.outputs:
                     self.hold[c.id] = c.safe_value
-                    self._pending.append((c.id, c.safe_value, f"disarm ({reason})"))
+                    self._pending[c.id] = _Change(seq, c.id, c.safe_value, f"disarm ({reason})")
         self.bus.publish("output.armed", False)
+        return run_id
+
+    def freeze(self) -> None:
+        """Reject requests immediately, before publishing the acquisition fault."""
+        with self._lock:
+            self._faulted = True
+
+    def fault(self) -> None:
+        with self._lock:
+            self._faulted = True
+            self.armed = False
+            self._safety = 0
+            self._pending.clear()
+            self.hold = {c.id: c.safe_value for c in self.outputs}
 
     def check_value(self, cid: str, value: float) -> None:
         c = self.channel(cid)
@@ -115,54 +207,101 @@ class OutputEngine:
 
     def set_hold(self, cid: str, value: float, source: str = "manual") -> None:
         with self._lock:
-            if not self.armed:
-                raise OutputError("Output is not armed.")
+            seq = self._request()
+            self._check_ready()
             if self.program and not self.program.finished and self.program.channel_id == cid:
                 raise OutputError("A protocol is driving this channel. Stop it first.")
             self.check_value(cid, value)
             self.hold[cid] = float(value)
-            self._pending.append((cid, float(value), source))
+            self._pending[cid] = _Change(seq, cid, float(value), source)
 
     def hold_value(self, cid: str) -> float:
-        return self.hold.get(cid, 0.0)
+        with self._lock:
+            return self.hold.get(cid, 0.0)
 
     # ---- programs ----------------------------------------------------------
-    def start_program(self, program: OutputProgram) -> None:
+    def start_program(self, program: OutputProgram, *, epoch=None) -> None:
         with self._lock:
-            if not self.armed:
-                raise OutputError("Output is not armed.")
+            if epoch is not None and epoch != self._epoch:
+                raise OutputError("Monitoring changed during protocol preparation.")
+            self._request()
+            self._check_ready()
             if self.program and not self.program.finished:
                 raise OutputError("Another protocol is already running.")
             if program.channel_id not in self.index:
                 raise OutputError("The protocol's output channel is not configured.")
+            program.prev_value = self.hold[program.channel_id]
+            # A manual target superseded before freezing never reaches AO.
+            self._pending.pop(program.channel_id, None)
             self.program = program
 
-    def abort_program(self, reason: str = "user") -> None:
+    def abort_program(self, reason: str = "user", run_id=None) -> bool:
         with self._lock:
-            if self.program and not self.program.finished:
-                self.program.abort_reason = reason
+            if self._faulted:
+                return False
+            level = StopLevel.USER if reason == "user" else StopLevel.SAFETY
+            return self._upgrade(level, reason, self._request(), run_id)
 
     @property
     def busy(self) -> bool:
-        p = self.program
-        return bool(p and not p.finished)
+        with self._lock:
+            return bool(self.program and not self.program.finished)
 
     # ---- stream generation (acquisition thread) ---------------------------
-    def initial_block(self) -> np.ndarray:
-        return self._generate(self.lead)
+    def initial_block(self, backend=None) -> np.ndarray:
+        if backend is None:
+            return self._generate(self.lead).raw
+        return self._submit(backend, initial=True)
 
     def service(self, backend, backlog: int | None = None) -> None:
-        if not self.outputs:
-            return
-        if backlog is None:
-            backlog = backend.ao_backlog()
-        need = self.lead - backlog
-        if need >= self.min_chunk:
-            backend.write_ao(self._generate(need))
+        if self.outputs:
+            self._submit(backend, backlog)
+
+    def _submit(self, backend, backlog=None, *, initial=False):
+        with self._lock:
+            if self._writing or self._faulted:
+                raise OutputError("AO stream busy or failed.")
+            self._writing = True
+        try:
+            if initial:
+                n = self.lead
+            else:
+                if backlog is None:
+                    backlog = backend.ao_backlog()
+                if backlog < 0 and hasattr(backend, "check_ao_backlog"):
+                    backend.check_ao_backlog(backlog)
+                n = self.lead - backlog
+                if n < self.min_chunk:
+                    return
+            block = self._generate(n)
+            try:
+                if initial:
+                    backend.start(block.raw)
+                else:
+                    backend.write_ao(block.raw)
+            except Exception:
+                with self._lock:
+                    self._faulted = True
+                    confirmed = getattr(backend, "ao_samples_written", None)
+                    if (block.epoch == self._epoch and block.start == self.write_index
+                            and isinstance(confirmed, (int, np.integer))
+                            and block.start < confirmed <= block.start + n):
+                        self.history.append(block.start, block.raw[:, :confirmed-block.start])
+                        self.write_index = int(confirmed)
+                raise
+            callbacks = self._commit(block)
+            self._notify(block, callbacks)
+            return block.raw
+        except Exception:
+            self.freeze()
+            raise
+        finally:
+            with self._lock:
+                self._writing = False
 
     def _end_value(self, prog: OutputProgram, last: float) -> float:
         c = self.outputs[self.index[prog.channel_id]]
-        if not self.armed or (prog.abort_reason and prog.abort_reason != "user"):
+        if prog.stop_level >= StopLevel.SAFETY:
             return c.safe_value               # disarm, Stop All, errors: never the protocol's end value
         b = prog.end_behavior
         if b == "previous":
@@ -170,35 +309,28 @@ class OutputEngine:
         elif b == "defined":
             v = prog.end_value
         elif b == "hold":
-            v = last if not prog.abort_reason else c.safe_value
+            v = last if not prog.aborted else c.safe_value
         else:
             v = 0.0
         return v if c.out_min <= v <= c.out_max else c.safe_value
 
-    def _generate(self, n: int) -> np.ndarray:
-        callbacks = []
+    def _generate(self, n: int) -> _Block:
+        clipped = []
         with self._lock:
             phys = np.empty((len(self.outputs), n))
             for c in self.outputs:
                 phys[self.index[c.id], :] = self.hold[c.id]
-            for cid, value, source in self._pending:
-                c = self.channel(cid)
-                self.bus.publish("output.changed", {"channel": cid, "name": c.name if c else cid, "value": value,
-                                                    "unit": c.unit if c else "", "sample": self.write_index,
-                                                    "source": source})
-            self._pending.clear()
-
-            prog = self.program
-            if prog is not None and not prog.finished and not self.armed and not prog.abort_reason:
-                prog.abort_reason = "disarm"
-            if prog is not None and not prog.finished:
+            current = self.program if self.busy else None
+            prog = None
+            if current is not None:
+                # WaveformStream shares immutable segment definitions but has scalar cursors.
+                prog = copy(current)
+                prog.stream = copy(current.stream)
                 i = self.index[prog.channel_id]
                 if prog.start_sample is None:
                     prog.start_sample = self.write_index
                     prog.end_sample = prog.start_sample + prog.stream.total
-                    prog.prev_value = self.hold[prog.channel_id]
-                    callbacks.append(prog.on_start)
-                if prog.abort_reason:
+                if prog.stop_level != StopLevel.NONE:
                     prog.end_sample = self.write_index
                     last = self.hold[prog.channel_id]
                     m = 0
@@ -210,17 +342,14 @@ class OutputEngine:
                     last = phys[i, m - 1] if m else self.hold[prog.channel_id]
                 if prog.aborted or prog.stream.remaining == 0:
                     v = self._end_value(prog, last)
-                    self.hold[prog.channel_id] = v
                     phys[i, m:] = v
                     prog.final_value = v
                     prog.finished = True
-                    callbacks.append(prog.on_end)
 
             if not self.armed:
                 # Safety invariant: while disarmed every output generates its safe value, whatever a
                 # protocol, its end behaviour or a pending manual change asked for.
                 for c in self.outputs:
-                    self.hold[c.id] = c.safe_value
                     phys[self.index[c.id], :] = c.safe_value
             raw = np.empty_like(phys)
             for c in self.outputs:
@@ -228,18 +357,59 @@ class OutputEngine:
                 row = phys[i]
                 if row.size and (row.min() < c.out_min - 1e-9 or row.max() > c.out_max + 1e-9):
                     np.clip(row, c.out_min, c.out_max, out=row)
-                    log.error("Output limit guard clipped %s", c.name)
-                    self.bus.publish("output.limit_guard", c.name)
+                    clipped.append(c.name)
                 raw[i] = np.clip(c.to_raw(row), -c.hw_range, c.hw_range)
-            self.history.append(self.write_index, raw)
-            self.write_index += n
-        for cb in callbacks:
-            if cb is not None:
-                try:
-                    cb(prog)
-                except Exception:
-                    log.exception("Output program callback failed")
-        return raw
+            return _Block(self._epoch, self.write_index, raw, current, prog,
+                          tuple(self._pending.values()), self._safety, tuple(clipped))
+
+    def _commit(self, block: _Block) -> tuple:
+        with self._lock:
+            p, prepared = block.current, block.prepared
+            if (self._epoch != block.epoch or block.start != self.write_index
+                    or (p is not None and p is not self.program)):
+                raise OutputError("Stale AO block.")
+            self.history.append(block.start, block.raw)
+            self.write_index += block.raw.shape[1]
+            for change in block.changes:
+                pending = self._pending.get(change.channel)
+                if pending and pending.seq == change.seq:
+                    del self._pending[change.channel]
+            if self._safety == block.safety:
+                self._safety = 0
+            if p is None:
+                return ()
+
+            first = p.start_sample is None
+            p.start_sample, p.end_sample = prepared.start_sample, prepared.end_sample
+            p.stream = prepared.stream
+            p.finished = prepared.finished
+            if p.finished:
+                # A late user stop cannot shorten accepted samples. A safety
+                # stop changes the terminal target, never the frozen tail.
+                if p.stop_level >= StopLevel.SAFETY:
+                    p.aborted = True
+                    p.final_value = self.channel(p.channel_id).safe_value
+                else:
+                    p.aborted, p.final_value = prepared.aborted, prepared.final_value
+                    p.abort_reason = prepared.abort_reason
+                self.hold[p.channel_id] = p.final_value
+            callbacks = (p.on_start if first else None, p.on_end if p.finished else None)
+            # Later requests can mutate the live stop latch before notification.
+            return tuple((cb, copy(p)) for cb in callbacks if cb is not None)
+
+    def _notify(self, block: _Block, callbacks: tuple) -> None:
+        for change in block.changes:
+            c = self.channel(change.channel)
+            self.bus.publish("output.changed", {"channel": c.id, "name": c.name, "value": change.value,
+                                                "unit": c.unit, "sample": block.start, "source": change.source})
+        for name in block.clipped:
+            log.error("Output limit guard clipped %s", name)
+            self.bus.publish("output.limit_guard", name)
+        for cb, snapshot in callbacks:
+            try:
+                cb(snapshot)
+            except Exception:
+                log.exception("Output program callback failed")
 
     # ---- readback ----------------------------------------------------------
     def written(self, start: int, n: int) -> np.ndarray:

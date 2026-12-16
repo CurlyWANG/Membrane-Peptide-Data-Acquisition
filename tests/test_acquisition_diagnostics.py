@@ -204,3 +204,52 @@ def test_stall_warning_handles_broken_context(caplog):
     assert watch.check(.2, broken)
     assert "Could not format acquisition stall context" in caplog.text
     assert "context unavailable" in caplog.text
+
+
+@pytest.mark.parametrize("case", ["low1", "low2", "fail1", "fail2", "noao", "ahead", "empty", "sink", "normal"])
+def test_single_loop_ao_diagnostics(case, caplog):
+    p = default_profile()
+    p.sample_rate, p.ao_lead_ms = 10000, 100
+    if case == "noao":
+        p.outputs()[0].enabled = False
+    out = OutputEngine(EventBus())
+    out.configure(p)
+    acq = AcquisitionEngine(out.bus)
+    queries, writes, blocks = [], [], []
+
+    def backlog():
+        queries.append(1)
+        return 100 if case.endswith(str(len(queries))) else 1000
+
+    def write(data):
+        writes.append(data.shape[1])
+        if case.startswith("fail"):
+            raise RuntimeError("reject")
+
+    def read(timeout):
+        if case == "empty":
+            acq._stop.set()
+        return np.zeros((2, {"empty": 0, "ahead": 1001}.get(case, 100)))
+
+    def sink(block):
+        blocks.append(block)
+        if case == "sink":
+            acq._stop.set()
+
+    acq.add_sink(sink)
+    backend = SimpleNamespace(start=lambda data: None, read=read, write_ao=write, ao_backlog=backlog,
+                              input_buffer_size=lambda: 0, input_backlog=lambda: acq._stop.set() or 0,
+                              stop=lambda: None, emergency_safe=lambda raw: True)
+    acq.start(backend, p, out)
+    acq._thread.join(5)
+    assert not acq.worker_alive
+    assert len(queries) == (0 if case == "noao" else 1 if case in ("empty", "sink", "ahead", "fail1") else 2)
+    low = case.startswith(("low", "fail"))
+    assert writes == ([900] if low else [])
+    assert acq.stats["min_ao_backlog_ms"] == (float("inf") if not out.outputs else 10 if low else 100)
+    assert ("Low AO buffer margin" in caplog.text) == (case == "low1")
+    assert acq.stats["ao_submitted"] == (0 if not out.outputs else 1900 if case.startswith("low") else 1000)
+    if case == "ahead":
+        assert "missing from sample 1000" in acq.error and np.isnan(blocks[0].ao[0, 1000])
+    else:
+        assert acq.error == ("reject" if case.startswith("fail") else None)

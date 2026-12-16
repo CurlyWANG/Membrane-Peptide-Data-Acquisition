@@ -35,6 +35,14 @@ Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored 
 | sync_method, sync_status | how AI/AO alignment is achieved; `simulated`, `unverified` or `verified` |
 | gaps_json, issues, stop_reason | data-integrity details |
 
+### Interpreting AO markers and Command
+
+From 4.2.0-alpha.9, the engine publishes output changes and protocol boundaries after the driver accepts the entire block. A short write can confirm a prefix without producing these markers. For multiple manual requests on one channel before the block is generated, only the last request that takes effect has an `output_change`. A protocol can supersede a pending manual request.
+
+The `sample` of `protocol_end` or `protocol_aborted` is the exclusive waveform boundary. A safety request before the final block commits can result in `protocol_aborted` even when the full waveform was accepted. A later request leaves the committed marker intact. When present, `final_value` is the hold target chosen at that boundary in channel physical units. The first safe sample may come later, after a queued tail. A fault abort can carry only a `reason` alongside the run ID.
+
+Check Command for the actual transition within the recording. It contains raw DAQ voltage commands and provides no port readback. Stop All may end recording before the terminal notification, leaving only `protocol_start`. Check `stop_reason` and the run log. In earlier versions failed writes could leave markers beyond confirmed commands even if Command contains no NaNs.
+
 ## Groups
 - **Raw**: recorded inputs, DAQ volts (float64). Properties: `channel_id`, `physical_channel`, `role`,
   `physical_unit`, `scale`, `offset`, `hw_range`, `wf_increment`, `wf_start_time`.

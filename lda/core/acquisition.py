@@ -66,10 +66,14 @@ class AcquisitionEngine:
         self._sat_limits = np.array([c.hw_range * 0.999 for c in self.inputs])[:, None]
         self._last_sat_report = 0.0
         self._last_margin_report = 0.0
-        initial = output.initial_block() if profile.outputs() else np.empty((0, 0))
         try:
-            backend.start(initial)
+            if profile.outputs():
+                output.initial_block(backend)
+            else:
+                backend.start(np.empty((0, 0)))
         except Exception:
+            # Preload acceptance does not imply the sample clock started.
+            self.stats["ao_submitted"] = output.write_index
             # The driver's release can also fail during a partial start.
             try:
                 backend.stop()
@@ -77,7 +81,7 @@ class AcquisitionEngine:
                 self.release_error = str(exc)
                 log.exception("DAQ tasks could not be released after startup failure")
             raise
-        self.stats["ao_submitted"] = initial.shape[1]
+        self.stats["ao_submitted"] = output.write_index
         self.start_wall = time.time()
         self._stop.clear()
         self.running = True
@@ -146,10 +150,10 @@ class AcquisitionEngine:
                 if self.output.outputs:
                     backlog = b.ao_backlog()
                     st["ao_generated"] = st["ao_submitted"] - backlog
-                    self.output.service(b, backlog)
-                    st["ao_submitted"] = self.output.write_index
                     margin = backlog / self.rate * 1000
                     st["min_ao_backlog_ms"] = min(st["min_ao_backlog_ms"], margin)
+                    self.output.service(b, backlog)
+                    st["ao_submitted"] = self.output.write_index
                     if margin < 0.3 * self.profile.ao_lead_ms and time.time() - self._last_margin_report > 10:
                         self._last_margin_report = time.time()
                         log.warning("Low AO buffer margin %.1f ms before refill at AI %d (now submitted %d, last generated %d)",
@@ -183,8 +187,11 @@ class AcquisitionEngine:
                                        f"AO submitted {st['ao_submitted']}, last observed generated {st['ao_generated']}.")
                 if self._stop.is_set():
                     break
-                self.output.service(b)
-                st["ao_submitted"] = self.output.write_index
+                if self.output.outputs:
+                    backlog = b.ao_backlog()
+                    st["min_ao_backlog_ms"] = min(st["min_ao_backlog_ms"], backlog / self.rate * 1000)
+                    self.output.service(b, backlog)
+                    st["ao_submitted"] = self.output.write_index
                 st["blocks"] += 1
                 st["max_block"] = max(st["max_block"], n)
                 size = b.input_buffer_size()
@@ -197,6 +204,8 @@ class AcquisitionEngine:
         except Exception as exc:  # HardwareError or anything unexpected
             end = time.perf_counter()
             self.error = str(exc)
+            self.output.freeze()
+            st["ao_submitted"] = self.output.write_index
             try:
                 watch.error(context)
             except Exception:

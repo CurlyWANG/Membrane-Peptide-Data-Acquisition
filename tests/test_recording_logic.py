@@ -553,3 +553,232 @@ def test_unwritable_event_log_is_reported_kept_and_written_later(tmp_path, caplo
     runs = next((tmp_path / "data").rglob("protocol_runs.jsonl"))
     assert json.loads(runs.read_text(encoding="utf-8"))["run_id"] == "r1"
     w.shutdown()
+
+
+@pytest.fixture
+def stepped_ws(tmp_path, monkeypatch):
+    """Advance a synthetic sample clock in 1000-point reads, with two sink barriers."""
+    from threading import Event
+    from types import SimpleNamespace
+    from lda.hardware.simulated_daq import SimulatedDAQ
+
+    gate = SimpleNamespace(clock=0, ready=Event(), resume=Event(), held=Event(), begin=Event(),
+                           entered=Event(), release=Event(), stopped=Event(), recorded=Event())
+    read = SimulatedDAQ.read
+
+    def tick(device, timeout):
+        gate.clock += 1000
+        return read(device, timeout)
+
+    monkeypatch.setattr(SimulatedDAQ, "_elapsed_samples", lambda _: gate.clock)
+    monkeypatch.setattr(SimulatedDAQ, "read", tick)
+    p = default_profile()
+    p.sample_rate = 50000
+    w = Workstation(p, data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    w.experiment.metadata["experiment"]["id"] = "TestExp"
+    w.bus.subscribe("recording.finished", lambda *_: gate.recorded.set())
+    w.bus.subscribe("acquisition.stopped", lambda _, data: (setattr(gate, "result", data), gate.stopped.set()))
+
+    def sink(block):
+        if block.end == 1000:
+            gate.ready.set()
+            assert gate.resume.wait(5)
+        elif block.end == 30000:
+            gate.held.set()
+            assert gate.begin.wait(5)
+        elif block.end >= 110000:
+            w.acquisition._stop.set()
+
+    w.acquisition.add_sink(sink)
+    try:
+        yield w, gate
+    finally:
+        gate.resume.set()
+        gate.begin.set()
+        gate.release.set()
+        w.shutdown()
+
+
+@pytest.mark.parametrize("case", ["manual", "protocol", "auto", "late_write"])
+def test_rejected_ao_has_no_success_markers(stepped_ws, case):
+    from lda.hardware.base import HardwareError
+
+    w, gate = stepped_ws
+    w.start_monitoring()
+    assert gate.ready.wait(5)
+    w.arm_output(True)
+    if case != "auto":
+        w.start_recording("DT")
+    gate.resume.set()
+    assert gate.held.wait(5)
+    backend = w.backend
+    attempts = []
+    write = backend.write_ao
+
+    def reject(data):
+        attempts.append(backend.ao_backlog())
+        gate.clock = backend._ao_written + 1
+        if not hasattr(backend, "check_ao_backlog"):  # comparison with pre-fix simulator
+            raise HardwareError("Simulated AO underflow")
+        write(data)
+
+    backend.write_ao = reject
+    if case in ("protocol", "auto"):
+        w.run_protocol(step_trial("ao_cmd", 100, .1, 0, record=True))
+    else:
+        w.set_output("ao_cmd", 100)
+    if case != "late_write":
+        gate.clock = backend._ao_written + 1
+    gate.begin.set()
+    assert gate.stopped.wait(5) and gate.recorded.wait(5)
+    w.acquisition._thread.join(5)
+    w.poll()
+    assert not w.monitoring and not w.output.armed and gate.result["safe_output"]
+    assert "Simulated AO underflow" in w.last_error
+    assert any(w.last_error in e["description"] for e in w.experiment.events)
+    with RecordingFile(w.recording.last_session.path) as f:
+        assert f.status == "completed_with_issues" and f.props["integrity"] == "incomplete"
+        assert f.props["stop_reason"] == "hardware error"
+        assert (f.props["sample_count"] == 0) == (case == "auto")
+        assert not [m for m in f.markers if m["kind"] in ("output_change", "protocol_start", "protocol_end")]
+    assert not any(e["type"] in ("Output changed", "Protocol started") for e in w.experiment.events)
+    accepted = backend._ao_written
+    assert w.output.write_index == w.acquisition.stats["ao_submitted"] == accepted
+    assert np.isfinite(w.output.written(accepted-1, 1)).all()
+    assert np.isnan(w.output.written(accepted, 10)).all()
+    if case == "late_write":
+        assert len(attempts) == 1 and attempts[0] > 0
+    else:
+        assert not attempts
+    if case in ("auto", "protocol"):
+        run = w.protocols.run
+        assert run.state == ProtocolState.ERROR and run.start_sample is run.end_sample is None
+        assert run.program.stream.position == 0 and not run.program.finished
+
+
+def check_tdms(stepped_ws, actions, lead, duration, policy, value):
+    w, gate = stepped_ws
+    w.profile.ao_lead_ms = lead
+    w.start_monitoring()
+    assert gate.ready.wait(5)
+    w.arm_output(True)
+    w.start_recording("DT")
+    w.set_output("ao_cmd", 60)
+    gate.resume.set()
+    assert gate.held.wait(5)
+    assert w.output_value("ao_cmd") == pytest.approx(60)
+    trial = step_trial("ao_cmd", 100, duration, value, record=False)
+    trial.end_behavior = policy
+    w.run_protocol(trial)
+    run = w.protocols.run
+    write = w.backend.write_ao
+    changes = []
+    w.bus.subscribe("output.changed", lambda _, data: changes.append((data["sample"], data["value"])))
+
+    def pause(data):
+        # Use the backend boundary, independent of when the engine advances its cursor.
+        offset = w.backend._ao_written - start
+        if offset == 0 and duration < .1:
+            # Let AI reach the short protocol before requesting the second refill.
+            w.output.min_chunk = 12000
+        if offset < run.total <= offset + data.shape[1]:
+            gate.c = w.backend._ao_written + data.shape[1]
+            gate.entered.set()
+            assert gate.release.wait(5)
+            w.output.min_chunk = 250
+        write(data)
+
+    start = w.backend._ao_written
+    w.backend.write_ao = pause
+    gate.begin.set()
+    try:
+        assert gate.entered.wait(5) and run.state == ProtocolState.RUNNING
+        for action in actions:
+            {"D": lambda: w.arm_output(False), "A": lambda: w.arm_output(True),
+             "T": w.stop_all, "U": w.stop_protocol}[action]()
+        if "T" in actions:
+            assert gate.recorded.wait(5)
+        else:
+            assert w.recording.active
+    finally:
+        gate.release.set()
+    assert gate.stopped.wait(5)
+    w.acquisition._thread.join(5)
+    assert not gate.result["error"] and w.monitoring
+    if "T" not in actions:
+        w.stop_recording()
+    assert gate.recorded.wait(5)
+    w.poll()
+    safe = bool(set(actions) & set("DT"))
+    target = 0 if safe else value
+    e = start + run.total
+    assert run.end_sample == e and gate.c > e
+    assert w.output.hold_value("ao_cmd") == target
+    assert changes == ([(gate.c, 0)] if safe else [])
+    np.testing.assert_allclose(w.output.written(gate.c, 5000), target/100)
+    s = w.recording.last_session
+    log = next(s.path.parent.parent.rglob("protocol_runs.jsonl"))
+    assert json.loads(log.read_text().splitlines()[-1])["state"] == ("Aborted" if safe else "Completed")
+    with RecordingFile(s.path) as f:
+        ends = [m for m in f.markers if m["kind"] in ("protocol_end", "protocol_aborted")]
+        assert sum(m["kind"] == "protocol_start" for m in f.markers) == 1
+        if "T" in actions:
+            assert f.props["stop_reason"] == "stop all" and not ends
+            return
+        assert len(ends) == 1 and ends[0]["sample"] == e and ends[0]["final_value"] == target
+        assert ends[0]["kind"] == ("protocol_aborted" if safe else "protocol_end")
+        cmd = f.read(f.channel("Command/Voltage Command"))
+        i, j = e-s.start_sample, gate.c-s.start_sample
+        np.testing.assert_allclose(cmd[i:j], value)
+        k = j if safe else i
+        assert len(cmd) >= k+5000
+        np.testing.assert_allclose(cmd[k:k+5000], target)
+        if safe:
+            assert [(m["sample"], m["value"]) for m in f.markers if m["kind"] == "output_change"][-1] == (gate.c, 0)
+
+
+@pytest.mark.parametrize("actions", ["", "U"])
+@pytest.mark.parametrize("duration,policy,value", [(.557, "zero", 0), (.557, "defined", 25), (.057, "defined", 0)])
+def test_workstation_late_stop_tdms(stepped_ws, actions, duration, policy, value):
+    check_tdms(stepped_ws, actions, 250, duration, policy, value)
+
+
+@pytest.mark.parametrize("actions", ["D", "DA", "DUA", "TUA"])
+@pytest.mark.parametrize("lead,duration", [(250, .557), (500, .757)])
+def test_workstation_safety_tdms(stepped_ws, actions, lead, duration):
+    check_tdms(stepped_ws, actions, lead, duration, "defined", 25)
+
+
+@pytest.mark.parametrize("action", ["U", "D"])
+def test_zero_length_owned_run_keeps_both_markers(stepped_ws, action):
+    w, gate = stepped_ws
+    w.start_monitoring()
+    assert gate.ready.wait(5)
+    w.arm_output(True)
+    w.set_output("ao_cmd", 60)
+    trial = step_trial("ao_cmd", 100, .1, 25, record=True)
+    trial.end_behavior = "previous"
+    w.run_protocol(trial)
+    if action == "U":
+        w.stop_protocol()
+    else:
+        w.arm_output(False)
+        w.arm_output(True)
+        with pytest.raises(WorkstationError, match="Safe output pending"):
+            w.set_output("ao_cmd", 10)
+        assert "Safe output pending" in w.zero_outputs()[0]
+        with pytest.raises(WorkstationError, match="Safe output pending"):
+            w.run_protocol(trial)
+    gate.begin.set()
+    gate.resume.set()
+    assert gate.recorded.wait(5) and gate.stopped.wait(5)
+    w.acquisition._thread.join(5)
+    w.poll()
+    run = w.protocols.run
+    assert run.state == ProtocolState.ABORTED and run.start_sample == run.end_sample
+    with RecordingFile(run.session.path) as f:
+        assert f.props["sample_count"] == 0
+        markers = [m for m in f.markers if m["kind"].startswith("protocol_")]
+        assert [(m["kind"], m["sample"]) for m in markers] == [
+            ("protocol_start", run.start_sample), ("protocol_aborted", run.start_sample)]
+        assert markers[-1]["final_value"] == (60 if action == "U" else 0)

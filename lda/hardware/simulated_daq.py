@@ -84,10 +84,11 @@ class SimulatedDAQ(DAQBackend):
         self._delivered = 0
         self._in_buf_size = int(self.rate * 10)
         self._build_filters()
-        self._t0 = time.perf_counter()
-        self._running = True
+        self._running = False
         if n_ao:
             self.write_ao(initial_ao)
+        self._t0 = time.perf_counter()
+        self._running = True
 
     def _build_filters(self) -> None:
         m, fs = self.model, self.rate
@@ -110,6 +111,17 @@ class SimulatedDAQ(DAQBackend):
         return int((time.perf_counter() - self._t0) * self.rate * self.time_scale)
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def check_ao_backlog(backlog: int) -> None:
+        if backlog < 0:
+            raise HardwareError("Simulated AO underflow: the non-regenerating stream ran out of samples.")
+
+    def _checked_clock(self) -> int:
+        elapsed = self._elapsed_samples()
+        if self.outputs:
+            self.check_ao_backlog(self._ao_written - elapsed)
+        return elapsed
+
     def read(self, timeout: float) -> np.ndarray:
         if not self._running:
             raise HardwareError("Simulated device is not running.")
@@ -120,7 +132,7 @@ class SimulatedDAQ(DAQBackend):
             if self._pending_error:
                 msg, self._pending_error = self._pending_error, None
                 raise HardwareError(msg)
-            avail = self._elapsed_samples() - self._delivered
+            avail = self._checked_clock() - self._delivered
             if avail >= min_n:
                 break
             if time.perf_counter() >= deadline:
@@ -132,8 +144,6 @@ class SimulatedDAQ(DAQBackend):
         k0, n = self._delivered, avail
         with self._lock:
             if self.outputs:
-                if k0 + n > self._ao_written:
-                    raise HardwareError("Output underflow: the AO stream ran out of samples.")
                 idx = np.arange(k0, k0 + n) % self._ao_cap
                 ao = self._ao_buf[:, idx]
             else:
@@ -214,7 +224,7 @@ class SimulatedDAQ(DAQBackend):
         data = np.atleast_2d(np.asarray(data, dtype=float))
         n = data.shape[1]
         with self._lock:
-            backlog = self._ao_written - self._elapsed_samples()
+            backlog = self._ao_written - (self._checked_clock() if self._running else 0)
             if backlog + n > self._ao_cap:
                 raise HardwareError("Output buffer overflow in simulated AO stream.")
             idx = np.arange(self._ao_written, self._ao_written + n) % self._ao_cap

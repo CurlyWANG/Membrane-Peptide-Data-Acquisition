@@ -18,6 +18,7 @@ from __future__ import annotations
 import collections
 import logging
 import math
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Optional
@@ -26,7 +27,7 @@ from ..protocols.models import PERIODIC, Protocol
 from ..protocols.waveform_generator import WaveformStream, expand
 from .event_bus import EventBus
 from .models import ProtocolState
-from .output import OutputEngine, OutputProgram
+from .output import SAFE_PENDING, OutputEngine, OutputProgram
 
 log = logging.getLogger(__name__)
 MAX_PROTOCOL_SECONDS = 24 * 3600
@@ -69,6 +70,8 @@ class ProtocolRun:
 
 class ProtocolEngine:
     def __init__(self, bus: EventBus, output: OutputEngine, recording):
+        self._lock = threading.RLock()
+        self._starting = threading.Lock()
         self.bus = bus
         self.output = output
         self.recording = recording
@@ -90,6 +93,8 @@ class ProtocolEngine:
         errs = []
         if not monitoring:
             errs.append("Start monitoring first; protocols run on the live hardware stream.")
+        if self.output.safety_pending:
+            errs.append(SAFE_PENDING)
         if not self.output.armed:
             errs.append("Output is not armed.")
         if self.active:
@@ -139,6 +144,12 @@ class ProtocolEngine:
     # ------------------------------------------------------------------
     def start(self, protocol: Protocol, monitoring: bool, disk_free: Optional[int], create_session) -> ProtocolRun:
         """create_session(protocol, snapshot) -> RecordingSession; must raise on failure."""
+        # File creation may block. Serialize starts without blocking safety requests.
+        with self._starting:
+            return self._start(protocol, monitoring, disk_free, create_session)
+
+    def _start(self, protocol, monitoring, disk_free, create_session):
+        epoch = self.output.epoch
         errs = self.validate(protocol, monitoring, disk_free)
         if errs:
             raise ProtocolError("\n".join(errs))
@@ -150,75 +161,112 @@ class ProtocolEngine:
         manual = self.recording.active
         if manual is not None:
             run.marked_session = manual
-            self.recording.attach_protocol(snap)
         elif protocol.record:
             run.session = create_session(protocol, snap)      # raises -> nothing is output
-            self.recording.attach_protocol(snap)
 
         run.program = OutputProgram(protocol.output_channel, stream, protocol.end_behavior, protocol.end_value,
+                                    run_id=run.run_id,
                                     on_start=lambda p, r=run: self._on_start(r, p),
                                     on_end=lambda p, r=run: self._on_end(r, p))
         try:
-            self.output.start_program(run.program)
+            with self._lock:
+                if self.active:
+                    raise ProtocolError("Another protocol is running.")
+                self.output.start_program(run.program, epoch=epoch)
+                self.run = run
         except Exception as exc:
             if run.session is not None:
                 self.recording.stop("protocol could not start")
             raise ProtocolError(str(exc)) from exc
-        self.run = run
+        if manual is not None or run.session is not None:
+            self.recording.attach_protocol(snap)
         self.bus.publish("protocol.state", run)
         return run
 
-    def stop(self, reason: str = "user") -> None:
-        run = self.run
-        if run and run.state.active:
+    def stop(self, reason: str = "user", *, run_id=None) -> None:
+        with self._lock:
+            run = self.run
+            if not run or not run.state.active or (run_id is not None and run.run_id != run_id):
+                return
+            if not self.output.abort_program(reason, run.run_id):
+                return
             run.state = ProtocolState.STOPPING
-            self.output.abort_program(reason)
-            self.bus.publish("protocol.state", run)
+        self.bus.publish("protocol.state", run)
+
+    def safety_stop(self, reason: str) -> None:
+        # Latch stop and revoke permission together, before touching the recorder.
+        run_id = self.output.disarm(reason)
+        with self._lock:
+            run = self.run
+            if not run or run.run_id != run_id or not run.state.active:
+                return
+            run.state = ProtocolState.STOPPING
+        self.bus.publish("protocol.state", run)
 
     def fail(self, message: str, sample: int) -> None:
-        run = self.run
-        if run and run.state.active:
-            self.output.abort_program("error")
+        with self._lock:
+            run = self.run
+            if not run or not run.state.active:
+                return
+            self.output.abort_program("error", run.run_id)
             if run.start_sample is None or sample < run.start_sample:
                 run.start_sample = run.end_sample = None
             else:
                 run.end_sample = min(sample, run.end_sample) if run.end_sample is not None else sample
-                self.recording.add_marker(run.end_sample, "protocol_aborted", run.protocol.name,
-                                          {"run_id": run.run_id, "reason": message})
             run.state = ProtocolState.ERROR
             run.message = message
             self.finished_runs.append(run)
-            self.bus.publish("protocol.state", run)
+        if run.end_sample is not None:
+            self.recording.add_marker(run.end_sample, "protocol_aborted", run.protocol.name,
+                                      {"run_id": run.run_id, "reason": message})
+        self.bus.publish("protocol.state", run)
+
+    def monitoring_stopped(self, reason):
+        with self._lock:
+            run = self.run
+            if not run or not run.state.active:
+                return
+            run.state = ProtocolState.ABORTED
+            run.message = reason
+        self.bus.publish("protocol.state", run)
 
     # ---- callbacks from the output engine (acquisition thread) ------------
     def _on_start(self, run: ProtocolRun, prog: OutputProgram) -> None:
-        run.start_sample, run.end_sample = prog.start_sample, prog.end_sample
+        with self._lock:
+            if self.run is not run or prog.run_id != run.run_id or not run.state.active:
+                return
+            run.start_sample, run.end_sample = prog.start_sample, prog.end_sample
         if run.session is not None:
             pre, post = int(self.pre_record_s * self.rate), int(self.post_record_s * self.rate)
             self.recording.begin(run.session, max(0, prog.start_sample - pre), prog.end_sample + post)
         self.recording.add_marker(prog.start_sample, "protocol_start", run.protocol.name, {"run_id": run.run_id})
 
     def _on_end(self, run: ProtocolRun, prog: OutputProgram) -> None:
-        run.end_sample = prog.end_sample
+        with self._lock:
+            if self.run is not run or prog.run_id != run.run_id or not run.state.active:
+                return
+            run.end_sample = prog.end_sample
+        # protocol_end may finalize a zero-length owned file immediately.
+        kind = "protocol_aborted" if prog.aborted else "protocol_end"
+        self.recording.add_marker(prog.end_sample, kind, run.protocol.name,
+                                  {"run_id": run.run_id, "final_value": prog.final_value})
         s = run.session
         if s is not None:
             # applies only while the session is still protocol-owned (checked under the recorder's lock)
             self.recording.protocol_end(s, prog.end_sample + int(self.post_record_s * self.rate))
-        kind = "protocol_aborted" if prog.aborted else "protocol_end"
-        self.recording.add_marker(prog.end_sample, kind, run.protocol.name,
-                                  {"run_id": run.run_id, "final_value": prog.final_value})
 
     def on_block(self, block) -> None:
-        run = self.run
-        if not run or not run.state.active or run.start_sample is None:
-            return
-        if run.state == ProtocolState.PREPARING and block.end > run.start_sample:
-            run.state = ProtocolState.RUNNING
-            self.bus.publish("protocol.state", run)
-        prog = run.program
-        if prog.finished and block.end >= run.end_sample:
-            run.state = ProtocolState.ABORTED if prog.aborted else ProtocolState.COMPLETED
-            if prog.aborted:
-                run.message = f"Stopped ({prog.abort_reason})"
-            self.finished_runs.append(run)
-            self.bus.publish("protocol.state", run)
+        with self._lock:
+            run = self.run
+            if not run or not run.state.active or run.start_sample is None or run.program.run_id != run.run_id:
+                return
+            if run.state == ProtocolState.PREPARING and block.end > run.start_sample:
+                run.state = ProtocolState.RUNNING
+                self.bus.publish("protocol.state", run)
+            prog = run.program
+            if prog.finished and block.end >= run.end_sample:
+                run.state = ProtocolState.ABORTED if prog.aborted else ProtocolState.COMPLETED
+                if prog.aborted:
+                    run.message = f"Stopped ({prog.abort_reason})"
+                self.finished_runs.append(run)
+                self.bus.publish("protocol.state", run)

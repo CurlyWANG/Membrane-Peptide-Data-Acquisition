@@ -25,6 +25,27 @@ For the 4.1.0-alpha.6 stop/restart check, repeat steps 3 and 4 across monitoring
 
 Simulation mode never counts as validation of steps 3–10.
 
+<a id="ao-stop"></a>
+
+## 4.2.0-alpha.9 AO 停止操作验收
+
+仅在实验室 Windows 电脑进行。断开样品和放大器，按第 3 项接 AO0 → AI0 回环并确认同步。使用独立回环配置，单位 V、比例 1、偏移 0、Safe value 0 V、50 kS/s、AO lead 500 ms。用独立示波器同时观察 AO0，记录操作时刻、到达安全值的延迟和稳态电压。保留 TDMS、运行日志、示波器轨迹和软件版本。第 4 项的延迟是验收目标，软件不能保证固定延迟。
+
+每行重新准备一份手动连续录制。开启 Monitor，Arm，手动设 0.60 V，确认回环稳定。运行单段 1.00 V、持续 3 s、defined 结束值 0.25 V 的协议，关闭协议自建录制。除明确要求停止外，保持监测和手动录制至结束后至少 1 s，再按 F9。逐行检查 Command、Raw、标记和 `protocol_runs.jsonl`。以协议开始样本加 150000 作为自然结束边界。
+
+|准备条件|操作|预期结果|
+|---|---|---|
+|协议已开始约 1 s，距末端大于一次 lead|点 Stop Protocol。另以 hold 结束策略重复|结束边界提前，标记为 protocol_aborted，日志 Aborted。defined 转至 0.25 V，hold 转至 0 V。Arm、手动录制和监测继续|
+|协议仍为 Running，距自然结束约 0.2 s|点 Stop Protocol。另以 zero 重复|波形完整时在自然边界记 protocol_end，日志 Completed，随后至少 5000 点保持 0.25 V 或 0 V，不能回到 0.60 V。若边界提前，记录为早停并更晚重试|
+|长阶跃已稳定约 1 s|点 Disarm，立即再 Arm，另做一次在两步之间点 Stop Protocol|解除权限后可重新 Arm，协议中止，手动文件持续。排队数据之后切到 0 V，安全变更标记与 Command 切换一致。原协议和 0.60 V 均不恢复|
+|长阶跃已稳定，手动文件正在增长|按 F12（Stop All），随后点 Stop Protocol 并重新 Arm|文件停止，stop_reason 为 stop all，后续重复录制和自动扫描取消，监测继续，运行日志 Aborted。文件可能只有开始标记。用示波器确认后续回到 0 V 且不恢复|
+|长阶跃已稳定，手动文件正在增长|按 F9 停止录制，继续观察至自然结束后 1 s|文件结束，Arm 和监测保留，阶跃继续到自然边界后保持 0.25 V，日志 Completed。用独立轨迹核对停录后的输出|
+
+安全切换补测：
+
+1. 在末尾约 0.2 s 内分别重复 Disarm 和 F12。完整波形已经提交时，原结束标记保留。若安全请求在末块写入期间生效，可见完整波形和 Aborted，尾部仍可能有 0.25 V。两种情况均应在下一可写块回到 0 V。记录实际命中的窗口，不能从点击时间推断提交时刻。
+2. 预先准备手动值 0.40 V。在 Disarm 或 F12 后立即 Arm 并尝试应用该值，另轮立即启动协议。若安全块仍待提交，应提示 Safe output pending，且该请求不会稍后自动执行。确认安全块提交、旧运行收尾后再试，应可正常操作。若手动操作未命中等待窗口，记为未覆盖，不据此判通过。每轮结束后解除 Arm 并核对 0 V。
+
 ## 相机直连诊断（2a）
 
 仅由操作者在 Windows 实验电脑执行。确认已安装 Nikon DS-U2 SDK，激活项目 64 位虚拟环境，使用测试视野。完整参数和输出字段见[相机直连](DIRECT_CAMERA.md)。
