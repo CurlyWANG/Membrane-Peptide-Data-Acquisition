@@ -21,10 +21,22 @@ def ohms(gohm):
     return f"{gohm * 1000:.3g} MΩ" if abs(gohm) < 1 else f"{gohm:.3g} GΩ"
 
 
+def iv_result(reason=None, **values):
+    result = dict(status="failed" if reason else "ok", reason=reason, method=None,
+                  resistance_ohm=None, r2=None, points=None, v_min_mv=None, v_max_mv=None,
+                  delta_v_mv=None, delta_i_pa=None)
+    result.update(values)
+    return result
+
+
 def iv_estimate(rec, command, current):
     """Fit a single unsaturated linear sweep or measure the final steady step."""
+    if not command or not command.length:
+        return None, iv_result("missing command")
+    if not current:
+        return None, iv_result("missing current")
     if current.unit != "pA" or current.rate != command.rate:
-        return None
+        return None, iv_result("incompatible channels")
     length = min(current.length, command.length)
     begin = 0
     starts = [m for m in rec.markers if m.get("kind") == "protocol_start" and isinstance(m.get("sample"), int)]
@@ -38,7 +50,7 @@ def iv_estimate(rec, command, current):
     span = length - begin
     limit = float(current.props.get("hw_range", 0) or 0)
     if span < 8 or limit <= 0:
-        return None
+        return None, iv_result("too few samples" if span < 8 else "missing hardware range")
     # Sample short windows across the trace, bounding memory even for long manual IVs.
     width = min(256, max(1, span // 64))
     starts = np.linspace(begin, length-width, min(64, span//width), dtype=int)
@@ -58,8 +70,11 @@ def iv_estimate(rec, command, current):
         if (np.isfinite(i).all() and np.ptp(v) >= 1 and len(np.unique(v)) >= 8
                 and (np.all(dv >= 0) or np.all(dv <= 0)) and np.ptp(i) > 0):
             slope = np.polyfit(v, i, 1)[0]
-            if slope > 0 and np.corrcoef(v, i)[0, 1] ** 2 >= .98:
-                return ohms(1 / slope), Phrase("I–V 线性拟合", "Linear I–V fit")
+            r2 = np.corrcoef(v, i)[0, 1] ** 2
+            if slope > 0 and r2 >= .98:
+                display = ohms(1 / slope), Phrase("I–V 线性拟合", "Linear I–V fit")
+                return display, iv_result(method="linear", resistance_ohm=float(1e9 / slope),
+                                          r2=float(r2), points=len(v), v_min_mv=float(v.min()), v_max_mv=float(v.max()))
     start = max(begin, length-int(1.5*current.rate))
     v = rec.read(command, start, length)
     raw = rec.read(current, start, length, physical=False)
@@ -67,8 +82,12 @@ def iv_estimate(rec, command, current):
         step = step_resistance(v, rec.read(current, start, length), current.rate,
                                saturated=bool(np.any(abs(raw) >= .999*limit)))
         if step.valid and math.isfinite(step.resistance_gohm) and step.resistance_gohm > 0:
-            return ohms(step.resistance_gohm), Phrase("末阶跃估计", "Final step estimate")
-    return None
+            display = ohms(step.resistance_gohm), Phrase("末阶跃估计", "Final step estimate")
+            return display, iv_result(method="final_step", resistance_ohm=step.resistance_gohm * 1e9,
+                                      delta_v_mv=step.delta_v, delta_i_pa=step.delta_i,
+                                      v_min_mv=float(v.min()), v_max_mv=float(v.max()))
+        return None, iv_result(step.reason or "invalid resistance")
+    return None, iv_result("nonfinite samples")
 
 
 def ep_threshold(rec, command, current):
@@ -113,23 +132,26 @@ def ep_threshold(rec, command, current):
     return "below"
 
 
+def command_channel(rec):
+    return next((c for c in rec.channels if c.group == "Command" and c.unit == "mV"
+                 and c.props.get("role", "Command").lower() == "command"), None)
+
 
 def collect_recording(rec, item, by_role):
     facts = item.setdefault("observations", {})
-    command = next((c for c in rec.channels if c.group == "Command" and c.unit == "mV"
-                    and (c.props.get("role", "Command").lower() == "command")), None)
+    command = command_channel(rec)
     if command and command.length and item["trial"] in ("IV", "EP"):
         _, values = rec.envelope(command, 0, command.length, 64, chunk=250_000)
         finite = values[np.isfinite(values)]
         if finite.size:
             low, high = finite.min(), finite.max()
             facts["command_range"] = f"{low:.3g}…{high:.3g} mV" if low != high else f"{low:.3g} mV"
-        if item["trial"] == "IV" and by_role.get("current"):
-            result = iv_estimate(rec, command, by_role["current"])
-            if result:
-                facts["resistance"], method = result
-                facts["method"] = method
-                item["estimate"] = Phrase(f"{method.zh} · {result[0]}", f"{method.en} · {result[0]}")
+    if item["trial"] == "IV":
+        result, item["iv_fit"] = iv_estimate(rec, command, by_role.get("current"))
+        if result:
+            facts["resistance"], method = result
+            facts["method"] = method
+            item["estimate"] = Phrase(f"{method.zh} · {result[0]}", f"{method.en} · {result[0]}")
     if command and item["trial"] == "EP" and by_role.get("current"):
         threshold = ep_threshold(rec, command, by_role["current"])
         if threshold:

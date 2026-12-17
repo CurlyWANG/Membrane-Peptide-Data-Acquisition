@@ -30,6 +30,7 @@ from .legacy import inspect_legacy, tiff_photo
 from .file_action import report_json
 from .language import Phrase, h, ui
 from .layout import render_page
+from .conditions import append_folder, json_values, new_payload, recording_snapshot
 
 
 _publish_lock = threading.Lock()
@@ -135,6 +136,7 @@ def recording(path, output, root, indices, issues, note, correction, zone):
                 item["meta"].append(f"{path.stat().st_size/1e6:.3g} MB")
                 channels = inspect_legacy(rec, item, note, correction, zone, issues)
                 item["spark"], item["metrics"] = waveform(rec, channels)
+                item["snapshot"] = recording_snapshot(item, rec, channels)
                 return item
             md = rec.json_prop("metadata_json", {}) or {}
             media = md.get("media") or {}
@@ -158,17 +160,19 @@ def recording(path, output, root, indices, issues, note, correction, zone):
                 item["trial_label"] = str(rec.props["trial_label"])
                 item["meta"].append(item["trial_label"])
             integrity = str(rec.props.get("integrity", ""))
+            by_role = {str(c.props.get("role") or c.name).lower(): c for c in channels}
+            selected = [by_role[k] for k in ("voltage", "current") if k in by_role] or channels[:2]
             if rec.status in ("completed", "external") and integrity in ("ok", ""):
-                by_role = {str(c.props.get("role") or c.name).lower(): c for c in channels}
-                selected = [by_role[k] for k in ("voltage", "current") if k in by_role] or channels[:2]
                 item["spark"], item["metrics"] = waveform(rec, selected)
                 collect_recording(rec, item, by_role)
             else:
                 issues.append(f"{path.name} · {rec.status} {integrity} {rec.props.get('issues', '')}".strip())
                 item["meta"].append(rec.status)
+            item["snapshot"] = recording_snapshot(item, rec, selected)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, IndexError, EOFError, struct.error) as exc:
         issues.append(Phrase(f"{path.name} · 无法读取录制 · {exc}",
                              f"{path.name} · Could not read recording · {exc}"))
+        item["snapshot"] = recording_snapshot(item)
         item["meta"].append(Phrase("无法读取录制", "Could not read recording"))
     return item
 
@@ -316,6 +320,7 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
     issues = []
     md = read_object(root / "experiment.json", issues) if (root / "experiment.json").exists() else {}
     name = str(experiment_name or md.get("experiment", {}).get("id") or root.name)
+    conditions = new_payload(name, md if not issues and (root / "experiment.json").exists() else None)
     canonical = root / REPORTS / (safe_name(name) + " Report.html")
     normal_export = output is None
     output = Path(output).resolve() if output else canonical
@@ -391,6 +396,7 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
                                        kind="process", action=event.get("type"), note=event.get("description"),
                                        source=raw, origin=raw, outputs=[]))
                 continue
+            conditions["events"].append(dict(event, pipette_label=label, recording_origin=raw or None))
             events.append(dict(pip=label, stamp=event.get("wall_time"), kind=event.get("type"),
                                text=event.get("description"), target="f-"+stable_id(raw) if raw else pip_id,
                                file=event.get("recording"), event_id=event.get("id"), sample=event.get("sample_index"),
@@ -418,6 +424,7 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
         info = {**recorded_info, **{k: v for k, v in info.items() if v not in (None, "")}, **override}
         discovered.extend((path, number, "") for path in tiffs(folder / "Pic"))
         files.sort(key=lambda f: (timestamp(f["stamp"]), f["filename"]))
+        append_folder(conditions, folder, label, number, pipette_md, files)
         pips.append(dict(id=pip_id, label=label, number=number, info=info, files=files, folder=folder.name))
         for journal in journal_paths(folder, "protocol_runs.jsonl", root):
             logs.append(link(journal, canonical, f"{folder.name} / {os.path.relpath(journal, journal_dir(folder, root))}"))
@@ -490,7 +497,7 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
     page = render_page(name, md, pips, events, processing, media, issues, logs, proto_table, psd_table,
                        projection.relative_to(canonical.parent).as_posix(), correction=correction, root=root, canonical=canonical,
                        inherited=inherited, projection_uri=projection.as_uri(), photo_indices=photo_indices,
-                       notebook_root=correction.get("notebook_root") or notebook_root)
+                       recording_conditions=json_values(conditions), notebook_root=correction.get("notebook_root") or notebook_root)
     publish_html(output, page, root / REPORTS / "experiment.html" if normal_export else None)
     return output
 

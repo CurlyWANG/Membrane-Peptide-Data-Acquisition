@@ -112,8 +112,8 @@ def clock_range(values):
     return f"{times[0]:{fmt}}–{times[-1]:{fmt}}"
 
 
-def script_json(key, data):
-    value = json.dumps(data, ensure_ascii=False, allow_nan=False).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
+def script_json(key, data, *, ascii_only=False):
+    value = json.dumps(data, ensure_ascii=ascii_only, allow_nan=False).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
     return f'<script type="application/json" id="{key}">{value}</script>'
 
 
@@ -202,7 +202,7 @@ def media_gallery(media):
 
 
 def render_page(name, md, pips, events, processing, media, issues, logs, protocols, psd, projection, *,
-                correction, root, canonical, inherited, projection_uri, photo_indices, notebook_root):
+                correction, root, canonical, inherited, projection_uri, photo_indices, notebook_root, recording_conditions):
     exp = md.get("experiment") or {}
     files = [f for p in pips for f in p["files"]]
     media_by_pip = defaultdict(list)
@@ -341,7 +341,7 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
     identity = dict(name=name, folder=root.name, filename=canonical.name, export_root=root.as_posix(), recording=files[0]["origin"] if files else "")
     scripts = (script_json("report-root",notebook_root) + script_json("report-location", identity) + script_json("inherited-trace",inherited)
                + script_json("curation-seed", correction) + script_json("photo-index", photo_indices)
-               + script_json("trace-seed",processing))
+               + script_json("trace-seed",processing) + script_json("recording-conditions", recording_conditions, ascii_only=True))
     legend = ''.join(f'<span><i style="background:{c}"></i>{label_text(k)}</span>' for k,c in COLORS.items())
     return f'''<!doctype html><html lang="zh-CN" data-lda-report="{VERSION}" data-draft-key="{h(draft)}" data-legacy-draft="{h(correction.get("legacy_draft_key",""))}" data-experiment-zone="{h(correction.get("timezone",""))}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{h(name)} Report</title><style>{css}</style></head><body>

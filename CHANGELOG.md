@@ -4,6 +4,12 @@
 - 日期为美东时间。每个版本都有对应的 git 标签 `v<版本号>`。git 历史从 1.0.0-alpha.3 开始，alpha.1 和 alpha.2 只有文字记录。
 - 每个版本的"验证情况"写明这一版实际测试过什么。用户已在实验室 Windows 电脑上运行 alpha.33。各版本的真机验收以对应版本记录为准。
 
+## [4.2.0-alpha.13] — 2026-12-17
+
+导出的 HTML 增加 [逐录制条件与现场事件](docs/EXPERIMENT_REPORT_1.0.md#recording-conditions)，供 Notebook 读取原始快照、文件行号上的电压段和 IV 估计。保留报告识别值 1.0、六个已有 JSON 块、兼容入口及原交互。未改 TDMS、采集和依赖。
+
+**验证**　macOS 27.3 离屏仿真和合成 TDMS，报告、版本与仓库规范定向测试 44 项通过，Chrome 交互测试通过。`tools/dev/run_tests.sh -q -o faulthandler_timeout=120` 全量 2802 项通过（656.82 秒）。50 kS/s、10 分钟 DT 本机预热后 5 次导出中位数从 81.6 ms 增至 121.6 ms。Windows 真机、018–020 实验与 NPA 对照、旧版 Notebook 导入待[实验室验收](docs/HARDWARE_VALIDATION.md#alpha13-report-conditions)。
+
 ## [4.2.0-alpha.12] — 2026-12-17
 
 - 显微镜大窗口第二行固定显示 Cell、Pipette、Note 和中间省略的照片名。窗口宽度低于 1060 逻辑像素时只读采集摘要移到第三行。小画面的 Note 占满右栏。

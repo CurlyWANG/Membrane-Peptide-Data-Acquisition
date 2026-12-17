@@ -20,3 +20,7 @@ tools/dev/run_tests.sh -q tests/test_microscope_window.py tests/test_camera_pane
 ```
 
 在上述配置下，Qt 逻辑屏幕为 1536×864。macOS 离屏字体与 Windows 的 Segoe UI 有差异，真机检查见[硬件验收](../../docs/HARDWARE_VALIDATION.md#alpha12-camera)。
+
+## 重建 Notebook 报告夹具
+
+在仓库根目录运行 `.venv/bin/python -m tools.dev.report_conditions`，再运行 `tools/dev/run_tests.sh -q tests/test_report_conditions.py`。只重写 [合成夹具目录](../../tests/fixtures/report-conditions-v1/README.md) 中的 HTML 和 JSON。使用固定时间、UTC 和模拟路径，临时 TDMS 随生成结束删除。

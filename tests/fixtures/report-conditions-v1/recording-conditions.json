@@ -1,0 +1,767 @@
+{
+  "format": "lda-report-conditions/1",
+  "report_revision": "1.1",
+  "generated_by": "4.2.0-alpha.13",
+  "experiment": {
+    "id": "SIM-042",
+    "metadata": {
+      "experiment": {
+        "id": "SIM-042",
+        "date": "2026-12-10"
+      }
+    }
+  },
+  "pipettes": [
+    {
+      "label": "P01",
+      "number": 1,
+      "folder": "Pipette-01-SimA",
+      "experiment_id": "SIM-042",
+      "metadata": {
+        "number": 1,
+        "program": "Sim"
+      }
+    }
+  ],
+  "recordings": [
+    {
+      "created": "2026-12-10T12:00:01+00:00",
+      "sample_rate": 1000,
+      "trial_label": "pulse",
+      "simulated": true,
+      "app_version": "4.2.0-alpha.13",
+      "schema": "LDA-Studio/1",
+      "recording_mode": "continuous",
+      "series_id": null,
+      "series_file": null,
+      "file_status": "completed",
+      "integrity": "ok",
+      "session_start_sample": 1000,
+      "session_end_sample": 1200,
+      "start_time": "2026-12-10T12:00:01+00:00",
+      "trial": "DT",
+      "protocol": null,
+      "source": "tdms",
+      "metadata": {
+        "trial_type": "DT",
+        "trial_label": "pulse",
+        "media": {
+          "cell": "Cell1"
+        },
+        "acquisition": {
+          "sampling_rate": 1000
+        },
+        "amplifier": {
+          "alpha": 1
+        },
+        "custom": {
+          "batch": "SIM"
+        },
+        "peptide": {
+          "type": "SimA",
+          "concentration": ""
+        }
+      },
+      "recorded": [
+        "acquisition.sampling_rate",
+        "amplifier.alpha",
+        "custom.batch",
+        "media.cell",
+        "peptide.concentration",
+        "peptide.type",
+        "trial_label",
+        "trial_type"
+      ],
+      "legacy_header": null,
+      "command_channel": "Bias",
+      "command_range_mv": [
+        -30.0,
+        40.0
+      ],
+      "protocol_bounds": null,
+      "has_gaps": false,
+      "n_samples": 200,
+      "segments": [
+        {
+          "index": 0,
+          "start_sample": 0,
+          "end_sample": 50,
+          "kind": "hold",
+          "command_mv": 0.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": null
+        },
+        {
+          "index": 1,
+          "start_sample": 50,
+          "end_sample": 100,
+          "kind": "hold",
+          "command_mv": 40.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": true
+        },
+        {
+          "index": 2,
+          "start_sample": 100,
+          "end_sample": 150,
+          "kind": "hold",
+          "command_mv": -30.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": false
+        },
+        {
+          "index": 3,
+          "start_sample": 150,
+          "end_sample": 200,
+          "kind": "hold",
+          "command_mv": 0.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": false
+        }
+      ],
+      "iv_fit": null,
+      "origin": "Pipette-01-SimA/0001-DT-000-pulse.tdms",
+      "id": "f-23f06b3eac7eda4a65",
+      "filename": "0001-DT-000-pulse.tdms",
+      "pipette": "P01",
+      "pipette_folder": "Pipette-01-SimA",
+      "file_sequence": 1,
+      "key_status": "ok"
+    },
+    {
+      "created": "2026-12-10T12:00:03+00:00",
+      "sample_rate": 1000,
+      "trial_label": "",
+      "simulated": true,
+      "app_version": "4.2.0-alpha.13",
+      "schema": "LDA-Studio/1",
+      "recording_mode": "protocol",
+      "series_id": null,
+      "series_file": null,
+      "file_status": "completed",
+      "integrity": "ok",
+      "session_start_sample": 3000,
+      "session_end_sample": 3720,
+      "start_time": "2026-12-10T12:00:03+00:00",
+      "trial": "IV",
+      "protocol": null,
+      "source": "tdms",
+      "metadata": {
+        "trial_type": "IV",
+        "trial_label": "",
+        "media": {
+          "cell": "Cell1"
+        },
+        "acquisition": {
+          "sampling_rate": 1000
+        },
+        "amplifier": {
+          "alpha": 1
+        },
+        "custom": {
+          "batch": "SIM"
+        },
+        "peptide": {
+          "type": "SimA",
+          "concentration": ""
+        }
+      },
+      "recorded": [
+        "acquisition.sampling_rate",
+        "amplifier.alpha",
+        "custom.batch",
+        "media.cell",
+        "peptide.concentration",
+        "peptide.type",
+        "trial_label",
+        "trial_type"
+      ],
+      "legacy_header": null,
+      "command_channel": "Bias",
+      "command_range_mv": [
+        -50.0,
+        50.0
+      ],
+      "protocol_bounds": "markers",
+      "has_gaps": false,
+      "n_samples": 720,
+      "segments": [
+        {
+          "index": 0,
+          "start_sample": 0,
+          "end_sample": 40,
+          "kind": "hold",
+          "command_mv": 0.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.04,
+          "basis": "command",
+          "markers_agree": null
+        },
+        {
+          "index": 1,
+          "start_sample": 40,
+          "end_sample": 680,
+          "kind": "sweep",
+          "command_mv": null,
+          "min_mv": -50.0,
+          "max_mv": 50.0,
+          "duration_s": 0.64,
+          "basis": "command",
+          "markers_agree": null
+        },
+        {
+          "index": 2,
+          "start_sample": 680,
+          "end_sample": 720,
+          "kind": "hold",
+          "command_mv": 0.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.04,
+          "basis": "command",
+          "markers_agree": false
+        }
+      ],
+      "iv_fit": {
+        "status": "ok",
+        "reason": null,
+        "method": "linear",
+        "resistance_ohm": 99999999.99999997,
+        "r2": 1.0,
+        "points": 62,
+        "v_min_mv": -47.73082942097027,
+        "v_max_mv": 47.730829420970274,
+        "delta_v_mv": null,
+        "delta_i_pa": null
+      },
+      "origin": "Pipette-01-SimA/0002-IV-000.tdms",
+      "id": "f-29cc9b60679fbb03b9",
+      "filename": "0002-IV-000.tdms",
+      "pipette": "P01",
+      "pipette_folder": "Pipette-01-SimA",
+      "file_sequence": 2,
+      "key_status": "ok"
+    },
+    {
+      "created": "2026-12-10T12:00:05+00:00",
+      "sample_rate": 1000,
+      "trial_label": "",
+      "simulated": true,
+      "app_version": "4.2.0-alpha.13",
+      "schema": "LDA-Studio/1",
+      "recording_mode": "protocol",
+      "series_id": null,
+      "series_file": null,
+      "file_status": "completed",
+      "integrity": "ok",
+      "session_start_sample": 5000,
+      "session_end_sample": 5200,
+      "start_time": "2026-12-10T12:00:05+00:00",
+      "trial": "EP",
+      "protocol": null,
+      "source": "tdms",
+      "metadata": {
+        "trial_type": "EP",
+        "trial_label": "",
+        "media": {
+          "cell": "Cell1"
+        },
+        "acquisition": {
+          "sampling_rate": 1000
+        },
+        "amplifier": {
+          "alpha": 1
+        },
+        "custom": {
+          "batch": "SIM"
+        },
+        "peptide": {
+          "type": "SimA",
+          "concentration": ""
+        }
+      },
+      "recorded": [
+        "acquisition.sampling_rate",
+        "amplifier.alpha",
+        "custom.batch",
+        "media.cell",
+        "peptide.concentration",
+        "peptide.type",
+        "trial_label",
+        "trial_type"
+      ],
+      "legacy_header": null,
+      "command_channel": "Bias",
+      "command_range_mv": [
+        -60.0,
+        0.0
+      ],
+      "protocol_bounds": "markers",
+      "has_gaps": false,
+      "n_samples": 200,
+      "segments": [
+        {
+          "index": 0,
+          "start_sample": 0,
+          "end_sample": 200,
+          "kind": "sweep",
+          "command_mv": null,
+          "min_mv": -60.0,
+          "max_mv": 0.0,
+          "duration_s": 0.2,
+          "basis": "command",
+          "markers_agree": null
+        }
+      ],
+      "iv_fit": null,
+      "origin": "Pipette-01-SimA/0003-EP-000.tdms",
+      "id": "f-25be93991c047af913",
+      "filename": "0003-EP-000.tdms",
+      "pipette": "P01",
+      "pipette_folder": "Pipette-01-SimA",
+      "file_sequence": 3,
+      "key_status": "ok"
+    },
+    {
+      "created": "2026-12-10T12:00:07+00:00",
+      "sample_rate": 1000,
+      "trial_label": "",
+      "simulated": true,
+      "app_version": "4.2.0-alpha.13",
+      "schema": "LDA-Studio/1",
+      "recording_mode": "protocol",
+      "series_id": null,
+      "series_file": null,
+      "file_status": "completed",
+      "integrity": "ok",
+      "session_start_sample": 0,
+      "session_end_sample": 200,
+      "start_time": "2026-12-10T12:00:07+00:00",
+      "trial": "IV",
+      "protocol": null,
+      "source": "tdms",
+      "metadata": {
+        "trial_type": "IV",
+        "trial_label": "",
+        "media": {
+          "cell": "Cell2"
+        },
+        "acquisition": {
+          "sampling_rate": 1000
+        },
+        "amplifier": {
+          "alpha": 1
+        },
+        "custom": {
+          "batch": "SIM"
+        },
+        "peptide": {
+          "type": "SimB"
+        }
+      },
+      "recorded": [
+        "acquisition.sampling_rate",
+        "amplifier.alpha",
+        "custom.batch",
+        "media.cell",
+        "peptide.type",
+        "trial_label",
+        "trial_type"
+      ],
+      "legacy_header": null,
+      "command_channel": "Bias",
+      "command_range_mv": [
+        0.0,
+        20.0
+      ],
+      "protocol_bounds": "markers",
+      "has_gaps": false,
+      "n_samples": 200,
+      "segments": [
+        {
+          "index": 0,
+          "start_sample": 0,
+          "end_sample": 200,
+          "kind": "sweep",
+          "command_mv": null,
+          "min_mv": 0.0,
+          "max_mv": 20.0,
+          "duration_s": 0.2,
+          "basis": "command",
+          "markers_agree": null
+        }
+      ],
+      "iv_fit": {
+        "status": "ok",
+        "reason": null,
+        "method": "final_step",
+        "resistance_ohm": 100000000.0,
+        "r2": null,
+        "points": null,
+        "v_min_mv": 0.0,
+        "v_max_mv": 20.0,
+        "delta_v_mv": 20.0,
+        "delta_i_pa": 200.0
+      },
+      "origin": "Pipette-01-SimA/0004-IV-001.tdms",
+      "id": "f-f3e1ec29674655d0e6",
+      "filename": "0004-IV-001.tdms",
+      "pipette": "P01",
+      "pipette_folder": "Pipette-01-SimA",
+      "file_sequence": 4,
+      "key_status": "ok"
+    },
+    {
+      "created": "2026-12-10T12:00:09+00:00",
+      "sample_rate": 1000,
+      "trial_label": "",
+      "simulated": true,
+      "app_version": "4.2.0-alpha.13",
+      "schema": "LDA-Studio/1",
+      "recording_mode": "continuous",
+      "series_id": null,
+      "series_file": null,
+      "file_status": "completed",
+      "integrity": "ok",
+      "session_start_sample": 2000,
+      "session_end_sample": 2150,
+      "start_time": "2026-12-10T12:00:09+00:00",
+      "trial": "DT",
+      "protocol": null,
+      "source": "tdms",
+      "metadata": {
+        "trial_type": "DT",
+        "trial_label": "",
+        "media": {
+          "cell": "Cell2"
+        },
+        "acquisition": {
+          "sampling_rate": 1000
+        },
+        "amplifier": {
+          "alpha": 1
+        },
+        "custom": {
+          "batch": "SIM"
+        },
+        "peptide": {
+          "type": "SimB"
+        }
+      },
+      "recorded": [
+        "acquisition.sampling_rate",
+        "amplifier.alpha",
+        "custom.batch",
+        "media.cell",
+        "peptide.type",
+        "trial_label",
+        "trial_type"
+      ],
+      "legacy_header": null,
+      "command_channel": "Bias",
+      "command_range_mv": [
+        -10.0,
+        10.0
+      ],
+      "protocol_bounds": null,
+      "has_gaps": false,
+      "n_samples": 150,
+      "segments": [
+        {
+          "index": 0,
+          "start_sample": 0,
+          "end_sample": 50,
+          "kind": "hold",
+          "command_mv": -10.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": null
+        },
+        {
+          "index": 1,
+          "start_sample": 50,
+          "end_sample": 100,
+          "kind": "unknown",
+          "command_mv": null,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": null
+        },
+        {
+          "index": 2,
+          "start_sample": 100,
+          "end_sample": 150,
+          "kind": "hold",
+          "command_mv": 10.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": false
+        }
+      ],
+      "iv_fit": null,
+      "origin": "Pipette-01-SimA/0005-DT-001.tdms",
+      "id": "f-81b96b81931faf201b",
+      "filename": "0005-DT-001.tdms",
+      "pipette": "P01",
+      "pipette_folder": "Pipette-01-SimA",
+      "file_sequence": 5,
+      "key_status": "duplicate"
+    },
+    {
+      "created": "2026-12-10T12:00:11+00:00",
+      "sample_rate": 1000,
+      "trial_label": "",
+      "simulated": true,
+      "app_version": "4.2.0-alpha.13",
+      "schema": "LDA-Studio/1",
+      "recording_mode": "protocol",
+      "series_id": null,
+      "series_file": null,
+      "file_status": "completed_with_issues",
+      "integrity": "data_lost",
+      "session_start_sample": 4000,
+      "session_end_sample": 4210,
+      "start_time": "2026-12-10T12:00:11+00:00",
+      "trial": "IV",
+      "protocol": null,
+      "source": "tdms",
+      "metadata": {
+        "trial_type": "IV",
+        "trial_label": "",
+        "media": {
+          "cell": "Cell2"
+        },
+        "acquisition": {
+          "sampling_rate": 1000
+        },
+        "amplifier": {
+          "alpha": 1
+        },
+        "custom": {
+          "batch": "SIM"
+        },
+        "peptide": {
+          "type": "SimB"
+        }
+      },
+      "recorded": [
+        "acquisition.sampling_rate",
+        "amplifier.alpha",
+        "custom.batch",
+        "media.cell",
+        "peptide.type",
+        "trial_label",
+        "trial_type"
+      ],
+      "legacy_header": null,
+      "command_channel": "Bias",
+      "command_range_mv": [
+        0.0,
+        30.0
+      ],
+      "protocol_bounds": "markers",
+      "has_gaps": true,
+      "n_samples": 200,
+      "segments": [
+        {
+          "index": 0,
+          "start_sample": 0,
+          "end_sample": 50,
+          "kind": "hold",
+          "command_mv": 0.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": null
+        },
+        {
+          "index": 1,
+          "start_sample": 50,
+          "end_sample": 150,
+          "kind": "sweep",
+          "command_mv": null,
+          "min_mv": 10.0,
+          "max_mv": 30.0,
+          "duration_s": 0.1,
+          "basis": "command",
+          "markers_agree": null
+        },
+        {
+          "index": 2,
+          "start_sample": 150,
+          "end_sample": 200,
+          "kind": "hold",
+          "command_mv": 0.0,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": 0.05,
+          "basis": "command",
+          "markers_agree": false
+        }
+      ],
+      "iv_fit": {
+        "status": "failed",
+        "reason": "gaps",
+        "method": null,
+        "resistance_ohm": null,
+        "r2": null,
+        "points": null,
+        "v_min_mv": null,
+        "v_max_mv": null,
+        "delta_v_mv": null,
+        "delta_i_pa": null
+      },
+      "origin": "Pipette-01-SimA/0005-IV-002.tdms",
+      "id": "f-a40ecc85dd0b6a2415",
+      "filename": "0005-IV-002.tdms",
+      "pipette": "P01",
+      "pipette_folder": "Pipette-01-SimA",
+      "file_sequence": 5,
+      "key_status": "duplicate"
+    },
+    {
+      "created": null,
+      "sample_rate": null,
+      "trial_label": null,
+      "simulated": null,
+      "app_version": null,
+      "schema": null,
+      "recording_mode": null,
+      "series_id": null,
+      "series_file": null,
+      "file_status": null,
+      "integrity": null,
+      "session_start_sample": null,
+      "session_end_sample": null,
+      "start_time": null,
+      "trial": "DT",
+      "protocol": null,
+      "source": "legacy-tdms",
+      "metadata": null,
+      "recorded": [],
+      "legacy_header": {
+        "04_Electrolyte": "SIM salt"
+      },
+      "command_channel": null,
+      "command_range_mv": null,
+      "protocol_bounds": null,
+      "has_gaps": false,
+      "n_samples": 60,
+      "segments": [
+        {
+          "index": 0,
+          "start_sample": 0,
+          "end_sample": 60,
+          "kind": "unknown",
+          "command_mv": null,
+          "min_mv": null,
+          "max_mv": null,
+          "duration_s": null,
+          "basis": "none",
+          "markers_agree": null
+        }
+      ],
+      "iv_fit": null,
+      "origin": "Pipette-01-SimA/old.tdms",
+      "id": "f-b12a9ff3a9bab47158",
+      "filename": "old.tdms",
+      "pipette": "P01",
+      "pipette_folder": "Pipette-01-SimA",
+      "file_sequence": null,
+      "key_status": "missing"
+    }
+  ],
+  "events": [
+    {
+      "id": "sim-0",
+      "type": "Membrane formed",
+      "experiment": "SIM-042",
+      "pipette": 1,
+      "wall_time": "2026-12-10T12:00:01+00:00",
+      "sample_index": 1010,
+      "recording": "0001-DT-000-pulse.tdms",
+      "description": "SIM Membrane formed",
+      "cell": "Cell1",
+      "custom_field": 0,
+      "pipette_label": "P01",
+      "recording_origin": "Pipette-01-SimA/0001-DT-000-pulse.tdms"
+    },
+    {
+      "id": "sim-1",
+      "type": "Membrane breakdown",
+      "experiment": "SIM-042",
+      "pipette": 1,
+      "wall_time": "2026-12-10T12:00:05+00:00",
+      "sample_index": 5150,
+      "recording": "0003-EP-000.tdms",
+      "description": "SIM Membrane breakdown",
+      "cell": "Cell1",
+      "custom_field": 1,
+      "pipette_label": "P01",
+      "recording_origin": "Pipette-01-SimA/0003-EP-000.tdms"
+    },
+    {
+      "id": "sim-2",
+      "type": "Cell changed",
+      "experiment": "SIM-042",
+      "pipette": 1,
+      "wall_time": "2026-12-10T12:00:06+00:00",
+      "sample_index": 5500,
+      "recording": null,
+      "description": "SIM Cell changed",
+      "cell": "Cell2",
+      "custom_field": 2,
+      "pipette_label": "P01",
+      "recording_origin": null
+    },
+    {
+      "id": "sim-3",
+      "type": "Metadata changed",
+      "experiment": "SIM-042",
+      "pipette": 1,
+      "wall_time": "2026-12-10T12:00:06+00:00",
+      "sample_index": 5600,
+      "recording": null,
+      "description": "SIM Metadata changed",
+      "cell": "Cell2",
+      "custom_field": 3,
+      "pipette_label": "P01",
+      "recording_origin": null
+    },
+    {
+      "id": "sim-4",
+      "type": "Acquisition file note",
+      "experiment": "SIM-042",
+      "pipette": 1,
+      "wall_time": "2026-12-10T12:00:09+00:00",
+      "sample_index": 2050,
+      "recording": "0005-DT-001.tdms",
+      "description": "SIM Acquisition file note",
+      "cell": "Cell2",
+      "custom_field": 4,
+      "note_kind": "acquisition",
+      "pipette_label": "P01",
+      "recording_origin": "Pipette-01-SimA/0005-DT-001.tdms"
+    }
+  ]
+}

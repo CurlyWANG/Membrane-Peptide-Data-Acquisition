@@ -14,7 +14,11 @@
 
 `4.2.0-alpha.12` 实现显微镜分层顶栏、满宽 Note、实时数字定宽和分频刷新，并修复退出等待期间相机重连、数据查看器切换文件或通道时遗留菜单的问题。经 Gemini 4 Hydrogen 与 Claude 三轮审查后合并，只做 macOS 仿真，待实验室验收。收起状态读数字号固定为能放下最长读数的大小（Mac 上 12 像素），较小；如需更大，可改为收起时 Current 和 Resistance 上下排列，待用户决定。未改依赖、数据或配置格式。
 
+`4.2.0-alpha.13` 开发分支新增 [报告条件块](EXPERIMENT_REPORT_1.0.md#recording-conditions)和 [Notebook 合成夹具](../tests/fixtures/report-conditions-v1/README.md)。报告识别值仍为 1.0，新块修订号 1.1。未改采集和 TDMS，待独立审查。请主管同步 Notebook 维护方，录制会话坐标使用 session_start_sample、session_end_sample，跨会话用 start_time。
+
 ## 等实验室验收
+
+- alpha.13 按[报告条件](HARDWARE_VALIDATION.md#alpha13-report-conditions)核验 018–020、NPA 与旧版 Notebook 导入。
 
 - alpha.12 按[相机界面](HARDWARE_VALIDATION.md#alpha12-camera)核对 Windows 字体和布局、真实相机长短曝光、长录像、退出和数据查看器。
 - alpha.11 按[一键导出](HARDWARE_VALIDATION.md#alpha11-export)核对双目标、预览、断盘恢复及 Mac 读回。

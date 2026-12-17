@@ -1,0 +1,817 @@
+<!doctype html><html lang="zh-CN" data-lda-report="1.0" data-draft-key="9e00818d7d9f94856acfe1973fd8fa88bc85949e30529b5e292f93f3eb6e393f" data-legacy-draft="" data-experiment-zone="UTC"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>SIM-042 Report</title><style>:root{--bg:#EEF1F5;--sf:#fff;--alt:#F6F8FA;--bd:#D9DFE6;--bd2:#C3CBD5;--tx:#1B2430;--mu:#5D6977;--fa:#99A3AF;--ac:#1F5FC8;--acs:#E8F0FC}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--ac);text-decoration:none}.mono,.fname{font-family:ui-monospace,Menlo,Consolas,monospace}
+header{background:var(--sf);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:5}
+.bar{max-width:1640px;margin:0 auto;padding:10px 24px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.logo{width:26px;height:26px;border-radius:6px;background:var(--ac);display:grid;place-items:center}
+.pill{font-size:12px;padding:1px 8px;border-radius:999px}
+.wrap{max-width:1640px;margin:0 auto;padding:20px 24px 40px;display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap}
+nav{flex:0 0 150px;position:sticky;top:64px;display:flex;flex-direction:column;gap:2px;font-size:13px}
+nav a{padding:5px 10px;border-radius:6px;color:var(--tx)}nav a.sub{padding-left:22px;color:var(--mu)}nav .h{font-size:11px;color:var(--mu);font-weight:600;padding:4px 10px}
+main{flex:999 1 620px;min-width:0;display:flex;flex-direction:column;gap:18px}
+section{background:var(--sf);border:1px solid var(--bd);border-radius:10px}
+.pad{padding:20px 22px}h1{margin:0;font-size:26px}h2{margin:0;font-size:17px}
+.sub{color:var(--mu)}.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;font-size:13px}
+.lbl{font-size:12px;color:var(--mu)}.concl{background:var(--alt);border-radius:8px;padding:12px 14px;margin:14px 0}
+.kpis{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));border:1px solid var(--bd);border-radius:8px;overflow:hidden;margin-top:14px}
+.kpi{padding:9px 12px;border-right:1px solid var(--bg)}.kpi b{display:block;font-size:17px;white-space:nowrap}.kpi span{font-size:11.5px;color:var(--mu)}
+.warn{background:#FFF7EA;border:1px solid #F0D7A8;border-radius:10px;padding:14px 18px;font-size:13px}
+.warn h2{color:#8A5200;font-size:15px;margin-bottom:6px}.warn ul{margin:6px 0 0;padding-left:18px}.warn li{margin:2px 0}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.card{background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:12px;display:flex;gap:12px}
+.cardsp svg{width:200px;height:64px}.why{font-size:13px;margin-top:2px}.tags{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.tag{font-size:11px;background:var(--bg);color:#4E5A68;padding:1px 6px;border-radius:4px}
+.spark{background:var(--alt);border-radius:4px;flex:none}.row .spark{width:150px;height:44px}
+.badge{font-size:11px;font-weight:700;color:#fff;padding:0 6px;border-radius:4px;margin-right:6px}
+.ttl{display:flex;align-items:center;flex-wrap:wrap;gap:2px}.fname{font-size:12.5px}
+.meta{font-size:12px;color:var(--mu)}table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--bg)}th{font-size:11.5px;color:var(--mu);background:var(--alt);font-weight:600}
+.filters{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:12px 18px;border-bottom:1px solid var(--bd)}
+.filters button{height:28px;padding:0 10px;border-radius:999px;border:1px solid var(--bd2);background:#fff;font:inherit;font-size:12px;cursor:pointer}
+.filters button.on{background:var(--ac);border-color:var(--ac);color:#fff}
+details.pip{border-bottom:1px solid var(--bd)}details.pip>summary{cursor:pointer;list-style:none;padding:11px 18px;background:var(--alt);display:flex;gap:10px;flex-wrap:wrap;align-items:baseline}
+.pname{font-weight:700}.pmeta{font-size:12.5px;color:var(--mu)}.rows{padding:4px 18px 10px}
+.row{display:flex;gap:12px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--bg)}
+.row .time{flex:none;width:58px;font:12px ui-monospace,Menlo,Consolas,monospace;color:var(--mu);padding-top:2px}
+.dot{flex:none;width:9px;height:9px;border-radius:50%;margin-top:6px}.row .main{flex:1;min-width:0}
+.row.hl{background:linear-gradient(90deg,#FFF8E6,transparent 60%)}
+.row.file.has-note{background:linear-gradient(90deg,#e9f2fc,transparent 76%)}
+.row.file.has-analysis{background:linear-gradient(90deg,#fff2d7,transparent 76%)}
+.row.file.has-note.has-analysis{background:linear-gradient(90deg,#e9f2fc 0%,#f0f5fb 22%,#fff4de 52%,transparent 90%)}
+.met{flex:none;width:200px;display:grid;grid-template-columns:auto 1fr;column-gap:8px;font-size:12px}.met .k{color:var(--mu)}.met .v{text-align:right;font-family:ui-monospace,Menlo,Consolas,monospace}
+.flags{display:flex;gap:4px;flex-wrap:wrap;margin-top:2px}.flag{font-size:11px;background:#FCEAE9;color:#A3261F;padding:0 6px;border-radius:4px}
+.flag.soft{background:var(--bg);color:#4E5A68}.flag.good{background:#E5F4E8;color:#2E6B3A}
+.pthumb{width:150px;height:44px;object-fit:cover;border-radius:4px;flex:none}
+.gap .gapline{flex:none;width:9px;border-left:2px dashed var(--bd2);height:18px;margin-left:3px}
+.media-group{display:flex;align-items:center;gap:10px;margin:18px 0 8px;font-size:13px;font-weight:600}
+.media-group::after{content:"";flex:1;border-top:1px solid var(--bd)}
+.photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr));gap:14px 12px}
+.photos figure{position:relative;min-width:0;margin:0;display:flex;flex-direction:column;scroll-margin-top:65px}
+.media-preview{position:relative;display:grid;place-items:center;aspect-ratio:8/5;overflow:hidden;border-radius:5px;background:var(--alt);color:var(--mu);font-size:12px}
+.media-preview img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}
+.video-label{position:absolute;bottom:6px;left:6px;display:flex;align-items:center;gap:5px;padding:2px 6px;border-radius:3px;background:#18222dd9;color:white;font-size:11px}
+.video-label::before{content:"";border-block:4px solid transparent;border-left:6px solid currentColor}
+.photos figcaption{display:flex;flex-direction:column;flex:1;gap:3px;padding-top:5px;font-size:12px;line-height:1.4}
+.media-name{overflow-wrap:anywhere}.media-name a::after{content:"";position:absolute;inset:0;border-radius:5px}
+.photos figure:hover a,.photos figure:focus-within a{text-decoration:underline}
+.photos figcaption time{position:relative;align-self:start;margin-top:auto;color:var(--mu);font-size:11px;font-variant-numeric:tabular-nums}
+.hidden{display:none!important}
+aside.rail{flex:0 0 330px;position:sticky;top:64px;height:calc(100vh - 84px);display:flex;flex-direction:column;background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:12px 12px 8px;overflow:hidden}
+.rhead,.lhead{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;margin-bottom:6px}.lhead{margin-top:8px;padding-top:8px;border-top:1px solid var(--bg)}
+#tlmap{flex:none;max-height:44vh}#tlmap .mi,#tlmap .mp{cursor:pointer}#tlmap .mi:hover{stroke:#1B2430;stroke-width:1.2}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--mu);margin-top:4px}.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.legend i.dia{border:1.3px solid #D0342C;transform:rotate(45deg);width:7px;height:7px;border-radius:0}
+.log{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;font-size:12px}
+.log li{display:grid;grid-template-columns:40px 10px 1fr;gap:6px;align-items:start;padding:3px 6px;border-radius:5px;cursor:pointer}
+.log li:hover{background:var(--alt)}.log li.on{background:var(--acs)}.log li.hl .lx{font-weight:600}
+.lt{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--mu)}.ld{width:8px;height:8px;border-radius:50%;margin-top:4px}
+.log li.inf .lx{color:var(--mu);font-style:italic}.chip{font-style:normal;font-size:10px;background:var(--bg);color:#4E5A68;border-radius:3px;padding:0 4px;margin-left:4px}
+.log li.gapli .lx{color:var(--fa)}.rnote{font-size:11px;color:var(--mu);border-top:1px solid var(--bg);padding-top:6px;margin-top:6px}
+.row.flash{animation:fl 1.6s}@keyframes fl{0%,40%{background:#FFE9A8}100%{background:transparent}}
+@media (max-width:1280px){aside.rail{display:none}}
+@media print{header,nav,.filters{display:none}details.pip{display:block}details>summary~*{display:block}}
+.concl label,.file-notes label{display:block;font-weight:600;margin-bottom:4px}
+.concl textarea,.file-notes textarea,.brief,.flag-select{border:1px solid var(--bd2);border-radius:5px;background:white;color:var(--tx);font:inherit;padding:5px 8px}
+.concl textarea,.file-notes textarea{width:100%;display:block;resize:vertical;line-height:1.5}
+.concl{padding:10px 12px}.concl label{font-size:13px}
+.draft-status{font-size:12px}.draft-status.issue{color:#8a5200}
+.overview-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:12px}
+.overview-head a,.pip-tools a{font-size:12px}.overview-scroll{overflow-x:auto}
+.review-table{min-width:570px}.review-table th:first-child,.review-table td:first-child{padding-left:20px}
+.review-table thead th{white-space:nowrap}.review-table small{display:block;font-size:11px;color:var(--mu);font-weight:400;white-space:nowrap}
+.review-table tbody th{background:white;font-size:14px;font-weight:600}.pip-link span{font-size:11px}
+.review-table td{padding-top:6px;padding-bottom:6px}.review-table td:last-child{width:22%;padding-right:20px}
+.brief{width:100%;min-width:110px}.flag-select{width:100%;min-width:86px;cursor:pointer}
+.flag-select[data-mark="优先回看"]{background:#fff4db;border-color:#cead65;color:#704a0d}
+.flag-select[data-mark="保留"]{background:#eaf2fd;border-color:#a8bfdd;color:#244a79}
+.flag-select[data-mark="可跳过"]{background:#f1f3f5;color:#505d69}
+.sources{font-size:12px;color:var(--mu);margin:8px 20px 12px}
+.auto-table{border-top:1px solid var(--bd)}.auto-table summary{padding:10px 20px;cursor:pointer;color:var(--ac);font-size:13px}
+.pip>summary::before{content:"▸";color:var(--mu)}.pip[open]>summary::before{content:"▾"}
+.pip>summary::-webkit-details-marker{display:none}.pip-tools{display:flex;gap:18px;flex-wrap:wrap;padding:9px 18px}
+.file-notes{font-size:12px;margin:2px 0}.file-notes summary{cursor:pointer;color:var(--ac);width:fit-content;max-width:100%}
+.excerpt{color:var(--mu);overflow-wrap:anywhere;margin-left:6px}
+.note-body{background:var(--alt);padding:8px;border-radius:5px;margin:4px 0}
+.acq-note{color:var(--mu);margin-bottom:6px}.acq-note span{font-weight:600;margin-right:7px}
+:where(section,details,.row,textarea,[id="check"]){scroll-margin-top:66px}
+:where(input,select,textarea,summary,a,button):focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+@media(max-width:1020px){.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}.wrap{gap:12px}nav{flex-basis:125px}.grid4{grid-template-columns:1fr 1fr}}
+@media(max-width:840px){.wrap{padding:12px}.bar{padding:8px 12px}.bar>.sub:not(.draft-status){display:none}nav{display:none}.cards{grid-template-columns:1fr}.row .met{width:115px}.row .spark{width:95px}}
+@media(max-width:580px){.pad{padding:14px}.rows{padding:4px 8px}.row{flex-wrap:wrap;gap:6px}.row .main{flex-basis:66%}.row .met{margin-left:auto}.bar{gap:6px}.card{flex-wrap:wrap}.kpi{padding:5px}.kpi b{font-size:13px}}
+
+.npa-launch{margin-left:auto;border:1px solid #b5cbe9;background:#edf4ff;color:#174e98;padding:5px 10px;border-radius:5px;font-size:13px;font-weight:600;white-space:nowrap}.npa-launch:hover{background:#e2edfd}
+.proc-heading,.proc-tools,.source-head,.event-line,.event-tabs{display:flex;align-items:center;gap:10px}
+.proc-heading{justify-content:space-between;align-items:flex-start;flex-wrap:wrap}
+.proc-sub,.source-count,.trace-time,.trace-meta,.event-detail,.proc-help,.trace-hint{font-size:12px;color:var(--mu)}
+.proc-sub{margin-top:3px}.proc-tools{gap:12px;flex-wrap:wrap}
+.trace-link,.proc-tools button{border:0;background:none;padding:0;cursor:pointer;color:var(--ac);font:inherit;font-size:12px}
+.trace-link:hover,.finder-file:hover,.event-source:hover,.proc-tools button:hover{text-decoration:underline}
+.trace-hint{margin:10px 0 8px}.proc-help{margin-top:12px}.proc-help summary{cursor:pointer;width:fit-content}
+.source-group{margin:9px 0 0;border:1px solid var(--bd);border-radius:7px;overflow:hidden}
+.source-head{padding:8px 12px;background:var(--alt);border-bottom:1px solid var(--bd);gap:8px;flex-wrap:wrap}
+.source-pip{font-weight:650;font-size:12px;color:#39495e}
+.source-name{flex:1;min-width:140px;font-size:13px}.source-name .finder-file{color:var(--tx)}
+.source-count{white-space:nowrap}.finder-file{font-family:ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+.trace-save{display:grid;grid-template-columns:83px 67px minmax(0,1fr) 34px;gap:10px;align-items:start;padding:9px 12px;scroll-margin-top:80px}
+.trace-save+.trace-save{border-top:1px solid var(--bg)}.trace-save:target,.process-event:target,.process-event:focus,.process-event[aria-current=true]{background:#edf4fd}
+.trace-save>.trace-link{text-align:right}.trace-time{font-size:10.5px;font-variant-numeric:tabular-nums}
+.trace-time span,.trace-time strong,.trace-files>.finder-file{display:block}.trace-time strong{color:#3d4b5c;font-size:12px;font-weight:500}
+.trace-action{font-size:12px;color:#384b60;padding-top:1px}.trace-files{min-width:0;font-size:12.5px}
+.trace-meta summary,.event-detail summary{cursor:pointer;width:fit-content}.trace-files .trace-meta{margin-top:4px}
+#rail-events,#event-console{display:flex;flex-direction:column;min-height:0;flex:1}#inline-events:empty{display:none}
+#event-console{scroll-margin-top:65px}.event-tabs{border-bottom:1px solid var(--bd);margin:8px 0 4px;gap:12px}
+.event-tabs button{background:none;border:none;border-bottom:2px solid transparent;cursor:pointer;color:var(--mu);padding:5px 1px;font:inherit;font-size:13px}
+.event-tabs button[aria-pressed=true]{font-weight:650;border-color:var(--ac);color:var(--tx)}
+.event-tabs span{font-weight:400;font-size:11px;margin-left:3px}
+.event-panel{display:flex;min-height:0;flex:1;flex-direction:column}.event-panel[hidden]{display:none}
+#processing-log{margin:0;padding:0;overflow:auto;list-style:none;min-height:0;flex:1}
+.log-day{font-size:11px;color:var(--mu);font-weight:600;padding:8px 5px 2px}
+.trace-params{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;margin:4px 0}.trace-params dd{margin:0}
+@media(max-width:1280px){#inline-events:not(:empty){background:white;border:1px solid var(--bd);border-radius:10px;padding:10px 20px}#inline-events .event-panel{max-height:340px}#inline-events .log,#inline-events #processing-log{flex:auto}}
+@media(max-width:630px){.trace-save{grid-template-columns:66px minmax(0,1fr) 28px;gap:4px 7px;padding:7px 8px}.trace-time{grid-row:span 2}.trace-save .trace-files{grid-column:2;grid-row:2}.trace-save>.trace-link{grid-column:3;grid-row:1}.source-head{padding:8px}.source-name{min-width:110px}}
+.output-file{display:flex;align-items:flex-start;gap:12px;min-width:0}.output-file+.output-file{margin-top:8px}
+.output-body{min-width:0;flex:1}.output-body>.finder-file{font-size:12.5px;line-height:1.4;display:block}
+.result-wave{width:clamp(90px,9vw,150px);height:44px;object-fit:fill;flex:none;border-radius:4px;background:var(--alt)}
+.output-facts{font-size:11.5px;color:var(--mu);line-height:1.5;margin:2px 0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.process-notes summary{font-size:11.5px}.process-notes textarea{margin-top:5px}.trace-save.has-note{background:linear-gradient(90deg,#e9f2fc,transparent 85%)}
+.trace-files>.save-detail{font-size:11px;margin-top:5px}.trace-detail-body{display:grid;gap:3px;overflow-wrap:anywhere;padding:4px 0;color:var(--mu)}
+.trace-detail-body[hidden]{display:none}.trace-detail-body small{font-size:10.5px}
+#processing-log{font-size:12px}#processing-log .log-day{display:block;cursor:default;padding:9px 6px 3px;background:transparent}
+#processing-log .process-event{display:block;border:0;padding:0;scroll-margin-top:64px}
+.inline-processing{margin:7px 0 12px;border-block:1px solid var(--bd)}
+.inline-processing #processing-log{max-height:min(24rem,50vh)}
+#processing-log .process-event{--event-ink:#526277}
+#processing-log [data-kind="load"]{--event-ink:#496176}
+#processing-log [data-kind="process"]{--event-ink:#824482}
+#processing-log [data-kind="save"]{--event-ink:#246746}
+#experiment-panel .log .event-row,#processing-log .process-event{padding:0;border:0}
+#experiment-panel .experiment-line,#processing-log .process-event .process-line{
+  display:grid;grid-template-columns:37px 8px minmax(0,1fr);gap:6px;align-items:start;
+  width:100%;min-height:0;box-sizing:border-box;padding:2px 5px;border:0;border-radius:4px;
+  font-family:inherit;font-size:12px;font-weight:400;line-height:17px;text-align:left;
+  cursor:pointer;background:transparent;color:var(--tx);text-decoration:none}
+#experiment-panel .experiment-line:hover,#processing-log .process-line:hover{background:var(--alt)}
+#processing-log .process-line::before{content:"";grid-area:1/2;width:8px;height:8px;margin-top:4px;border-radius:50%;background:var(--event-ink)}
+#processing-log .process-line time,#experiment-panel .experiment-line time{grid-area:1/1;white-space:nowrap;color:var(--mu);font:inherit;font-family:ui-monospace,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+#processing-log .lnb-event-body{grid-area:1/3;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#processing-log .native-event-body{display:flex;align-items:baseline;gap:4px}
+#processing-log .event-subject{min-width:0;font-weight:650;overflow:hidden;text-overflow:ellipsis}
+#processing-log .lnb-event-action{flex:none;font-size:11px;font-weight:600;color:var(--event-ink)}
+#processing-log .native-event-body small{flex:0 3 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#processing-log .process-event .process-line time{color:var(--event-ink)}
+#processing-log .lnb-event-body small{display:inline;font-size:inherit;color:var(--mu);margin-left:.4em}
+.log-empty{padding:7px;color:var(--mu)}
+.record-metrics small{display:block;color:var(--mu);font-size:10.5px}
+.pip-measures{font-size:12px;line-height:1.45}
+.trace-time strong,.trace-save .trace-action{color:#246746}
+.process-event>.trace-detail-body{margin-left:6px;padding:3px 6px 6px;font-size:11px}
+@media(max-width:760px){.trace-save{grid-template-columns:auto minmax(0,1fr) auto;gap:5px 9px;padding:8px}.trace-save .trace-time{grid-column:1;grid-row:1;display:flex;gap:5px;align-items:baseline}.trace-save .trace-action{grid-column:2;grid-row:1}.trace-save .trace-files{grid-column:1/-1;grid-row:2}.trace-save>.trace-link{grid-column:3;grid-row:1}.output-file{gap:9px}.result-wave{width:90px;height:36px}}
+[hidden]{display:none!important}#draft-status{margin-left:auto;color:var(--mu);font-size:12px}
+#pips>h2,#tl>h2{padding:14px 18px 8px}.card .spark{width:110px;height:40px}.card small{display:block;color:var(--mu)}
+.record-metrics{max-width:200px;font-size:11px;color:var(--mu);overflow-wrap:anywhere}
+.experiment-line{display:grid;grid-template-columns:60px 10px 1fr;gap:6px;color:var(--tx)}
+#experiment-panel li{display:block}.experiment-line .ld{background:#687a8e}
+#experiment-panel .event-row[aria-current=true]{background:var(--acs)}
+#experiment-panel .motor-burst{padding:0}
+.motor-burst summary{cursor:pointer;padding:3px 5px;color:var(--mu);font-size:11px}
+.motor-burst time{font-variant-numeric:tabular-nums}
+.motor-burst ul{list-style:none;margin:0 0 4px 8px;padding:0;border-left:1px solid var(--bd)}
+#experiment-panel .motor-line{grid-template-columns:58px 8px minmax(0,1fr)}
+.event-panel>.log{overscroll-behavior:contain}
+#no-source-events{padding:4px 6px;color:var(--mu);font-size:11px}
+#tlmap text{font:9px sans-serif;fill:var(--mu)}.journal-links,.protocols{padding:8px 12px;font-size:12px;overflow-wrap:anywhere}
+.journal-links[open]{max-height:30vh;overflow:auto}.protocols{overflow:auto}
+@media(max-width:750px){.row.file{flex-wrap:wrap;gap:6px}.row.file .main{min-width:145px}.record-metrics{width:100%;max-width:none}.grid4{grid-template-columns:1fr 1fr}}
+details.pip>summary::before{content:"▸";color:var(--mu)}details.pip[open]>summary::before{content:"▾"}
+#report-language{padding:4px 7px;border:1px solid var(--bd2);border-radius:5px;background:var(--sf);color:var(--tx);font:inherit;font-size:13px}
+#npa-help{margin:6px 0;color:var(--mu);font-size:12px}#npa-help summary{cursor:pointer;width:fit-content}
+.title-row{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px 14px}
+.bar .logo svg{width:20px}.bar #report-language{margin-left:auto}#draft-status{margin-left:0}
+.legacy-context{margin-top:12px;padding-top:8px;border-top:1px solid var(--bd);font-size:12px;color:var(--mu)}
+.legacy-context summary,.auto-table summary{cursor:pointer}.auto-table .overview-scroll{padding:0 18px 12px}
+.auto-table .overview-scroll p{font-size:12px;color:var(--mu)}
+.estimate-files>summary{margin:8px 0;color:var(--mu);font-size:12px}
+.auto-table td a{white-space:nowrap}
+.kpi b{white-space:normal;line-height:1.25}.kpi{min-width:0}.grid4>div,.photos figcaption,.fname,.experiment-line{overflow-wrap:anywhere}
+.row .photo-thumb{flex:none;width:150px;height:44px}.photo-thumb img{width:100%;height:100%;object-fit:contain;background:var(--alt)}
+.photo-dot{background:#2e8b47}.row>[id]:empty{position:absolute}.filters button:disabled{color:var(--mu);opacity:.65;cursor:default}
+.flags>span{font-size:11px;background:#fff0d4;color:#805520;padding:1px 5px;border-radius:4px}
+@media(max-width:840px){.row .photo-thumb{width:95px}.bar{gap:8px}}
+@media(max-width:580px){.event-tabs{flex-wrap:wrap}.kpi{padding:7px 5px}.record-metrics{width:100%}}
+@media print{.wrap,main{display:block;max-width:none;padding:0}aside.rail,.pip-tools,.proc-tools,#inline-events,.npa-launch,#npa-help,.filters button{display:none!important}
+section{margin-bottom:12px;border-color:#bbb}.filters{display:block}.row,.photos figure,.trace-save{break-inside:avoid}.rows .row.hidden{display:flex!important}.overview-scroll{overflow:visible}.review-table{min-width:0}}
+.kpi:nth-child(5) b{font-size:clamp(12px,1vw,16px);white-space:nowrap}
+</style></head><body>
+<header><div class="bar"><div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2 12h4l2-6 3 13 3-11 2 6 2-2h4" fill="none" stroke="white" stroke-width="1.7"/></svg></div><b data-en="LDA experiment report">LDA 实验报告</b><span class="sub">/ SIM / SIM-042</span><small><span data-en="Simulated acquisition">模拟采集</span></small><select id="report-language" aria-label="报告语言" data-en-aria-label="Report language"><option value="zh-CN">中文</option><option value="en">English</option></select><span id="draft-status" role="status"></span></div></header>
+<div class="wrap"><nav aria-label="本页"><span class="h" data-en="On this page">本页</span><a href="#top" class=""><span data-en="Experiment &amp; conclusions">实验与结论</span></a><a href="#pips" class=""><span data-en="Pipette overview">Pipette 总览</span></a><a href="#check" class=""><span data-en="Items to verify">待核实</span> · 2</a><a href="#tl" class=""><span data-en="Recordings &amp; timeline">记录与时间线</span></a><a href="#pip-c61f014a5c25fda2d0" class="sub">P01</a><a href="#proc" class=""><span data-en="Processing &amp; analysis">处理与分析</span> · <span id="proc-nav-count">0</span></a><a href="#photos" class=""><span data-en="Photos &amp; videos">全部照片与录像</span> · 0</a></nav><main><section class="pad" id="top"><div class="title-row"><h1>SIM-042</h1><span class="sub">2026-12-10 · 12:00–12:00 · UTC · Sim</span><a id="npa-launch" class="npa-launch" href="#npa-help" data-en="Open NPA to process data ↗">打开 NPA 处理数据 ↗</a></div>
+<div class="concl"><label for="experiment-conclusion" data-en="Conclusions">本次结论</label><textarea id="experiment-conclusion" rows="2" data-draft="conclusion" placeholder="本次实验最重要的发现是什么？哪些记录值得回看？" data-en-placeholder="What did you find, and which recordings should you revisit?"></textarea></div>
+<div class="grid4"><div><div class="lbl"><span data-en="Electrolyte">电解液</span></div>SIM salt<div class="lbl"></div></div><div><div class="lbl"><span data-en="Lipid">脂质</span></div>—<div class="lbl"></div></div><div><div class="lbl"><span data-en="Peptide">肽</span></div>—<div class="lbl"></div></div><div><div class="lbl"><span data-en="Amplifier / acquisition">放大器 / 采集</span></div>—<div class="lbl">1 kHz</div></div></div><div class="kpis"><div class="kpi"><b>1</b><span>Pipettes</span></div><div class="kpi"><b>2</b><span>Cells</span></div><div class="kpi"><b>7</b><span>TDMS 文件</span></div><div class="kpi"><b>3 / 1 / 3</b><span>IV / EP / 检测</span></div><div class="kpi"><b>≥ 2 s</b><span>总录制时长</span></div><div class="kpi"><b>0</b><span>照片</span></div><div class="kpi"><b id="npa-count">0</b><span>处理保存</span></div><div class="kpi"><b>2</b><span>待核实</span></div></div></section>
+<section id="pips"><div class="pad overview-head"><h2 data-en="Pipette overview">Pipette 总览</h2><a href="#experiment-conclusion" data-en="Write conclusion ↑">写本次结论 ↑</a></div><div class="overview-scroll"><table class="review-table"><thead><tr><th>Pipette</th><th>Cell<small>Lipid Membrane</small></th><th><span data-en="Resistance / breakdown">电阻 / 击穿</span></th><th><span data-en="Files">文件数</span><small>IV / EP / DT</small></th><th data-en="Review flag">初筛标记</th><th data-en="Summary">简述</th></tr></thead><tbody><tr><th scope="row"><a class="pip-link" href="#pip-c61f014a5c25fda2d0">P01 ↗</a><small>12:00–12:00</small></th><td>Cell1, Cell2<small>—</small></td><td class="pip-measures"><span data-en="Post-formation R">成膜后电阻</span> 100 MΩ</td><td>7<small>3 / 1 / 3</small></td><td><select class="flag-select" aria-label="P01 初筛标记" data-en-aria-label="P01 review flag" data-draft="pip-c61f014a5c25fda2d0.mark"><option value="待初筛" data-en="Unreviewed">待初筛</option><option value="优先回看" data-en="Priority review">优先回看</option><option value="保留" data-en="Keep">保留</option><option value="可跳过" data-en="Skip">可跳过</option></select></td><td><input class="brief" aria-label="P01 简述" data-en-aria-label="P01 summary" data-draft="pip-c61f014a5c25fda2d0.brief" placeholder="写一句判断依据" data-en-placeholder="Brief reason for your assessment"></td></tr></tbody></table></div><details class="auto-table"><summary><span data-en="View I–V resistance and EP breakdown estimates">查看 I–V 电阻和 EP 击穿估计</span></summary><div class="overview-scroll"><p><span data-en="Post-formation resistance uses formation markers or reviewed membrane status. The EP threshold is the first staircase command voltage at which the absolute steady current exceeds 1 nA.">成膜后电阻按成膜标记或已有膜状态判读归类。EP 1 nA 阈值为阶梯中稳态电流绝对值首次超过 1 nA 时的指令电压。</span></p><table><thead><tr><th scope="col">Pipette</th><th scope="col"><span data-en="Bare pipette R">裸管电阻</span></th><th scope="col"><span data-en="Post-formation R">成膜后电阻</span></th><th scope="col"><span data-en="EP breakdown (marked)">EP 击穿（标记）</span></th><th scope="col"><span data-en="EP 1 nA crossing (estimated)">EP 1 nA 阈值（估计）</span></th></tr></thead><tbody><tr><th scope="row"><a href="#pip-c61f014a5c25fda2d0">P01</a></th><td>—</td><td><a href="#f-29cc9b60679fbb03b9" title="0002-IV-000.tdms">100 MΩ</a></td><td>—</td><td><a href="#f-25be93991c047af913" title="0003-EP-000.tdms"><span data-en="Below">未达</span></a></td></tr></tbody></table><details class="estimate-files"><summary><span data-en="Estimates by file">逐文件估计</span> · 3</summary><table><thead><tr><th scope="col">Pipette</th><th scope="col"><span data-en="File">文件</span></th><th scope="col"><span data-en="Estimate">估计</span></th></tr></thead><tbody><tr><th scope="row"><a href="#pip-c61f014a5c25fda2d0">P01</a></th><td><a href="#f-29cc9b60679fbb03b9" title="0002-IV-000.tdms">0002-IV-000.tdms</a></td><td><span data-en="Linear I–V fit · 100 MΩ">I–V 线性拟合 · 100 MΩ</span></td></tr><tr><th scope="row"><a href="#pip-c61f014a5c25fda2d0">P01</a></th><td><a href="#f-25be93991c047af913" title="0003-EP-000.tdms">0003-EP-000.tdms</a></td><td><span data-en="Steady current below 1 nA">稳态电流未达 1 nA</span></td></tr><tr><th scope="row"><a href="#pip-c61f014a5c25fda2d0">P01</a></th><td><a href="#f-f3e1ec29674655d0e6" title="0004-IV-001.tdms">0004-IV-001.tdms</a></td><td><span data-en="Final step estimate · 100 MΩ">末阶跃估计 · 100 MΩ</span></td></tr></tbody></table></details></div></details></section>
+<section id="check" class="warn"><h2><span data-en="Items to verify">待核实</span> · 2</h2><ul><li>0005-IV-002.tdms · completed_with_issues data_lost <a href="#f-a40ecc85dd0b6a2415">↗</a></li><li><span data-en="1 legacy TDMS files lack acquisition start times and are listed by file number.">1 份旧 TDMS 未登记采集起始时刻，按文件序号列出。</span></li></ul></section>
+<section id="tl"><div class="filters"><h2 data-en="Recordings &amp; timeline">记录与时间线</h2><button data-f="全部" class="on"><span data-en="All">全部</span></button><button data-f="HL" class="" disabled><span data-en="Highlights">只看重点</span></button><button data-f="IV" class=""><span data-en="IV">IV</span></button><button data-f="EP" class=""><span data-en="EP">EP</span></button><button data-f="DT" class=""><span data-en="Detection">检测</span></button><button data-f="PH" class=""><span data-en="Photos">照片</span></button><button data-f="FLAG" class=""><span data-en="To verify">有待核实</span></button><button data-f="有备注" class=""><span data-en="With notes">有备注</span></button><button data-f="已处理" class=""><span data-en="Processed">已处理</span></button></div><details class="pip" id="pip-c61f014a5c25fda2d0"><summary><b>P01</b><span class="pmeta">7 TDMS · Sim · Cell1, Cell2 · <span data-en="Membrane formed marked">成膜标记</span> · <span data-en="Membrane breakdown marked">膜击穿标记</span> · <span data-en="Post-formation R">成膜后电阻</span> 100 MΩ</span></summary><div class="pip-tools"><a href="#pips"><span data-en="Overview ↑">回总览 ↑</span></a>　<a href="#experiment-conclusion" data-en="Write conclusion ↑">写本次结论 ↑</a></div><div class="rows"><article class="row file" id="f-23f06b3eac7eda4a65" data-type="DT" data-origin="Pipette-01-SimA/0001-DT-000-pulse.tdms" data-verify="false" data-pip="P01"><time class="time">12:00:01</time><span class="dot" style="background:#8E35CF"></span><div class="main"><div class="ttl"><span class="badge" style="background:#8E35CF">DT</span><span class="fname"><a href="../Pipette-01-SimA/0001-DT-000-pulse.tdms" data-detached-file="file:///Volumes/SIM/SIM-042/Pipette-01-SimA/0001-DT-000-pulse.tdms">0001-DT-000-pulse.tdms</a></span></div><details class="file-notes"><summary><span data-en="Notes">备注</span><span class="excerpt"></span></summary><div class="note-body"><label data-en="Analysis note" for="note-f-23f06b3eac7eda4a65">分析备注</label><textarea id="note-f-23f06b3eac7eda4a65" rows="2" data-draft="file.f-23f06b3eac7eda4a65.note"></textarea></div></details><div class="meta">0.2 s · 0.00432 MB · 1 kHz · pulse</div><div class="flags"></div></div><div class="record-metrics"><small>Current -300 – 400 pA</small></div></article><article class="row file" id="f-29cc9b60679fbb03b9" data-type="IV" data-origin="Pipette-01-SimA/0002-IV-000.tdms" data-verify="false" data-pip="P01"><time class="time">12:00:03</time><span class="dot" style="background:#1F5FC8"></span><div class="main"><div class="ttl"><span class="badge" style="background:#1F5FC8">IV</span><span class="fname"><a href="../Pipette-01-SimA/0002-IV-000.tdms" data-detached-file="file:///Volumes/SIM/SIM-042/Pipette-01-SimA/0002-IV-000.tdms">0002-IV-000.tdms</a></span></div><details class="file-notes"><summary><span data-en="Notes">备注</span><span class="excerpt"></span></summary><div class="note-body"><label data-en="Analysis note" for="note-f-29cc9b60679fbb03b9">分析备注</label><textarea id="note-f-29cc9b60679fbb03b9" rows="2" data-draft="file.f-29cc9b60679fbb03b9.note"></textarea></div></details><div class="meta">0.72 s · 0.0127 MB · 1 kHz</div><div class="flags"></div></div><div class="record-metrics"><span data-en="R after formation marker">成膜标记后 R</span> 100 MΩ · Vcmd -50…50 mV · <span data-en="Linear I–V fit">I–V 线性拟合</span><small>Current -500 – 500 pA</small></div></article><article class="row file" id="f-25be93991c047af913" data-type="EP" data-origin="Pipette-01-SimA/0003-EP-000.tdms" data-verify="false" data-pip="P01"><time class="time">12:00:05</time><span class="dot" style="background:#B46A00"></span><div class="main"><div class="ttl"><span class="badge" style="background:#B46A00">EP</span><span class="fname"><a href="../Pipette-01-SimA/0003-EP-000.tdms" data-detached-file="file:///Volumes/SIM/SIM-042/Pipette-01-SimA/0003-EP-000.tdms">0003-EP-000.tdms</a></span></div><details class="file-notes"><summary><span data-en="Notes">备注</span><span class="excerpt"></span></summary><div class="note-body"><label data-en="Analysis note" for="note-f-25be93991c047af913">分析备注</label><textarea id="note-f-25be93991c047af913" rows="2" data-draft="file.f-25be93991c047af913.note"></textarea></div></details><div class="meta">0.2 s · 0.00438 MB · 1 kHz</div><div class="flags"></div></div><div class="record-metrics"><span data-en="Below 1 nA">未达 1 nA</span> · Vcmd -60…0 mV<small>Current -600 – 0 pA</small></div></article><article class="row file" id="f-f3e1ec29674655d0e6" data-type="IV" data-origin="Pipette-01-SimA/0004-IV-001.tdms" data-verify="false" data-pip="P01"><time class="time">12:00:07</time><span class="dot" style="background:#1F5FC8"></span><div class="main"><div class="ttl"><span class="badge" style="background:#1F5FC8">IV</span><span class="fname"><a href="../Pipette-01-SimA/0004-IV-001.tdms" data-detached-file="file:///Volumes/SIM/SIM-042/Pipette-01-SimA/0004-IV-001.tdms">0004-IV-001.tdms</a></span></div><details class="file-notes"><summary><span data-en="Notes">备注</span><span class="excerpt"></span></summary><div class="note-body"><label data-en="Analysis note" for="note-f-f3e1ec29674655d0e6">分析备注</label><textarea id="note-f-f3e1ec29674655d0e6" rows="2" data-draft="file.f-f3e1ec29674655d0e6.note"></textarea></div></details><div class="meta">0.2 s · 0.00436 MB · 1 kHz</div><div class="flags"></div></div><div class="record-metrics">R 100 MΩ · Vcmd 0…20 mV · <span data-en="Final step estimate">末阶跃估计</span><small>Current 0 – 200 pA</small></div></article><article class="row file has-note" id="f-81b96b81931faf201b" data-type="DT" data-origin="Pipette-01-SimA/0005-DT-001.tdms" data-verify="false" data-pip="P01"><time class="time">12:00:09</time><span class="dot" style="background:#8E35CF"></span><div class="main"><div class="ttl"><span class="badge" style="background:#8E35CF">DT</span><span class="fname"><a href="../Pipette-01-SimA/0005-DT-001.tdms" data-detached-file="file:///Volumes/SIM/SIM-042/Pipette-01-SimA/0005-DT-001.tdms">0005-DT-001.tdms</a></span></div><details class="file-notes"><summary><span data-en="Notes">备注</span><span class="excerpt"></span></summary><div class="note-body"><div class="acq-note" data-recorded-note><span data-en="Acquisition note">实验期间备注</span>SIM Acquisition file note</div><label data-en="Analysis note" for="note-f-81b96b81931faf201b">分析备注</label><textarea id="note-f-81b96b81931faf201b" rows="2" data-draft="file.f-81b96b81931faf201b.note"></textarea></div></details><div class="meta">0.15 s · 0.0034 MB · 1 kHz</div><div class="flags"></div></div><div class="record-metrics"><small>Current -100 – 100 pA</small></div></article><article class="row file" id="f-a40ecc85dd0b6a2415" data-type="IV" data-origin="Pipette-01-SimA/0005-IV-002.tdms" data-verify="false" data-pip="P01"><time class="time">12:00:11</time><span class="dot" style="background:#1F5FC8"></span><div class="main"><div class="ttl"><span class="badge" style="background:#1F5FC8">IV</span><span class="fname"><a href="../Pipette-01-SimA/0005-IV-002.tdms" data-detached-file="file:///Volumes/SIM/SIM-042/Pipette-01-SimA/0005-IV-002.tdms">0005-IV-002.tdms</a></span></div><details class="file-notes"><summary><span data-en="Notes">备注</span><span class="excerpt"></span></summary><div class="note-body"><label data-en="Analysis note" for="note-f-a40ecc85dd0b6a2415">分析备注</label><textarea id="note-f-a40ecc85dd0b6a2415" rows="2" data-draft="file.f-a40ecc85dd0b6a2415.note"></textarea></div></details><div class="meta">0.2 s · 0.0044 MB · 1 kHz · completed_with_issues</div><div class="flags"></div></div><div class="record-metrics"><small></small></div></article><article class="row file" id="f-b12a9ff3a9bab47158" data-type="DT" data-origin="Pipette-01-SimA/old.tdms" data-verify="true" data-pip="P01"><time class="time">—</time><span class="dot" style="background:#8E35CF"></span><div class="main"><div class="ttl"><span class="badge" style="background:#8E35CF">DT</span><span class="fname"><a href="../Pipette-01-SimA/old.tdms" data-detached-file="file:///Volumes/SIM/SIM-042/Pipette-01-SimA/old.tdms">old.tdms</a></span></div><details class="file-notes"><summary><span data-en="Notes">备注</span><span class="excerpt"></span></summary><div class="note-body"><label data-en="Analysis note" for="note-f-b12a9ff3a9bab47158">分析备注</label><textarea id="note-f-b12a9ff3a9bab47158" rows="2" data-draft="file.f-b12a9ff3a9bab47158.note"></textarea></div></details><div class="meta">0.00065 MB · <span data-en="60 shared readable samples">共同可读 60 点</span> · <span data-en="Shared sample rate unconfirmed (TDMS)">共同采样率未确认（TDMS）</span> · <span data-en="Acquisition start not recorded (TDMS)">采集起始时间未记录（TDMS）</span> · <span data-en="Units not recorded (raw TDMS values)">单位未记录（TDMS 原始数值）</span></div><div class="meta"><span data-en="File modified">文件修改时间</span> · 2026-12-10T12:00:00+00:00</div><div class="flags"><span data-en="Verify">待核实</span></div></div><div class="record-metrics"><small>Voltage 0 – 59 </small></div></article></div></details></section>
+<section id="proc" class="pad" data-history-count="0"><div class="proc-heading"><div><h2 data-en="Processing &amp; analysis">处理与分析</h2><div class="proc-sub"><span id="result-summary"></span> <span id="npa-status"></span></div></div><div class="proc-tools"><button id="show-processing-log" data-en="Processing events">处理事件</button><button id="npa-sync" data-en="Refresh records">刷新记录</button></div></div><div id="npa-results"></div>
+<details id="npa-help" class="proc-help"><summary data-en="First use · Mac connector">首次使用 · Mac 连接设置</summary><p data-en="On a Mac, open the current LDA Report.app once and mount the experiment drive. New saves are recorded in Reports/Processing.">在 Mac 上打开一次新版 LDA Report.app，并连接实验数据盘。新保存的记录写入本实验的 Reports/Processing。</p></details></section>
+<div id="inline-events"></div><section id="photos" class="pad"><h2 data-en="Photos &amp; videos">全部照片与录像</h2><span data-en="No media registered.">暂无登记的媒体。</span></section></main>
+<aside class="rail"><div class="rhead"><b data-en="Acquisition timeline">采集时间线</b><span class="sub">12:00–12:00</span></div><svg id="tlmap" viewBox="0 0 296 354" role="img" aria-label="采集时间线" data-en-aria-label="Acquisition timeline"><text x="69" y="13" text-anchor="middle" data-en="IV">IV</text><text x="117" y="13" text-anchor="middle" data-en="EP">EP</text><text x="165" y="13" text-anchor="middle" data-en="DT">DT</text><text x="213" y="13" text-anchor="middle" data-en="Photos">照片</text><text x="261" y="13" text-anchor="middle" data-en="Events">事件</text><path d="M40 29.0h242" stroke="#e5e9ef"/><text x="0" y="32.0">12:00</text><path d="M40 106.5h242" stroke="#e5e9ef"/><text x="0" y="109.5">12:00</text><path d="M40 184.0h242" stroke="#e5e9ef"/><text x="0" y="187.0">12:00</text><path d="M40 261.5h242" stroke="#e5e9ef"/><text x="0" y="264.5">12:00</text><path d="M40 339.0h242" stroke="#e5e9ef"/><text x="0" y="342.0">12:00</text><a href="#f-23f06b3eac7eda4a65" fill="#8E35CF"><title>0001-DT-000-pulse.tdms</title><rect x="150" y="29.0" width="30" height="6.1" rx="1"/></a><a href="#f-29cc9b60679fbb03b9" fill="#1F5FC8"><title>0002-IV-000.tdms</title><rect x="54" y="89.8" width="30" height="21.9" rx="1"/></a><a href="#f-25be93991c047af913" fill="#B46A00"><title>0003-EP-000.tdms</title><rect x="102" y="150.6" width="30" height="6.1" rx="1"/></a><a href="#f-f3e1ec29674655d0e6" fill="#1F5FC8"><title>0004-IV-001.tdms</title><rect x="54" y="211.4" width="30" height="6.1" rx="1"/></a><a href="#f-81b96b81931faf201b" fill="#8E35CF"><title>0005-DT-001.tdms</title><rect x="150" y="272.1" width="30" height="4.6" rx="1"/></a><a href="#f-a40ecc85dd0b6a2415" fill="#1F5FC8"><title>0005-IV-002.tdms</title><rect x="54" y="332.9" width="30" height="6.1" rx="1"/></a><a href="#f-23f06b3eac7eda4a65" fill="#A94A48"><title>Membrane formed · SIM Membrane formed</title><circle cx="261" cy="29.0" r="2.4"/></a><a href="#f-25be93991c047af913" fill="#A94A48"><title>Membrane breakdown · SIM Membrane breakdown</title><circle cx="261" cy="150.6" r="2.4"/></a><a href="#pip-c61f014a5c25fda2d0" fill="#A94A48"><title>Cell changed · SIM Cell changed</title><circle cx="261" cy="181.0" r="2.4"/></a><a href="#pip-c61f014a5c25fda2d0" fill="#A94A48"><title>Metadata changed · SIM Metadata changed</title><circle cx="261" cy="181.0" r="2.4"/></a><a href="#f-81b96b81931faf201b" fill="#A94A48"><title>Acquisition file note · SIM Acquisition file note</title><circle cx="261" cy="272.1" r="2.4"/></a></svg><div class="legend"><span><i style="background:#1F5FC8"></i>IV</span><span><i style="background:#B46A00"></i>EP</span><span><i style="background:#8E35CF"></i>DT</span><span><i style="background:#2E8B47"></i><span data-en="Photos">照片</span></span><span><i style="background:#A94A48"></i><span data-en="Events">事件</span></span></div><div id="rail-events"><div id="event-console"><div class="event-tabs" role="group" aria-label="事件日志">
+<button id="experiment-tab" aria-pressed="true"><span data-en="Experiment events">实验事件</span> <span>14</span></button><button id="processing-tab" aria-pressed="false"><span data-en="Processing events">处理事件</span> <span id="proc-event-count"></span></button></div>
+<div id="experiment-panel" class="event-panel"><ol class="log"><li class="event-row"><a class="experiment-line" href="#f-23f06b3eac7eda4a65"><time class="lt" title="2026-12-10T12:00:01+00:00">12:00</time><span class="ld" style="background:#5d6977"></span><span><span data-en="First seen">首次记录</span> P01<i class="chip"><span data-en="Inferred">推断</span></i></span></a></li><li class="event-row"><a class="experiment-line" href="#f-23f06b3eac7eda4a65"><time class="lt" title="2026-12-10T12:00:01+00:00">12:00</time><span class="ld" style="background:#5d6977"></span><span><span data-en="First seen">首次记录</span> · Cell1<i class="chip"><span data-en="Inferred">推断</span></i></span></a></li><li class="event-row"><a class="experiment-line" href="#f-23f06b3eac7eda4a65"><time class="lt" title="2026-12-10T12:00:01+00:00">12:00</time><span class="ld" style="background:#A94A48"></span><span><span data-en="Membrane formed">成膜</span> · SIM Membrane formed</span></a></li><li class="event-row" data-follow-target="f-23f06b3eac7eda4a65"><a class="experiment-line" href="#f-23f06b3eac7eda4a65" title="0001-DT-000-pulse.tdms"><time class="lt" title="2026-12-10T12:00:01+00:00">12:00</time><span class="ld" style="background:#8E35CF"></span><span>DT · pulse · 0.2 s</span></a></li><li class="event-row" data-follow-target="f-29cc9b60679fbb03b9"><a class="experiment-line" href="#f-29cc9b60679fbb03b9" title="0002-IV-000.tdms"><time class="lt" title="2026-12-10T12:00:03+00:00">12:00</time><span class="ld" style="background:#1F5FC8"></span><span>IV · <span data-en="R after formation marker">成膜标记后 R</span> 100 MΩ · Vcmd -50…50 mV</span></a></li><li class="event-row"><a class="experiment-line" href="#f-25be93991c047af913"><time class="lt" title="2026-12-10T12:00:05+00:00">12:00</time><span class="ld" style="background:#A94A48"></span><span><span data-en="Membrane breakdown">膜击穿</span> · SIM Membrane breakdown</span></a></li><li class="event-row" data-follow-target="f-25be93991c047af913"><a class="experiment-line" href="#f-25be93991c047af913" title="0003-EP-000.tdms"><time class="lt" title="2026-12-10T12:00:05+00:00">12:00</time><span class="ld" style="background:#B46A00"></span><span>EP · <span data-en="Below 1 nA">未达 1 nA</span> · Vcmd -60…0 mV</span></a></li><li class="event-row"><a class="experiment-line" href="#pip-c61f014a5c25fda2d0"><time class="lt" title="2026-12-10T12:00:06+00:00">12:00</time><span class="ld" style="background:#A94A48"></span><span><span data-en="Cell changed">更换 Cell</span> · SIM Cell changed</span></a></li><li class="event-row"><a class="experiment-line" href="#pip-c61f014a5c25fda2d0"><time class="lt" title="2026-12-10T12:00:06+00:00">12:00</time><span class="ld" style="background:#A94A48"></span><span>Metadata changed · SIM Metadata changed</span></a></li><li class="event-row" data-follow-target="f-f3e1ec29674655d0e6"><a class="experiment-line" href="#f-f3e1ec29674655d0e6" title="0004-IV-001.tdms"><time class="lt" title="2026-12-10T12:00:07+00:00">12:00</time><span class="ld" style="background:#1F5FC8"></span><span>IV · R 100 MΩ · Vcmd 0…20 mV</span></a></li><li class="event-row"><a class="experiment-line" href="#f-81b96b81931faf201b"><time class="lt" title="2026-12-10T12:00:09+00:00">12:00</time><span class="ld" style="background:#A94A48"></span><span>Acquisition file note · SIM Acquisition file note</span></a></li><li class="event-row" data-follow-target="f-81b96b81931faf201b"><a class="experiment-line" href="#f-81b96b81931faf201b" title="0005-DT-001.tdms"><time class="lt" title="2026-12-10T12:00:09+00:00">12:00</time><span class="ld" style="background:#8E35CF"></span><span>DT · 0005-DT-001 · 0.15 s</span></a></li><li class="event-row" data-follow-target="f-a40ecc85dd0b6a2415"><a class="experiment-line" href="#f-a40ecc85dd0b6a2415" title="0005-IV-002.tdms"><time class="lt" title="2026-12-10T12:00:11+00:00">12:00</time><span class="ld" style="background:#1F5FC8"></span><span>IV · 0005-IV-002 · 0.2 s</span></a></li><li class="event-row" data-follow-target="f-b12a9ff3a9bab47158"><a class="experiment-line" href="#f-b12a9ff3a9bab47158" title="old.tdms"><time class="lt" title="">—</time><span class="ld" style="background:#8E35CF"></span><span>P01 · DT · old</span></a></li></ol><details class="journal-links"><summary data-en="Raw logs">原始日志</summary><div><a href="Logs/Pipette-01-SimA/events.jsonl" data-detached-file="file:///Volumes/SIM/SIM-042/Reports/Logs/Pipette-01-SimA/events.jsonl">Pipette-01-SimA / events.jsonl</a></div></details></div><div id="processing-panel" class="event-panel" hidden><small id="no-source-events" hidden><span data-en="No processing events for this recording">当前录制暂无处理事件</span></small><ol class="log" id="processing-log"></ol></div></div></div></aside></div>
+<span id="processing-records-url" hidden data-src="Processing/results.js" data-detached-file="file:///Volumes/SIM/SIM-042/Reports/Processing/results.js"></span><script type="application/json" id="report-root">"/Volumes/SIM/SIM-042"</script><script type="application/json" id="report-location">{"name": "SIM-042", "folder": "SIM-042", "filename": "SIM-042 Report.html", "export_root": "/Volumes/SIM/SIM-042", "recording": "Pipette-01-SimA/0001-DT-000-pulse.tdms"}</script><script type="application/json" id="inherited-trace">[]</script><script type="application/json" id="curation-seed">{"experiment": "SIM-042", "timezone": "UTC"}</script><script type="application/json" id="photo-index">{}</script><script type="application/json" id="trace-seed">[{"id": "sim-5", "time": "2026-12-10T12:00:09+00:00", "kind": "process", "action": "Note", "note": "SIM Note", "source": "Pipette-01-SimA/0005-DT-001.tdms", "origin": "Pipette-01-SimA/0005-DT-001.tdms", "outputs": []}]</script><script type="application/json" id="recording-conditions">{"format": "lda-report-conditions/1", "report_revision": "1.1", "generated_by": "4.2.0-alpha.13", "experiment": {"id": "SIM-042", "metadata": {"experiment": {"id": "SIM-042", "date": "2026-12-10"}}}, "pipettes": [{"label": "P01", "number": 1, "folder": "Pipette-01-SimA", "experiment_id": "SIM-042", "metadata": {"number": 1, "program": "Sim"}}], "recordings": [{"created": "2026-12-10T12:00:01+00:00", "sample_rate": 1000, "trial_label": "pulse", "simulated": true, "app_version": "4.2.0-alpha.13", "schema": "LDA-Studio/1", "recording_mode": "continuous", "series_id": null, "series_file": null, "file_status": "completed", "integrity": "ok", "session_start_sample": 1000, "session_end_sample": 1200, "start_time": "2026-12-10T12:00:01+00:00", "trial": "DT", "protocol": null, "source": "tdms", "metadata": {"trial_type": "DT", "trial_label": "pulse", "media": {"cell": "Cell1"}, "acquisition": {"sampling_rate": 1000}, "amplifier": {"alpha": 1}, "custom": {"batch": "SIM"}, "peptide": {"type": "SimA", "concentration": ""}}, "recorded": ["acquisition.sampling_rate", "amplifier.alpha", "custom.batch", "media.cell", "peptide.concentration", "peptide.type", "trial_label", "trial_type"], "legacy_header": null, "command_channel": "Bias", "command_range_mv": [-30.0, 40.0], "protocol_bounds": null, "has_gaps": false, "n_samples": 200, "segments": [{"index": 0, "start_sample": 0, "end_sample": 50, "kind": "hold", "command_mv": 0.0, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": null}, {"index": 1, "start_sample": 50, "end_sample": 100, "kind": "hold", "command_mv": 40.0, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": true}, {"index": 2, "start_sample": 100, "end_sample": 150, "kind": "hold", "command_mv": -30.0, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": false}, {"index": 3, "start_sample": 150, "end_sample": 200, "kind": "hold", "command_mv": 0.0, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": false}], "iv_fit": null, "origin": "Pipette-01-SimA/0001-DT-000-pulse.tdms", "id": "f-23f06b3eac7eda4a65", "filename": "0001-DT-000-pulse.tdms", "pipette": "P01", "pipette_folder": "Pipette-01-SimA", "file_sequence": 1, "key_status": "ok"}, {"created": "2026-12-10T12:00:03+00:00", "sample_rate": 1000, "trial_label": "", "simulated": true, "app_version": "4.2.0-alpha.13", "schema": "LDA-Studio/1", "recording_mode": "protocol", "series_id": null, "series_file": null, "file_status": "completed", "integrity": "ok", "session_start_sample": 3000, "session_end_sample": 3720, "start_time": "2026-12-10T12:00:03+00:00", "trial": "IV", "protocol": null, "source": "tdms", "metadata": {"trial_type": "IV", "trial_label": "", "media": {"cell": "Cell1"}, "acquisition": {"sampling_rate": 1000}, "amplifier": {"alpha": 1}, "custom": {"batch": "SIM"}, "peptide": {"type": "SimA", "concentration": ""}}, "recorded": ["acquisition.sampling_rate", "amplifier.alpha", "custom.batch", "media.cell", "peptide.concentration", "peptide.type", "trial_label", "trial_type"], "legacy_header": null, "command_channel": "Bias", "command_range_mv": [-50.0, 50.0], "protocol_bounds": "markers", "has_gaps": false, "n_samples": 720, "segments": [{"index": 0, "start_sample": 0, "end_sample": 40, "kind": "hold", "command_mv": 0.0, "min_mv": null, "max_mv": null, "duration_s": 0.04, "basis": "command", "markers_agree": null}, {"index": 1, "start_sample": 40, "end_sample": 680, "kind": "sweep", "command_mv": null, "min_mv": -50.0, "max_mv": 50.0, "duration_s": 0.64, "basis": "command", "markers_agree": null}, {"index": 2, "start_sample": 680, "end_sample": 720, "kind": "hold", "command_mv": 0.0, "min_mv": null, "max_mv": null, "duration_s": 0.04, "basis": "command", "markers_agree": false}], "iv_fit": {"status": "ok", "reason": null, "method": "linear", "resistance_ohm": 99999999.99999997, "r2": 1.0, "points": 62, "v_min_mv": -47.73082942097027, "v_max_mv": 47.730829420970274, "delta_v_mv": null, "delta_i_pa": null}, "origin": "Pipette-01-SimA/0002-IV-000.tdms", "id": "f-29cc9b60679fbb03b9", "filename": "0002-IV-000.tdms", "pipette": "P01", "pipette_folder": "Pipette-01-SimA", "file_sequence": 2, "key_status": "ok"}, {"created": "2026-12-10T12:00:05+00:00", "sample_rate": 1000, "trial_label": "", "simulated": true, "app_version": "4.2.0-alpha.13", "schema": "LDA-Studio/1", "recording_mode": "protocol", "series_id": null, "series_file": null, "file_status": "completed", "integrity": "ok", "session_start_sample": 5000, "session_end_sample": 5200, "start_time": "2026-12-10T12:00:05+00:00", "trial": "EP", "protocol": null, "source": "tdms", "metadata": {"trial_type": "EP", "trial_label": "", "media": {"cell": "Cell1"}, "acquisition": {"sampling_rate": 1000}, "amplifier": {"alpha": 1}, "custom": {"batch": "SIM"}, "peptide": {"type": "SimA", "concentration": ""}}, "recorded": ["acquisition.sampling_rate", "amplifier.alpha", "custom.batch", "media.cell", "peptide.concentration", "peptide.type", "trial_label", "trial_type"], "legacy_header": null, "command_channel": "Bias", "command_range_mv": [-60.0, 0.0], "protocol_bounds": "markers", "has_gaps": false, "n_samples": 200, "segments": [{"index": 0, "start_sample": 0, "end_sample": 200, "kind": "sweep", "command_mv": null, "min_mv": -60.0, "max_mv": 0.0, "duration_s": 0.2, "basis": "command", "markers_agree": null}], "iv_fit": null, "origin": "Pipette-01-SimA/0003-EP-000.tdms", "id": "f-25be93991c047af913", "filename": "0003-EP-000.tdms", "pipette": "P01", "pipette_folder": "Pipette-01-SimA", "file_sequence": 3, "key_status": "ok"}, {"created": "2026-12-10T12:00:07+00:00", "sample_rate": 1000, "trial_label": "", "simulated": true, "app_version": "4.2.0-alpha.13", "schema": "LDA-Studio/1", "recording_mode": "protocol", "series_id": null, "series_file": null, "file_status": "completed", "integrity": "ok", "session_start_sample": 0, "session_end_sample": 200, "start_time": "2026-12-10T12:00:07+00:00", "trial": "IV", "protocol": null, "source": "tdms", "metadata": {"trial_type": "IV", "trial_label": "", "media": {"cell": "Cell2"}, "acquisition": {"sampling_rate": 1000}, "amplifier": {"alpha": 1}, "custom": {"batch": "SIM"}, "peptide": {"type": "SimB"}}, "recorded": ["acquisition.sampling_rate", "amplifier.alpha", "custom.batch", "media.cell", "peptide.type", "trial_label", "trial_type"], "legacy_header": null, "command_channel": "Bias", "command_range_mv": [0.0, 20.0], "protocol_bounds": "markers", "has_gaps": false, "n_samples": 200, "segments": [{"index": 0, "start_sample": 0, "end_sample": 200, "kind": "sweep", "command_mv": null, "min_mv": 0.0, "max_mv": 20.0, "duration_s": 0.2, "basis": "command", "markers_agree": null}], "iv_fit": {"status": "ok", "reason": null, "method": "final_step", "resistance_ohm": 100000000.0, "r2": null, "points": null, "v_min_mv": 0.0, "v_max_mv": 20.0, "delta_v_mv": 20.0, "delta_i_pa": 200.0}, "origin": "Pipette-01-SimA/0004-IV-001.tdms", "id": "f-f3e1ec29674655d0e6", "filename": "0004-IV-001.tdms", "pipette": "P01", "pipette_folder": "Pipette-01-SimA", "file_sequence": 4, "key_status": "ok"}, {"created": "2026-12-10T12:00:09+00:00", "sample_rate": 1000, "trial_label": "", "simulated": true, "app_version": "4.2.0-alpha.13", "schema": "LDA-Studio/1", "recording_mode": "continuous", "series_id": null, "series_file": null, "file_status": "completed", "integrity": "ok", "session_start_sample": 2000, "session_end_sample": 2150, "start_time": "2026-12-10T12:00:09+00:00", "trial": "DT", "protocol": null, "source": "tdms", "metadata": {"trial_type": "DT", "trial_label": "", "media": {"cell": "Cell2"}, "acquisition": {"sampling_rate": 1000}, "amplifier": {"alpha": 1}, "custom": {"batch": "SIM"}, "peptide": {"type": "SimB"}}, "recorded": ["acquisition.sampling_rate", "amplifier.alpha", "custom.batch", "media.cell", "peptide.type", "trial_label", "trial_type"], "legacy_header": null, "command_channel": "Bias", "command_range_mv": [-10.0, 10.0], "protocol_bounds": null, "has_gaps": false, "n_samples": 150, "segments": [{"index": 0, "start_sample": 0, "end_sample": 50, "kind": "hold", "command_mv": -10.0, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": null}, {"index": 1, "start_sample": 50, "end_sample": 100, "kind": "unknown", "command_mv": null, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": null}, {"index": 2, "start_sample": 100, "end_sample": 150, "kind": "hold", "command_mv": 10.0, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": false}], "iv_fit": null, "origin": "Pipette-01-SimA/0005-DT-001.tdms", "id": "f-81b96b81931faf201b", "filename": "0005-DT-001.tdms", "pipette": "P01", "pipette_folder": "Pipette-01-SimA", "file_sequence": 5, "key_status": "duplicate"}, {"created": "2026-12-10T12:00:11+00:00", "sample_rate": 1000, "trial_label": "", "simulated": true, "app_version": "4.2.0-alpha.13", "schema": "LDA-Studio/1", "recording_mode": "protocol", "series_id": null, "series_file": null, "file_status": "completed_with_issues", "integrity": "data_lost", "session_start_sample": 4000, "session_end_sample": 4210, "start_time": "2026-12-10T12:00:11+00:00", "trial": "IV", "protocol": null, "source": "tdms", "metadata": {"trial_type": "IV", "trial_label": "", "media": {"cell": "Cell2"}, "acquisition": {"sampling_rate": 1000}, "amplifier": {"alpha": 1}, "custom": {"batch": "SIM"}, "peptide": {"type": "SimB"}}, "recorded": ["acquisition.sampling_rate", "amplifier.alpha", "custom.batch", "media.cell", "peptide.type", "trial_label", "trial_type"], "legacy_header": null, "command_channel": "Bias", "command_range_mv": [0.0, 30.0], "protocol_bounds": "markers", "has_gaps": true, "n_samples": 200, "segments": [{"index": 0, "start_sample": 0, "end_sample": 50, "kind": "hold", "command_mv": 0.0, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": null}, {"index": 1, "start_sample": 50, "end_sample": 150, "kind": "sweep", "command_mv": null, "min_mv": 10.0, "max_mv": 30.0, "duration_s": 0.1, "basis": "command", "markers_agree": null}, {"index": 2, "start_sample": 150, "end_sample": 200, "kind": "hold", "command_mv": 0.0, "min_mv": null, "max_mv": null, "duration_s": 0.05, "basis": "command", "markers_agree": false}], "iv_fit": {"status": "failed", "reason": "gaps", "method": null, "resistance_ohm": null, "r2": null, "points": null, "v_min_mv": null, "v_max_mv": null, "delta_v_mv": null, "delta_i_pa": null}, "origin": "Pipette-01-SimA/0005-IV-002.tdms", "id": "f-a40ecc85dd0b6a2415", "filename": "0005-IV-002.tdms", "pipette": "P01", "pipette_folder": "Pipette-01-SimA", "file_sequence": 5, "key_status": "duplicate"}, {"created": null, "sample_rate": null, "trial_label": null, "simulated": null, "app_version": null, "schema": null, "recording_mode": null, "series_id": null, "series_file": null, "file_status": null, "integrity": null, "session_start_sample": null, "session_end_sample": null, "start_time": null, "trial": "DT", "protocol": null, "source": "legacy-tdms", "metadata": null, "recorded": [], "legacy_header": {"04_Electrolyte": "SIM salt"}, "command_channel": null, "command_range_mv": null, "protocol_bounds": null, "has_gaps": false, "n_samples": 60, "segments": [{"index": 0, "start_sample": 0, "end_sample": 60, "kind": "unknown", "command_mv": null, "min_mv": null, "max_mv": null, "duration_s": null, "basis": "none", "markers_agree": null}], "iv_fit": null, "origin": "Pipette-01-SimA/old.tdms", "id": "f-b12a9ff3a9bab47158", "filename": "old.tdms", "pipette": "P01", "pipette_folder": "Pipette-01-SimA", "file_sequence": null, "key_status": "missing"}], "events": [{"id": "sim-0", "type": "Membrane formed", "experiment": "SIM-042", "pipette": 1, "wall_time": "2026-12-10T12:00:01+00:00", "sample_index": 1010, "recording": "0001-DT-000-pulse.tdms", "description": "SIM Membrane formed", "cell": "Cell1", "custom_field": 0, "pipette_label": "P01", "recording_origin": "Pipette-01-SimA/0001-DT-000-pulse.tdms"}, {"id": "sim-1", "type": "Membrane breakdown", "experiment": "SIM-042", "pipette": 1, "wall_time": "2026-12-10T12:00:05+00:00", "sample_index": 5150, "recording": "0003-EP-000.tdms", "description": "SIM Membrane breakdown", "cell": "Cell1", "custom_field": 1, "pipette_label": "P01", "recording_origin": "Pipette-01-SimA/0003-EP-000.tdms"}, {"id": "sim-2", "type": "Cell changed", "experiment": "SIM-042", "pipette": 1, "wall_time": "2026-12-10T12:00:06+00:00", "sample_index": 5500, "recording": null, "description": "SIM Cell changed", "cell": "Cell2", "custom_field": 2, "pipette_label": "P01", "recording_origin": null}, {"id": "sim-3", "type": "Metadata changed", "experiment": "SIM-042", "pipette": 1, "wall_time": "2026-12-10T12:00:06+00:00", "sample_index": 5600, "recording": null, "description": "SIM Metadata changed", "cell": "Cell2", "custom_field": 3, "pipette_label": "P01", "recording_origin": null}, {"id": "sim-4", "type": "Acquisition file note", "experiment": "SIM-042", "pipette": 1, "wall_time": "2026-12-10T12:00:09+00:00", "sample_index": 2050, "recording": "0005-DT-001.tdms", "description": "SIM Acquisition file note", "cell": "Cell2", "custom_field": 4, "note_kind": "acquisition", "pipette_label": "P01", "recording_origin": "Pipette-01-SimA/0005-DT-001.tdms"}]}</script><script>// Localize only report-owned labels. Draft keys, data attributes and file names stay literal.
+const reportLanguage = (() => {
+  const picker = document.getElementById('report-language');
+  const preference = 'lda.report.language';
+  const attributes = ['', 'title', 'aria-label', 'placeholder', 'alt'];
+  function apply(el, attribute) {
+    const suffix = attribute ? '-' + attribute : '';
+    const en = 'data-en' + suffix, zh = 'data-zh' + suffix;
+    if (!el.hasAttribute(zh)) el.setAttribute(zh, attribute ? el.getAttribute(attribute) : el.textContent);
+    const value = el.getAttribute(picker.value === 'en' ? en : zh);
+    if (attribute) el.setAttribute(attribute, value);
+    else el.textContent = value;
+  }
+  function change() {
+    document.documentElement.lang = picker.value;
+    for (const attr of attributes) {
+      const selector = attr ? '[data-en-' + attr + ']' : '[data-en]';
+      document.querySelectorAll(selector).forEach(el => apply(el, attr));
+    }
+  }
+  try { if (localStorage.getItem(preference) === 'en') picker.value = 'en'; } catch {}
+  const kpiLabels = ['Pipettes','Cells','TDMS files','IV / EP / DT','Recorded duration','Photos','Processing saves','Items to verify'];
+  document.querySelectorAll('.kpi > span').forEach((el,i) => { el.dataset.en = kpiLabels[i]; });
+  change();
+  picker.addEventListener('change', () => {
+    change();
+    try { localStorage.setItem(preference, picker.value); } catch {}
+  });
+  return (el, message, attribute = '') => {
+    const suffix = attribute ? '-' + attribute : '';
+    el.setAttribute('data-zh' + suffix, message.zh);
+    el.setAttribute('data-en' + suffix, message.en);
+    apply(el, attribute);
+  };
+})();
+for (const thumb of document.querySelectorAll('.photo-thumb')) {
+  const image = document.getElementById(thumb.hash.slice(1))?.querySelector('img');
+  if (image) thumb.append(image.cloneNode());
+}
+const inNotebook = Boolean(document.getElementById('lnb-shim'));
+const phrase = (zh, en) => ({zh, en});
+
+(() => {
+  const key = 'lda.report.v1.' + document.documentElement.dataset.draftKey + '.' + location.pathname;
+  const status = document.getElementById('draft-status');
+  const fields = [...document.querySelectorAll('[data-draft]')];
+  let draft = {};
+  let storageAvailable = true;
+  function warn(text) {
+    reportLanguage(status, text);
+    status.classList.add('issue');
+    storageAvailable = false;
+  }
+  if (!inNotebook) {
+    try {
+      const oldPath = new URL('experiment.html', location.href).pathname;
+      const oldKey = 'lda.report.v1.' + document.documentElement.dataset.draftKey + '.' + oldPath;
+      const keys = [key, oldKey, document.documentElement.dataset.legacyDraft].filter(Boolean);
+      const existing = keys.find(k => localStorage.getItem(k) !== null);
+      const saved = existing ? localStorage.getItem(existing) : null;
+      if (saved !== null) {
+        const parsed = JSON.parse(saved);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error();
+        draft = parsed;
+        if (existing !== key) localStorage.setItem(key, saved);
+        reportLanguage(status, phrase('已载入此浏览器的草稿', 'Draft loaded from this browser'));
+      } else {
+        const probe = key + '.probe';
+        localStorage.setItem(probe, '1');
+        localStorage.removeItem(probe);
+        reportLanguage(status, phrase('草稿自动保存在此浏览器', 'Drafts autosave in this browser'));
+      }
+    } catch {
+      warn(phrase('草稿存储不可用 · 本页修改仅临时保留', 'Browser storage unavailable · Edits last only for this session'));
+    }
+  }
+  function reflect(field) {
+    if (field.tagName === 'SELECT') field.dataset.mark = field.value;
+    const box = field.closest('.file-notes');
+    if (box) {
+      const value = field.value.trim().replace(/\s+/g, ' ');
+      const recordedNote = box.querySelector('[data-recorded-note]');
+      const raw=box.closest('.row.file'), save=box.closest('.trace-save');
+      if (raw) raw.classList.toggle('has-note',Boolean(value || recordedNote));
+      if (save) save.classList.toggle('has-note',[...save.querySelectorAll('.process-notes textarea')].some(el=>el.value.trim()));
+      box.querySelector('.excerpt').textContent = value.slice(0, 38) + (value.length > 38 ? '…' : '');
+    }
+  }
+  function bindDraft(field) {
+    const name = field.dataset.draft;
+    if (typeof draft[name] === 'string' && (field.tagName !== 'SELECT' ||
+        [...field.options].some(opt => opt.value === draft[name]))) field.value = draft[name];
+    reflect(field);
+    field.addEventListener(field.tagName === 'SELECT' ? 'change' : 'input', () => {
+      draft[name] = field.value;
+      reflect(field);
+      if (inNotebook || !storageAvailable) return;
+      try {
+        const latest=JSON.parse(localStorage.getItem(key) || '{}');
+        draft={...latest,[name]:field.value};
+        localStorage.setItem(key, JSON.stringify(draft));
+        reportLanguage(status, phrase('草稿已保存在此浏览器', 'Draft saved in this browser'));
+      } catch {
+        warn(phrase('保存失败 · 本页新修改仅临时保留', 'Save failed · New edits last only for this session'));
+      }
+    });
+  }
+  fields.forEach(bindDraft);
+  window.ldaBindReportDraft=bindDraft;
+  function reveal(target) {
+    if (!target) return;
+    if (target.matches('details.pip')) target.open = true;
+    const pip = target.closest('details.pip');
+    if (pip) pip.open = true;
+    if (target.closest('.row.hidden')) document.querySelector('#tl [data-f="全部"]').click();
+  }
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const target = document.getElementById(link.getAttribute('href').slice(1));
+    reveal(target);
+    const row = target?.closest('.row');
+    if (row) {
+      row.animate([{backgroundColor:'#fff1c0'}, {backgroundColor:'transparent'}], {duration:900});
+    }
+    if (target?.id === 'npa-help') target.open = true;
+    if (target?.id === 'experiment-conclusion') target.focus({preventScroll:true});
+  });
+  const here = document.getElementById(location.hash.slice(1));
+  if (here) {
+    reveal(here);
+    here.scrollIntoView();
+  }
+})();
+(() => {
+  const byId = id => document.getElementById(id);
+  const node = (tag, text, cls) => {
+    const el = document.createElement(tag);
+    if (text && typeof text === 'object') reportLanguage(el, text);
+    else if (text) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  };
+  const nameOf = path => path?.replaceAll('\\','/').split('/').pop() || '';
+  const list = byId('npa-results'), status = byId('npa-status'), logBox = byId('event-console');
+  const logList = byId('processing-log'), sourceRows = new Map();
+  const media = matchMedia('(max-width:1280px)');
+  const experimentList = byId('experiment-panel').querySelector('.log');
+  const recordingEvents = new Map([...experimentList.querySelectorAll('[data-follow-target]')]
+    .map(item => [item.dataset.followTarget, item]));
+  const latestProcessing = new Map();
+  const visibleRows = new Set();
+  let currentRow = null;
+
+  function followItem(log, item) {
+    const previous = log.querySelector('[aria-current="true"]');
+    if (previous !== item) {
+      previous?.removeAttribute('aria-current');
+      item?.setAttribute('aria-current', 'true');
+    }
+    if (!item || !log.clientHeight) return;
+    const bounds = log.getBoundingClientRect(), at = item.getBoundingClientRect();
+    if (at.top < bounds.top || at.bottom > bounds.bottom) {
+      log.scrollTop += at.top - bounds.top - log.clientHeight / 3;
+    }
+  }
+  function followCurrent() {
+    if (!currentRow) return;
+    const recordId = currentRow.dataset.recordingId || currentRow.id;
+    const eventId = currentRow.matches('.trace-save') ? 'event-'+currentRow.id.slice(5) : latestProcessing.get(recordId);
+    followItem(experimentList, recordingEvents.get(recordId));
+    followItem(logList, eventId && byId(eventId));
+    byId('no-source-events').hidden = Boolean(eventId) || !currentRow.matches('.row.file');
+  }
+  // Record links land 66–80 px below the viewport top. Ignore the sliver
+  // of the preceding row above that point when choosing the active event.
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting && entry.target.isConnected) visibleRows.add(entry.target);
+      else visibleRows.delete(entry.target);
+    }
+    const first = [...visibleRows].filter(row => row.isConnected && row.getClientRects().length
+      && !row.closest('details.pip:not([open]),details.lnb-proc-pip:not([open])'))
+      .sort((a,b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+    if (!first || first === currentRow) return;
+    const wasProcessing = currentRow?.matches('.trace-save');
+    currentRow = first;
+    const processing = first.matches('.trace-save');
+    if (processing !== Boolean(wasProcessing) && !media.matches && byId('processing-panel').contains(logList)) {
+      setLog(processing ? 'processing' : 'experiment');
+    } else followCurrent();
+  }, {rootMargin:'-84px 0px 0px 0px'});
+  document.querySelectorAll('#tl .rows .row').forEach(row => observer.observe(row));
+  function positionLog() {
+    (media.matches ? byId('inline-events') : byId('rail-events')).append(logBox);
+    followCurrent();
+  }
+  positionLog();
+  media.addEventListener('change',positionLog);
+  const toggle = byId('show-processing-log');
+  // Notebook 1.6.1 installs its own inline host and toggle listeners.
+  const inline = inNotebook ? null : node('div', '', 'inline-processing');
+  if (inline) {
+    inline.id = 'inline-processing';
+    inline.hidden = true;
+    inline.setAttribute('role', 'region');
+    inline.setAttribute('aria-labelledby', toggle.id);
+    byId('proc').querySelector('.proc-heading').after(inline);
+    toggle.setAttribute('aria-controls', inline.id);
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.onclick = () => {
+      if (inline.hidden) setLog('experiment');
+      placeInline(inline.hidden);
+    };
+  }
+  function placeInline(open) {
+    if (!inline || open === !inline.hidden) return;
+    const scroll = logList.scrollTop;
+    inline.hidden = !open;
+    (open ? inline : byId('processing-panel')).append(logList);
+    logList.scrollTop = scroll;
+    toggle.setAttribute('aria-expanded', String(open));
+  }
+  function setLog(mode) {
+    if (mode === 'processing') placeInline(false);
+    for (const key of ['experiment','processing']) {
+      byId(key+'-panel').hidden = key !== mode;
+      byId(key+'-tab').setAttribute('aria-pressed', String(key === mode));
+    }
+    followCurrent();
+  }
+  for (const type of ['experiment','processing']) {
+    byId(type+'-tab').onclick = () => setLog(type);
+  }
+  function jumpToLog(id) {
+    setLog('processing');
+    const target = id && byId('event-'+id);
+    for (const item of logList.querySelectorAll('[aria-current]')) item.removeAttribute('aria-current');
+    if (target) {
+      const button=target.querySelector('button[aria-expanded=false]');
+      if(button) button.click();
+      target.setAttribute('aria-current','true'); target.focus({preventScroll:true}); target.scrollIntoView({block:'nearest'}); }
+    else logBox.scrollIntoView({block:'nearest'});
+  }
+  for (const row of document.querySelectorAll('details.pip .row.file')) {
+    sourceRows.set(row.dataset.origin,row);
+  }
+  const seed = JSON.parse(byId('trace-seed').textContent);
+  // The timestamp includes the offset of the machine which registered the event.
+  const dateTime = e => [e.time.slice(0,10),e.time.slice(11,19)];
+  const timeNode = (e, dayOnly=false) => {
+    const [day,clock] = dateTime(e), el = node('time',dayOnly ? clock : '', 'trace-time');
+    if (!dayOnly) el.append(node('span',day),node('strong',clock));
+    el.dateTime = e.time; el.title = day+' '+clock+' '+String(e.time).slice(19); return el;
+  };
+  function revealLink(path, event, role, index=0) {
+    const a = node('a', nameOf(path), 'finder-file');
+    const uri = new URL('lda-report-v1://reveal');
+    uri.searchParams.set('report',location.href.split('#')[0]); uri.searchParams.set('event',event.id);
+    uri.searchParams.set('role',role); uri.searchParams.set('index',index);
+    a.href = uri.href;
+    const hint = phrase('在文件夹中选中 '+nameOf(path), 'Show '+nameOf(path)+' in its folder');
+    reportLanguage(a, hint, 'title');
+    reportLanguage(a, hint, 'aria-label');
+    return a;
+  }
+  const anchor = (text,id,cls) => { const a = node('a',text,cls); a.href = '#'+id; return a; };
+  const logButton = (text,id) => {
+    const btn = node('button',text,'trace-link'); btn.type='button'; btn.onclick=()=>jumpToLog(id); return btn;
+  };
+  function jumpToEventLink(text,id) {
+    const a=anchor(text,'event-'+id,'trace-link');
+    a.addEventListener('click',event => {event.preventDefault();jumpToLog(id);}); return a;
+  }
+  const indexed = new Map();
+  let previous = '', pending = false;
+  function absorb(entries) {
+    for (const e of entries || []) {
+      if (!e?.id || typeof e.time!=='string' || !Number.isFinite(Date.parse(e.time)) || !Array.isArray(e.outputs)) continue;
+      const prior=indexed.get(e.id), merged={...prior,...e};
+      if (prior?.output_info && Array.isArray(e.output_info)) {
+        merged.output_info=e.outputs.map((path,i)=>{
+          const stored=prior.outputs[i]===path ? prior.output_info[i] : undefined;
+          const incoming=e.output_info[i];
+          const info={...stored,...incoming};
+          if (stored?.wave_style==='outline' && incoming?.wave_style!=='outline') {
+            info.wave_png=stored.wave_png;
+            info.wave_style=stored.wave_style;
+            info.wave_channels=stored.wave_channels;
+          }
+          return info;
+        });
+      }
+      indexed.set(e.id,merged);
+    }
+  }
+  function rowFor(origin) {
+    return sourceRows.get(origin);
+  }
+  const actions = new Map(Object.entries({
+    '保存 H5':'Save H5', '历史 H5':'Historical H5', '保存处理数据':'Save processed data', '载入数据':'Load data',
+    '直方图导出':'Export histogram', 'PSD 导出':'Export PSD', '事件检测':'Detect events',
+    '电平分析':'Analyze levels', '手动峰值导出':'Export manually selected peaks', 'I–V 拟合':'Fit I–V curve',
+    '状态标注':'Label states', '裁切':'Trim', '截取':'Trim', '低通滤波':'Low-pass filter',
+    '高通滤波':'High-pass filter', '组合滤波':'Combined filter', '工频谐波拟合':'Fit mains harmonics',
+    '基线校正':'Baseline correction', '陷波滤波':'Notch filter', '交流电去噪':'Remove AC noise'
+  }));
+  function actionText(e, detail = '') {
+    const zh = e.action === '保存处理数据' && e.outputs.every(p=>/\.h5$/i.test(p)) ? '保存 H5' : e.action || '';
+    const suffix = detail ? ' · '+detail : '';
+    return phrase(zh+suffix, (actions.get(zh) || zh)+suffix);
+  }
+  function buildIndex() {
+    const items=[...indexed.values()].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)
+      || a.time.localeCompare(b.time));
+    const byOutput=new Map(), byEvent=new Map();
+    for (const entry of items) {
+      const preceding = byEvent.get(entry.previous_event);
+      const parent = entry.input_save_id ? byEvent.get(entry.input_save_id) : (preceding ? preceding.inputParent : byOutput.get(entry.source));
+      const e={...entry, kind:entry.kind || 'save', inputParent:parent, preceding};
+      e.raw = preceding?.raw || parent?.raw || entry.origin || '';
+      e.rawRef = preceding?.rawRef || parent?.rawRef || e;
+      byEvent.set(e.id,e);
+      for (const path of e.outputs) byOutput.set(path,e);
+    }
+    return [...byEvent.values()];
+  }
+  const outputNotes = new Map();
+  const number = new Intl.NumberFormat('en-US',{maximumFractionDigits:2});
+  function fileFacts(info, path, english) {
+    if (info.directory) return english ? 'Folder' : '文件夹';
+    const values=[];
+    if (Number.isFinite(info.span_s)) {
+      const t=info.span_s;
+      values.push(t>0 && t<1 ? number.format(t*1000)+' ms' : number.format(t)+' s');
+    }
+    if (Number.isFinite(info.bytes)) {
+      const units=['B','kB','MB','GB','TB'];
+      let size=info.bytes, i=0;
+      while(size>=1000 && i<units.length-1) {size/=1000; i++;}
+      values.push(String(Number(size.toPrecision(3)))+' '+units[i]);
+    }
+    if (Number.isFinite(info.samples)) values.push(number.format(info.samples)+(english ? ' samples' : ' 点'));
+    if (info.rate_hz>0) values.push(info.rate_hz>=1000 ? number.format(info.rate_hz/1000)+' kHz' : number.format(info.rate_hz)+' Hz');
+    if (info.channels?.length) {
+      const names=info.channels.map(nameOf);
+      values.push((new Set(names).size===names.length ? names : info.channels).join(', '));
+    }
+    return values.join(' · ') || (path.match(/\.([a-z\d]+)$/i)?.[1].toUpperCase() || (english ? 'File' : '文件'));
+  }
+  function outputNote(event, index, path) {
+    const key='result.'+event.id+'.'+index+'.note';
+    if (outputNotes.has(key)) return outputNotes.get(key);
+    const box=node('details','','file-notes process-notes');
+    const sum=node('summary'); sum.append(node('span',phrase('分析备注','Analysis note')),node('span','','excerpt'));
+    const field=node('textarea'); field.rows=2; field.dataset.draft=key;
+    field.id='result-note-'+event.id+'-'+index;
+    reportLanguage(field,phrase(nameOf(path)+' 分析备注',nameOf(path)+' analysis note'),'aria-label');
+    reportLanguage(field,phrase('写下对这份结果的判断或下一步想法','Write an interpretation or next step for this result'),'placeholder');
+    box.append(sum,field);
+    window.ldaBindReportDraft(field);
+    outputNotes.set(key,box);
+    return box;
+  }
+  function outputFile(event, index, path) {
+    const info=event.output_info?.[index] || {};
+    const block=node('div','','output-file');
+    if (info.wave_png) {
+      const img=node('img','','result-wave');
+      img.width=150;img.height=44;
+      const labels=(info.wave_channels || []).join(', ');
+      reportLanguage(img,phrase(labels+' 波形包络',labels+' waveform envelope'),'alt');
+      reportLanguage(img,phrase(labels+' · 各通道独立纵轴',labels+' · Each channel has its own vertical scale'),'title');
+      img.src='data:image/png;base64,'+info.wave_png;block.append(img);
+    }
+    const label=node('div','','output-body');
+    label.append(revealLink(path,event,'output',index),node('div',phrase(fileFacts(info,path,false),fileFacts(info,path,true)),'output-facts'),outputNote(event,index,path));
+    block.append(label);return block;
+  }
+  function traceDetails(e) {
+    const detail=node('details','','trace-meta save-detail');
+    detail.append(node('summary',phrase('处理详情','Processing details')));
+    const box=node('div','','trace-detail-body');
+    if(e.preceding) {
+      const prior = actionText(e.preceding);
+      box.append(jumpToEventLink(phrase('上一步 · '+prior.zh,'Previous step · '+prior.en),e.preceding.id));
+    }
+    if(e.source && (e.source_rel || e.source) !== e.raw) {
+      const input=node('div');input.append(node('span',phrase('本次输入 ','Input for this step ')),revealLink(e.source,e,'input'));
+      if(e.inputParent) input.append(' · ',anchor(phrase('输入的保存记录','Input save record'),'save-'+e.inputParent.id,'trace-link'));
+      box.append(input);
+    }
+    if(e.parameters && Object.keys(e.parameters).length) {
+      const dl=node('dl','','trace-params');
+      for(const [key,value] of Object.entries(e.parameters)) dl.append(node('dt',key),node('dd',JSON.stringify(value)));
+      box.append(dl);
+    }
+    if(e.detail) box.append(node('div',e.detail));
+    if(e.note) box.append(node('div',e.note));
+    box.append(node('small', e.time), node('small',phrase('事件 ID '+e.id,'Event ID '+e.id)));
+    detail.append(box);return detail;
+  }
+  function renderResults(events) {
+    const groups=new Map(), saves=events.filter(e=>e.kind==='save');
+    for (const e of saves) {
+      const key=e.raw || e.source || e.id;
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(e);
+    }
+    for (const item of list.querySelectorAll('.trace-save')) {
+      observer.unobserve(item);
+      visibleRows.delete(item);
+    }
+    list.replaceChildren();
+    document.querySelectorAll('[data-npa-badge]').forEach(link=>{
+      link.closest('.row.file').classList.remove('has-analysis'); link.remove();
+    });
+    // Saves are chronological; Map keeps each source at its first save.
+    for (const group of groups.values()) {
+      const first=group[0], article=node('article','','source-group'), head=node('div','','source-head');
+      const row=first.raw && rowFor(first.raw);
+      if (row) head.append(node('span',row.dataset.pip,'source-pip'));
+      const name=node('strong','','source-name');
+      if (first.raw) name.append(revealLink(first.raw,first.rawRef,'origin'));
+      else if (first.source) name.append(revealLink(first.source,first,'input'));
+      else reportLanguage(name,phrase('来源文件未登记','Source file not registered'));
+      head.append(name,node('span',phrase(group.length+' 次保存',group.length+(group.length===1?' save':' saves')),'source-count'));
+      if (row) head.append(anchor(phrase('采集记录','Acquisition record'),row.id,'trace-link'));
+      article.append(head);
+      for (const e of group) {
+        const item=node('div','','trace-save'); item.id='save-'+e.id;
+        if (row) item.dataset.recordingId = row.id;
+        const body=node('div','','trace-files');
+        for (const [i,path] of e.outputs.entries()) body.append(outputFile(e,i,path));
+        body.append(traceDetails(e));
+        item.classList.toggle('has-note',[...body.querySelectorAll('.process-notes textarea')].some(el=>el.value.trim()));
+        const stamp=timeNode(e), action=node('span',actionText(e),'trace-action');
+        item.append(stamp,action,body,logButton(phrase('事件','Event'),e.id)); article.append(item);
+        observer.observe(item);
+      }
+      list.append(article);
+      if (row) {
+        row.classList.add('has-analysis');
+        let flags=row.querySelector('.flags');
+        if (!flags) { flags=node('div','','flags'); row.querySelector('.main').append(flags); }
+        const link=anchor(phrase('处理记录 · '+group.length,'Processing records · '+group.length),'save-'+first.id,'flag good');
+        link.dataset.npaBadge=''; flags.append(link);
+      }
+    }
+    const historical = Number(byId('proc').dataset.historyCount);
+    byId('npa-count').textContent=saves.length;
+    byId('proc-nav-count').textContent=saves.length;
+    const outputs = saves.reduce((n,e) => n + e.outputs.length, 0);
+    reportLanguage(byId('result-summary'),phrase(
+      groups.size+' 个来源 · '+saves.length+' 次保存 · '+outputs+' 个输出 · '+historical+' 条历史判读',
+      groups.size+' sources · '+saves.length+' saves · '+outputs+' outputs · '+historical+' historical classifications'));
+  }
+  function eventResult(e) {
+    const p = e.parameters || {};
+    if (Number.isFinite(p.start_time) && Number.isFinite(p.end_time)) {
+      return number.format(p.start_time)+'–'+number.format(p.end_time)+' s';
+    }
+    if (Number.isFinite(p.cutoff_hz)) {
+      const f = p.cutoff_hz;
+      return (f >= 1000 ? number.format(f/1000)+' kHz' : number.format(f)+' Hz');
+    }
+    const info = e.output_info?.[0];
+    if (info && Number.isFinite(info.span_s)) return number.format(info.span_s)+' s';
+    return Object.entries(p).filter(([,v]) => ['number','string','boolean'].includes(typeof v))
+      .slice(0,2).map(([k,v]) => k+'='+v).join(' · ');
+  }
+  function renderLog(events) {
+    const selected=logList.querySelector('[aria-current]')?.id;
+    const expanded=new Set([...logList.querySelectorAll('[aria-expanded="true"]')].map(a=>a.parentElement.id));
+    const focused = document.activeElement?.closest('.process-line')?.parentElement.id;
+    const scroll=logList.scrollTop;
+    logList.replaceChildren();
+    latestProcessing.clear();
+    const zone = document.documentElement.dataset.experimentZone;
+    const options = zone ? {timeZone:zone} : {};
+    const dayFormat = new Intl.DateTimeFormat('zh-CN', {...options, year:'numeric', month:'2-digit', day:'2-digit'});
+    const minute = new Intl.DateTimeFormat('en-GB', {...options, hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+    let day = '';
+    for (const e of [...events].reverse()) {
+      const instant = new Date(e.time);
+      const offsetDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(e.time);
+      const date = !zone && offsetDate ? e.time.slice(0,10) : dayFormat.format(instant);
+      if (date !== day) { logList.append(node('li', date, 'log-day')); day = date; }
+      const li=node('li','','process-event');li.id='event-'+e.id;li.tabIndex=-1;
+      const isSave=e.kind==='save';
+      const line=isSave ? anchor('','save-'+e.id,'process-line') : node('button','','process-line');
+      const row=e.raw && rowFor(e.raw);
+      if (row && !latestProcessing.has(row.id) && !(inNotebook && e.kind === 'load')) {
+        latestProcessing.set(row.id, li.id);
+      }
+      const source = nameOf(e.source || e.raw);
+      const files = isSave ? e.outputs.map(nameOf).join('、') : source;
+      const subject = e.kind === 'process' && e.note ? e.note : files;
+      const result = eventResult(e);
+      const body = node('span', '', 'lnb-event-body native-event-body');
+      if (subject) body.append(node('strong', subject, 'event-subject'));
+      body.append(node('span', actionText(e), 'lnb-event-action'));
+      const context = [result, row?.dataset.pip, source !== subject ? source : ''].filter(Boolean);
+      if (context.length) body.append(node('small', context.join(' · ')));
+      const clockNode=node('time',!zone && offsetDate ? e.time.slice(11,16) : minute.format(instant));
+      clockNode.dateTime=e.time;
+      clockNode.title=e.time;
+      line.title=[e.time, files, source !== files ? source : '', e.detail, e.note].filter(Boolean).join(' · ');
+      line.append(body, clockNode);
+      li.dataset.kind=e.kind; li.append(line);
+      if(!isSave) {
+        line.type='button';
+        const detail=traceDetails(e).lastElementChild;
+        if(row) detail.prepend(anchor(phrase('采集记录','Acquisition record'),row.id,'trace-link'));
+        detail.id='step-detail-'+e.id;
+        detail.hidden=!expanded.has(li.id);
+        line.setAttribute('aria-expanded',String(!detail.hidden));
+        line.setAttribute('aria-controls',detail.id);
+        line.onclick=()=>{detail.hidden=!detail.hidden;line.setAttribute('aria-expanded',String(!detail.hidden));};
+        li.append(detail);
+      }
+      if(li.id===selected) li.setAttribute('aria-current','true');
+      logList.append(li);
+    }
+    if (!events.length && !inNotebook) logList.append(node('li', phrase('暂无处理事件。','No processing events.'), 'log-empty'));
+    byId('proc-event-count').textContent=events.length;
+    if (focused) byId(focused)?.querySelector('.process-line')?.focus({preventScroll:true});
+    logList.scrollTop=scroll;
+    if (currentRow && !currentRow.isConnected) currentRow = byId(currentRow.id);
+    followCurrent();
+  }
+  function paint() {
+    const revision=JSON.stringify([...indexed.values()]);
+    if (revision===previous) return;
+    const opened=[...list.querySelectorAll('.save-detail[open]')].map(d=>d.closest('.trace-save').id);
+    const focus=document.activeElement;
+    const editing=focus?.matches('.process-notes textarea') ? [focus,focus.selectionStart,focus.selectionEnd] : null;
+    const events=buildIndex(); renderResults(events); renderLog(events);
+    for(const id of opened) {const d=byId(id)?.querySelector('.save-detail');if(d)d.open=true;}
+    if(editing && focus.isConnected) {focus.focus({preventScroll:true});focus.setSelectionRange(editing[1],editing[2]);}
+    previous=revision;
+  }
+  window.npaReportResults=(records,activity)=>{
+    if (!Array.isArray(records)) return;
+    absorb(records); absorb(activity); paint(); status.textContent='';
+  };
+  absorb(seed); paint();
+  if(location.hash.startsWith('#event-')) setLog('processing');
+  if(location.hash.startsWith('#event-') || location.hash.startsWith('#save-')) byId(location.hash.slice(1))?.scrollIntoView();
+  function sync() {
+    if (inNotebook || pending || location.protocol !== 'file:') return;
+    pending = true;
+    const script = document.createElement('script');
+    script.src = byId('processing-records-url').dataset.src+'?t='+Date.now();
+    script.onload = script.onerror = () => { pending=false; script.remove(); };
+    document.head.append(script);
+  }
+  const identity = JSON.parse(byId('report-location').textContent);
+  if (location.protocol === 'file:') {
+    const parts = location.pathname.split('/').map(decodeURIComponent);
+    const inPlace = parts.at(-2) === 'Reports' && parts.at(-3) === identity.folder;
+    for (const el of document.querySelectorAll('[data-detached-file]')) {
+      if (el.id === 'processing-records-url') el.dataset.src = inPlace ? 'Processing/results.js' : el.dataset.detachedFile;
+      else if (!inPlace) el.href = el.dataset.detachedFile;
+
+    }
+  }
+  const launch=byId('npa-launch');
+  if(launch && (inNotebook || (location.protocol==='file:' && /Mac/.test(navigator.platform)))){
+    launch.hidden=false; byId('npa-help').hidden=false;
+    const uri=new URL('lda-report-v1://open');
+    uri.searchParams.set('report',location.href.split('#')[0]); launch.href=uri.href;
+  }
+  byId('npa-sync').addEventListener('click',sync);
+  window.addEventListener('focus',sync);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();});
+  if(!inNotebook && location.protocol==='file:'){sync();setInterval(()=>{if(!document.hidden)sync();},10000);}
+})();
+for (const button of document.querySelectorAll('.filters button')) {
+  button.onclick = () => {
+    for (const other of document.querySelectorAll('.filters button')) other.classList.toggle('on',other===button);
+    const f=button.dataset.f;
+    for(const row of document.querySelectorAll('.rows .row')){
+      row.classList.toggle('hidden',!(f==='全部'||row.dataset.type===f||(f==='HL' && row.classList.contains('hl'))||(f==='FLAG' && row.dataset.verify==='true')||(f==='有备注' && row.classList.contains('has-note'))||(f==='已处理' && row.classList.contains('has-analysis'))));
+      if(f!=='全部'&&!row.classList.contains('hidden')) row.closest('details').open=true;
+    }
+  };
+}
+
+let closedForPrint = [];
+window.addEventListener('beforeprint', () => {
+  closedForPrint = [...document.querySelectorAll('details.pip:not([open]), details.file-notes:not([open])')];
+  closedForPrint.forEach(el => { el.open = true; });
+});
+window.addEventListener('afterprint', () => {
+  closedForPrint.forEach(el => { el.open = false; });
+  closedForPrint = [];
+});
+</script></body></html>

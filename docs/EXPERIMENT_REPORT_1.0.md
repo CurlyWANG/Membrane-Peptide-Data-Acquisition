@@ -136,3 +136,46 @@ python -m pytest -q tests/test_experiment_report.py
 node tests/report_interactions.cjs "<实验名> Report.html"
 node --experimental-strip-types tests/report_notebook.mjs "<Notebook>/app" "旧报告.html" "<实验名> Report.html"
 ```
+
+<a id="recording-conditions"></a>
+
+## 六、报告格式 1.0 的增补修订 1.1
+
+LDA 4.2.0-alpha.13 起增加 `<script type="application/json" id="recording-conditions">`。这是 **1.0 格式的增补修订**。Notebook 的 `isFormalLdaReport` 和 LDA 的 `file_action.py` 按 `data-lda-report="1.0"` 识别正式报告，HTML 属性保持 "1.0"。新块内 `report_revision` 为 "1.1"。保留原六块和同内容的 `experiment.html`。读取方检查块是否存在及其 `format`，忽略未知字段。仅增加字段时不变更 format。缺少的值用 null，清单为空用 []。所有文字按 JSON 解码。
+
+| 路径 | 含义 |
+| --- | --- |
+| format、report_revision、generated_by | `lda-report-conditions/1`、`1.1`、导出时的 LDA 版本 |
+| experiment.id、metadata | 实验标识、原始 experiment.json 对象，不包含报告推断或校订 |
+| pipettes[] | label、number、folder 分别为行标签、管号和目录名。experiment_id、metadata 来自 pipette.json 的 experiment_id、pipette |
+| events[] | 各管 events.jsonl 按读取顺序、按现有 ID 规则去重，保留全部字段（包括 id、wall_time、sample_index、type、description、cell、previous_um、position_um 和扩展字段）。增加 pipette_label 和 recording_origin，后者按 recording 相对该管目录解析，没有关联时为 null。含现场文件备注，note_kind 为 analysis 的备注仍在 trace-seed |
+| recordings[] | 每个录制行一项，见下表 |
+
+| 录制字段 | 取值与使用 |
+| --- | --- |
+| origin、id、pipette、pipette_folder、filename | 报告内以 origin 为主键，即相对实验根的 POSIX 路径，对应行 data-origin。id、pipette 分别等于行 id、data-pip。另给管目录名和文件名 |
+| file_sequence、key_status、created | 文件名起首至少四位连续数字转整数。同管目录中唯一为 ok，缺号为 missing，重号各项均为 duplicate。created 取 TDMS 根属性 |
+| start_time、session_start_sample、session_end_sample | 根属性 start_time_estimate、start_sample、end_sample。后两者为监测会话坐标，结束点不含 |
+| sample_rate、n_samples | 根属性采样率（S/s）、所选 Raw 通道共同可读行数，旧文件取所选通道共同长度 |
+| trial、trial_label、protocol | 根属性 trial_type、trial_label、protocol_name。旧文件可取 15_Trial Type |
+| simulated、app_version、schema、recording_mode、series_id、series_file、file_status、integrity | 同名 TDMS 根属性，app_version 为写文件时的版本 |
+| source、metadata、recorded、legacy_header | tdms 的 metadata 是完整 metadata_json 对象，含 media、acquisition、amplifier、custom 等。recorded 按字母排序，对象组列 group.key，其余列顶层键，空字符串也列入。legacy-tdms 保留原报告提取的头字段。legacy-tdms 和 unreadable 的 metadata 为 null，recorded 为 [] |
+| command_channel、command_range_mv、has_gaps | Command 通道名、全部有限指令的 [最小值, 最大值]（mV）、gaps_json 是否非空 |
+| protocol_bounds、segments、iv_fit | 协议边界来源、覆盖文件的段清单、IV 结果，见下文 |
+
+跨报告用 pipette.json 的 experiment_id 加 Pipette 编号识别文件夹，再用 file_sequence 识别录制。检查 key_status，缺号或重号时用 created 加 session_start_sample，证据不足时保留歧义。同一次监测会话内，录制与 events[].sample_index 可按会话坐标排序。跨会话坐标会从 0 重新开始，只能按 start_time 和 wall_time 排序。条件以录制自己的 metadata 为准，文件夹后缀可能仍是第一次的条件。
+
+### 电压段
+
+每段有从 0 开始的 index、文件内存储行号的半开区间 [start_sample, end_sample)，连续覆盖 [0, n_samples)，与 NPA 的行号一致。duration_s 为行数除以采样率，无根采样率时可用所选通道一致的正 wf_increment，未知时为 null。缺口不插行。
+
+- basis 为 command 时，选 Command 组首个 role 为 Command（忽略大小写，缺省 Command）、单位 mV 的通道。按百万行分块读经 calibration_json 换算的物理值。连续非有限值为 unknown。有限值与本段首值相差不超过 0.01 mV 视为同一平台，容差用于吸收 DAQ 浮点误差。达到 2 个样本且至少 20 ms 为 hold，command_mv 取带符号中位数，舍入至 0.001 mV。相邻短平台合成 sweep，仅 sweep 给 min_mv、max_mv。其他类型的对应数值为 null。
+- IV、EP 同 run_id 的 protocol_start 至 protocol_end 或 protocol_aborted 为 sweep，非有限区间仍保留 unknown，前后独立切段。protocol_bounds 为 markers 时，使用 file_sample，遇缺口扣除其前已缺失的行数。缺口按 [会话起点, 缺失数] 解释，核对区间顺序、重叠和已知会话跨度。落入缺口、坐标冲突或无成对标记时，尝试由连续有限 Command 的变化推断（detected）。两端有稳定基线时取中间变化区，单次阶跃保留两侧电平。无法确定时为 null。
+- 仅 4.2.0-alpha.9 起，对非首段 hold 的起点检查同通道 output_change。换算后相差不超过 2 行，value 与 command_mv 相差不超过 0.01 mV 时 markers_agree 为 true，否则 false。value 已是通道物理单位 mV。其他段、老版本及无法识别的版本写 null。此核对不移动边界。
+- 旧格式或无 Command 时只给一段 unknown，basis 为 none，不从测量电压推断。unreadable 的 n_samples 为 null，segments 为 []。
+
+### IV 结果
+
+只对 IV 给 iv_fit，沿用报告的电阻估计。status 为 ok 时 reason 为 null，resistance_ohm 以 Ω 计。method 为 linear 时 r2、points 和 v_min_mv、v_max_mv 来自去掉端点后实际参与拟合的窗口中位数。final_step 给末阶跃估计窗口的电压范围、delta_v_mv 和 delta_i_pa。无关字段为 null。status 为 failed 时仅用 reason 说明失败分支，如 gaps、missing current、current saturated 或 no command step in view。此块不判定裸管或成膜状态。
+
+[合成报告与逐项说明](../tests/fixtures/report-conditions-v1/README.md)可供读取方回归。

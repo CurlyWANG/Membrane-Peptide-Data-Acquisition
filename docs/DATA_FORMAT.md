@@ -35,6 +35,8 @@ Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored 
 | sync_method, sync_status | how AI/AO alignment is achieved; `simulated`, `unverified` or `verified` |
 | gaps_json, issues, stop_reason | data-integrity details |
 
+报告导出时将 metadata_json、由 markers_json 和 Command 得出的分段及现场事件写入 [recording-conditions](EXPERIMENT_REPORT_1.0.md#recording-conditions)。这是 **1.0 格式的增补修订**，HTML 的 `data-lda-report="1.0"` 保持不变，块内 `report_revision` 为 "1.1"。同一次监测会话中可按 session_start_sample、session_end_sample 与事件 sample_index 排序。跨会话坐标会从 0 重新开始，只能按 start_time 和 wall_time 排序。段内下标为存储行号。
+
 ### Interpreting AO markers and Command
 
 From 4.2.0-alpha.9, the engine publishes output changes and protocol boundaries after the driver accepts the entire block. A short write can confirm a prefix without producing these markers. For multiple manual requests on one channel before the block is generated, only the last request that takes effect has an `output_change`. A protocol can supersede a pending manual request.
