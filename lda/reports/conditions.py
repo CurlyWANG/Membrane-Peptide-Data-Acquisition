@@ -36,8 +36,11 @@ def recorded_keys(metadata):
     return sorted(keys)
 
 
-def recording_snapshot(item, rec=None, channels=()):
-    props = rec.props if rec else {}
+# The fallback must work even when the structured fit builder itself failed.
+_UNREADABLE_IV = iv_result("unreadable")
+
+
+def unreadable_snapshot(props):
     fields = ("created", "sample_rate", "trial_label", "simulated", "app_version", "schema",
               "recording_mode", "series_id", "series_file", "file_status", "integrity")
     data = {key: props.get(key) for key in fields}
@@ -46,10 +49,15 @@ def recording_snapshot(item, rec=None, channels=()):
                 protocol=props.get("protocol_name"), source="unreadable", metadata=None, recorded=[],
                 legacy_header=None, command_channel=None, command_range_mv=None, protocol_bounds=None,
                 has_gaps=False, n_samples=None, segments=[], iv_fit=None)
-    if not rec:
-        if item["trial"] == "IV":
-            data["iv_fit"] = iv_result("unreadable")
-        return data
+    if data["trial"] is None:
+        data["trial"] = props.get("15_Trial Type")
+    if data["trial"] == "IV":
+        data["iv_fit"] = _UNREADABLE_IV.copy()
+    return data
+
+
+def recording_snapshot(item, rec, channels):
+    data = unreadable_snapshot(rec.props)
     gaps = rec.json_prop("gaps_json", [])
     n = min((c.length for c in channels), default=0)
     data.update(n_samples=n, has_gaps=bool(gaps))
@@ -61,22 +69,24 @@ def recording_snapshot(item, rec=None, channels=()):
         command = command_channel(rec)
         data.update(source="tdms", command_channel=command.name if command else None)
     else:
-        data.update(source="legacy-tdms", legacy_header=item["header"], trial=props.get("15_Trial Type"))
+        data.update(source="legacy-tdms", legacy_header=item["header"])
     if data["trial"] == "IV":
         if gaps:
             data["iv_fit"] = iv_result("gaps")
         elif not rec.is_lda:
             data["iv_fit"] = iv_result("legacy recording")
         else:
-            reason = props.get("integrity")
-            data["iv_fit"] = item.get("iv_fit") or iv_result(rec.status if reason in (None, "", "ok") else reason)
+            reason = rec.props.get("integrity")
+            fit = item.get("iv_fit")
+            data["iv_fit"] = fit() if fit else iv_result(rec.status if reason in (None, "", "ok") else reason)
     rate = data["sample_rate"]
     if not rate and channels:
         inc = channels[0].props.get("wf_increment")
         if inc and inc > 0 and all(c.props.get("wf_increment") == inc for c in channels):
             rate = 1 / inc
-    data.update(segment_command(rec, command, n, rate if rate and rate > 0 else None, gaps,
-                                data["trial"] in ("IV", "EP")))
+    if rate is not None and (not math.isfinite(rate) or rate <= 0):
+        rate = None
+    data.update(segment_command(rec, command, n, rate, gaps, data["trial"] in ("IV", "EP")))
     return data
 
 

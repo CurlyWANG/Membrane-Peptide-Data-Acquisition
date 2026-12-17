@@ -30,13 +30,15 @@ def iv_result(reason=None, **values):
 
 
 def iv_estimate(rec, command, current):
-    """Fit a single unsaturated linear sweep or measure the final steady step."""
+    """Return the display estimate and defer JSON construction to the guarded snapshot."""
     if not command or not command.length:
-        return None, iv_result("missing command")
+        return None, lambda: iv_result("missing command")
     if not current:
-        return None, iv_result("missing current")
+        return None, lambda: iv_result("missing current")
+    if not math.isfinite(current.rate):
+        return None, lambda: iv_result("unknown sample rate")
     if current.unit != "pA" or current.rate != command.rate:
-        return None, iv_result("incompatible channels")
+        return None, lambda: iv_result("incompatible channels")
     length = min(current.length, command.length)
     begin = 0
     starts = [m for m in rec.markers if m.get("kind") == "protocol_start" and isinstance(m.get("sample"), int)]
@@ -50,7 +52,7 @@ def iv_estimate(rec, command, current):
     span = length - begin
     limit = float(current.props.get("hw_range", 0) or 0)
     if span < 8 or limit <= 0:
-        return None, iv_result("too few samples" if span < 8 else "missing hardware range")
+        return None, lambda: iv_result("too few samples" if span < 8 else "missing hardware range")
     # Sample short windows across the trace, bounding memory even for long manual IVs.
     width = min(256, max(1, span // 64))
     starts = np.linspace(begin, length-width, min(64, span//width), dtype=int)
@@ -73,8 +75,9 @@ def iv_estimate(rec, command, current):
             r2 = np.corrcoef(v, i)[0, 1] ** 2
             if slope > 0 and r2 >= .98:
                 display = ohms(1 / slope), Phrase("I–V 线性拟合", "Linear I–V fit")
-                return display, iv_result(method="linear", resistance_ohm=float(1e9 / slope),
-                                          r2=float(r2), points=len(v), v_min_mv=float(v.min()), v_max_mv=float(v.max()))
+                return display, lambda: iv_result(
+                    method="linear", resistance_ohm=float(1e9 / slope), r2=float(r2), points=len(v),
+                    v_min_mv=float(v.min()), v_max_mv=float(v.max()))
     start = max(begin, length-int(1.5*current.rate))
     v = rec.read(command, start, length)
     raw = rec.read(current, start, length, physical=False)
@@ -83,16 +86,17 @@ def iv_estimate(rec, command, current):
                                saturated=bool(np.any(abs(raw) >= .999*limit)))
         if step.valid and math.isfinite(step.resistance_gohm) and step.resistance_gohm > 0:
             display = ohms(step.resistance_gohm), Phrase("末阶跃估计", "Final step estimate")
-            return display, iv_result(method="final_step", resistance_ohm=step.resistance_gohm * 1e9,
-                                      delta_v_mv=step.delta_v, delta_i_pa=step.delta_i,
-                                      v_min_mv=float(v.min()), v_max_mv=float(v.max()))
-        return None, iv_result(step.reason or "invalid resistance")
-    return None, iv_result("nonfinite samples")
+            return display, lambda: iv_result(
+                method="final_step", resistance_ohm=step.resistance_gohm * 1e9,
+                delta_v_mv=step.delta_v, delta_i_pa=step.delta_i,
+                v_min_mv=float(v.min()), v_max_mv=float(v.max()))
+        return None, lambda: iv_result(step.reason or "invalid resistance")
+    return None, lambda: iv_result("nonfinite samples")
 
 
 def ep_threshold(rec, command, current):
     """Summarize a unipolar recorded staircase using the reference report's 1 nA criterion."""
-    if current.unit != "pA" or current.rate != command.rate or current.rate <= 0:
+    if current.unit != "pA" or current.rate != command.rate or not math.isfinite(current.rate) or current.rate <= 0:
         return None
     limit = float(current.props.get("hw_range", 0) or 0)
     length = min(command.length, current.length)
@@ -165,7 +169,7 @@ def collect_recording(rec, item, by_role):
     voltage = by_role.get("voltage")
     for mark in rec.markers:
         sample = mark.get("sample")
-        if not isinstance(sample, int) or rec.rate <= 0:
+        if not isinstance(sample, int) or not math.isfinite(rec.rate) or rec.rate <= 0:
             continue
         idx = sample - rec.start_sample
         if not 0 <= idx < round(item["duration"] * rec.rate):

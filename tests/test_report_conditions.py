@@ -9,11 +9,10 @@ import numpy as np
 from nptdms import ChannelObject, RootObject, TdmsWriter
 import pytest
 
-from lda import __version__
 from lda.reports import segments
 from lda.reports.experiment import generate_report
 from lda.storage.tdms_reader import RecordingFile
-from tools.dev.report_conditions import DEST, NAME, PIP, build, extract, protocol, write_tdms
+from tools.dev.report_conditions import DEST, NAME, PIP, VERSION, build, extract, protocol, write_tdms
 
 
 def exported(tmp_path, volts, **kwargs):
@@ -58,7 +57,7 @@ def test_portable_fixture_and_original_six_blocks(fixture_page):
 
 def test_recording_keys_and_snapshots(fixture_page):
     data = extract(fixture_page)
-    assert (data["format"], data["report_revision"], data["generated_by"]) == ("lda-report-conditions/1", "1.1", __version__)
+    assert (data["format"], data["report_revision"], data["generated_by"]) == ("lda-report-conditions/1", "1.1", VERSION)
     assert data["experiment"] == {"id": NAME, "metadata": {"experiment": {"id": NAME, "date": "2026-12-10"}}}
     assert data["pipettes"] == [dict(label="P01", number=1, folder=PIP, experiment_id=NAME,
                                     metadata=dict(number=1, program="Sim"))]
@@ -148,6 +147,7 @@ def test_inconsistent_gap_coordinates_use_detected_region(tmp_path):
     row = exported(tmp_path, np.repeat([0., 10., 30., 0.], 50), trial="IV", start=1000,
                    gaps=[[1020, 20]], end_sample=1200, markers=protocol(1000, 80, 180))
     assert row["protocol_bounds"] == "detected" and intervals(row)[1] == ("sweep", 50, 150)
+    assert row["segments"][-1]["markers_agree"] is None
 
 
 def test_chunk_boundaries_and_median(tmp_path, monkeypatch):
@@ -206,3 +206,135 @@ def test_markerless_iv_with_one_noisy_hold_has_no_detectable_protocol(tmp_path):
     row = exported(tmp_path, np.r_[0., np.tile([.009, -.009], 80)], trial="IV")
     assert row["protocol_bounds"] is None
     assert intervals(row) == [("hold", 0, 161)]
+
+
+def test_fixture_version_does_not_follow_application_version(tmp_path, monkeypatch):
+    monkeypatch.setattr("lda.reports.conditions.__version__", "9.9.9")
+    build(tmp_path)
+    for name in ("report.html", "recording-conditions.json"):
+        assert (tmp_path/name).read_bytes() == (DEST/name).read_bytes()
+    root = tmp_path / "normal"
+    root.mkdir()
+    (root / "experiment.json").write_text("{}")
+    assert extract(generate_report(root).read_text(encoding="utf-8"))["generated_by"] == "9.9.9"
+
+
+def test_segmented_tail_gap_leaves_earlier_markers_usable(tmp_path):
+    marks = protocol(1000, 50, 100)
+    marks.append(dict(kind="output_change", channel="ao0", value=12., sample=1150, file_sample=150))
+    row = exported(tmp_path, np.repeat([0., 50., 0., 12.], 50), trial="EP", start=1000, markers=marks,
+                   gaps=[[1200, 30]], end_sample=1200, recording_mode="segmented")
+    assert row["has_gaps"] and row["protocol_bounds"] == "markers"
+    assert intervals(row)[1] == ("sweep", 50, 100)
+    assert row["segments"][-1]["markers_agree"] is True
+
+
+@pytest.mark.parametrize("aborted", [False, True])
+def test_exclusive_end_at_gap_start_and_physical_final_value(tmp_path, aborted):
+    marks = protocol(1000, 60, 110, aborted)
+    marks[-1]["final_value"] = -30.
+    row = exported(tmp_path, np.repeat([0., 1., -.3], 50), trial="EP", start=1000, markers=marks,
+                   gaps=[[1010, 10], [1110, 30]], calibration_json=json.dumps([[None, {"ao0": [100., 0.]}]]))
+    assert row["protocol_bounds"] == "markers"
+    assert intervals(row) == [("hold", 0, 50), ("sweep", 50, 100), ("hold", 100, 150)]
+    assert row["segments"][-1]["markers_agree"] is True
+
+
+@pytest.mark.parametrize("offset, value, expected", [(2, 1.01, True), (3, 1, False), (0, 1.011, False),
+                                                     (0, True, False)])
+def test_final_value_tolerances_in_manual_recording(tmp_path, offset, value, expected):
+    marks = [dict(kind="protocol_end", file_sample=50+offset, final_value=value, run_id="sim")]
+    row = exported(tmp_path, np.repeat([2., 1.], 50), markers=marks)
+    assert row["segments"][1]["markers_agree"] is expected
+
+
+def test_boolean_is_not_an_output_voltage(tmp_path):
+    marks = [dict(kind="output_change", channel="ao0", file_sample=50, value=True)]
+    row = exported(tmp_path, np.repeat([2., 1.], 50), markers=marks)
+    assert row["segments"][1]["markers_agree"] is False
+
+
+@pytest.mark.parametrize("gap, marker", [
+    ([[1010, 10]], dict(file_sample=60, sample=1050)),
+    ([[1050, 10]], dict(file_sample=50, sample=1050)),
+    ([[1010, 10], [1015, 10]], dict(file_sample=70, sample=1070)),
+])
+def test_unmappable_changes_are_unknown(tmp_path, gap, marker):
+    marks = [dict(kind="output_change", channel="ao0", value=1, **marker)]
+    row = exported(tmp_path, np.repeat([2., 1.], 50), start=1000, gaps=gap, markers=marks)
+    assert row["segments"][1]["markers_agree"] is None
+
+
+@pytest.mark.parametrize("target", ["conditions.segment_command", "experiment.recording_snapshot",
+                                     "observations.iv_result"])
+def test_new_evidence_failure_does_not_change_page_or_lose_root(tmp_path, monkeypatch, target):
+    folder = tmp_path / "Pipette-01"
+    folder.mkdir()
+    write_tdms(folder/"0007-IV.tdms", np.repeat([0., 20.], 100), trial="IV", start=500)
+    write_tdms(folder/"0007-DT.tdms", np.zeros(50), start=100)
+    before = generate_report(tmp_path).read_text(encoding="utf-8")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("simulated evidence failure")
+
+    monkeypatch.setattr("lda.reports." + target, fail)
+    after = generate_report(tmp_path).read_text(encoding="utf-8")
+    block = r'<script type="application/json" id="recording-conditions">[^<]*</script>'
+    assert re.sub(block, "", before) == re.sub(block, "", after)
+    rows = {r["trial"]: r for r in extract(after)["recordings"]}
+    iv = rows["IV"]
+    assert iv["source"] == "unreadable" and iv["n_samples"] is None and iv["segments"] == []
+    assert iv["created"] == iv["start_time"] == "2026-12-10T12:00:00+00:00"
+    assert (iv["session_start_sample"], iv["session_end_sample"]) == (500, 700)
+    assert iv["file_sequence"] == 7 and iv["key_status"] == "duplicate"
+    assert iv["iv_fit"]["status"] == "failed" and iv["iv_fit"]["reason"] == "unreadable"
+    assert rows["DT"]["iv_fit"] is None
+    if target == "observations.iv_result":
+        assert rows["DT"]["source"] == "tdms"
+
+
+def test_failed_waveform_keeps_already_opened_root(tmp_path, monkeypatch):
+    def fail(*args):
+        raise ValueError("synthetic waveform read failure")
+
+    monkeypatch.setattr("lda.reports.experiment.waveform", fail)
+    row = exported(tmp_path, np.ones(100), start=20, trial="IV")
+    assert row["source"] == "unreadable" and row["session_start_sample"] == 20
+    assert row["trial"] == "IV" and row["iv_fit"]["reason"] == "unreadable"
+
+
+@pytest.mark.parametrize("with_command", [False, True])
+def test_zero_stored_rows_have_no_segments(tmp_path, with_command):
+    folder = tmp_path / "Pipette-01"
+    folder.mkdir()
+    objects = [RootObject(dict(schema="LDA-Studio/1", file_status="completed")),
+               ChannelObject("Raw", "Current", np.array([], dtype=float))]
+    if with_command:
+        objects.append(ChannelObject("Command", "Bias", np.array([], dtype=float), dict(physical_unit="mV")))
+    with TdmsWriter(folder/"0001.tdms") as writer:
+        writer.write_segment(objects)
+    row = extract(generate_report(tmp_path).read_text(encoding="utf-8"))["recordings"][0]
+    assert row["source"] == "tdms" and row["n_samples"] == 0 and row["segments"] == []
+
+
+@pytest.mark.parametrize("rate", [np.inf, -np.inf, np.nan])
+def test_unknown_rate_uses_two_sample_minimum(tmp_path, rate):
+    row = exported(tmp_path, np.repeat([0., 10., 20., 30.], [2, 1, 1, 2]), rate=rate,
+                   metadata={"custom": {"a": np.inf, "b": np.nan}})
+    assert row["sample_rate"] is None and row["metadata"]["custom"] == {"a": None, "b": None}
+    assert intervals(row) == [("hold", 0, 2), ("sweep", 2, 4), ("hold", 4, 6)]
+    assert all(s["duration_s"] is None for s in row["segments"])
+
+
+def test_mappable_match_survives_another_rejected_change(tmp_path):
+    marks = [dict(kind="output_change", channel="ao0", file_sample=pos, value=value)
+             for pos, value in [(10, 1), (60, 2)]]
+    row = exported(tmp_path, np.repeat([0., 2., 3.], 50), start=1000, gaps=[[1010, 10]], markers=marks)
+    assert [seg["markers_agree"] for seg in row["segments"]] == [None, True, None]
+
+
+def test_protocol_on_another_output_cannot_confirm_command(tmp_path):
+    marks = [dict(kind="protocol_end", file_sample=50, final_value=1., run_id="other")]
+    row = exported(tmp_path, np.repeat([0., 1.], 50), markers=marks,
+                   protocols_json=json.dumps([dict(run_id="other", output_channel="ao1")]))
+    assert row["segments"][1]["markers_agree"] is False

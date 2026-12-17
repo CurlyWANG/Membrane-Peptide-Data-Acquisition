@@ -30,7 +30,7 @@ from .legacy import inspect_legacy, tiff_photo
 from .file_action import report_json
 from .language import Phrase, h, ui
 from .layout import render_page
-from .conditions import append_folder, json_values, new_payload, recording_snapshot
+from .conditions import append_folder, json_values, new_payload, recording_snapshot, unreadable_snapshot
 
 
 _publish_lock = threading.Lock()
@@ -123,20 +123,32 @@ def waveform(rec, channels):
             f'<title>{label}</title>{"".join(paths)}</svg>'), descriptions
 
 
+def collect_snapshot(item, rec, channels):
+    # Optional machine-readable evidence must never alter the display or its issues.
+    try:
+        item["snapshot"] = recording_snapshot(item, rec, channels)
+    except Exception:
+        item["snapshot"] = unreadable_snapshot(rec.props)
+    finally:
+        item.pop("iv_fit", None)  # release any retained estimator window
+
+
 def recording(path, output, root, indices, issues, note, correction, zone):
     origin = Path(os.path.relpath(path, root)).as_posix()
     item = dict(id="f-"+stable_id(origin), origin=origin, filename=path.name, link=link(path, output),
                 note=note or "", trial="", stamp="", meta=[], spark="", cells=set(), lipid="", sim=None, metrics=[], estimate="")
+    props = {}
     try:
         # Opening the main stream explicitly bypasses empty or stale NI sidecar indexes.
         with path.open("rb") as stream, RecordingFile(path, stream=stream) as rec:
+            props = rec.props
             if not rec.channels and not rec.is_lda:
                 raise ValueError("No readable numeric TDMS channels")
             if not rec.is_lda:
                 item["meta"].append(f"{path.stat().st_size/1e6:.3g} MB")
                 channels = inspect_legacy(rec, item, note, correction, zone, issues)
                 item["spark"], item["metrics"] = waveform(rec, channels)
-                item["snapshot"] = recording_snapshot(item, rec, channels)
+                collect_snapshot(item, rec, channels)
                 return item
             md = rec.json_prop("metadata_json", {}) or {}
             media = md.get("media") or {}
@@ -149,7 +161,8 @@ def recording(path, output, root, indices, issues, note, correction, zone):
             item["cells"].update(str(m["label"]) for m in rec.markers if m.get("kind")=="cell" and m.get("label"))
             item.update(lipid=(md.get("lipid") or {}).get("type", ""), sim=rec.simulated if rec.is_lda else None,
                         trial=str(rec.props.get("trial_type") or ""), stamp=str(rec.props.get("start_time_estimate") or ""))
-            channels = [c for c in rec.channels if c.group=="Raw" and c.length and c.rate>0]
+            raw = [c for c in rec.channels if c.group == "Raw" and c.length]
+            channels = [c for c in raw if c.rate > 0]
             duration = max((c.length/c.rate for c in channels), default=0)
             item["duration"] = duration
             item["meta"] = [f"{duration:.3g} s", f"{path.stat().st_size/1e6:.3g} MB"]
@@ -168,11 +181,12 @@ def recording(path, output, root, indices, issues, note, correction, zone):
             else:
                 issues.append(f"{path.name} · {rec.status} {integrity} {rec.props.get('issues', '')}".strip())
                 item["meta"].append(rec.status)
-            item["snapshot"] = recording_snapshot(item, rec, selected)
+            # Invalid rates can hide otherwise readable rows from the display.
+            collect_snapshot(item, rec, selected or raw[:2])
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, IndexError, EOFError, struct.error) as exc:
         issues.append(Phrase(f"{path.name} · 无法读取录制 · {exc}",
                              f"{path.name} · Could not read recording · {exc}"))
-        item["snapshot"] = recording_snapshot(item)
+        item["snapshot"] = unreadable_snapshot(props)
         item["meta"].append(Phrase("无法读取录制", "Could not read recording"))
     return item
 

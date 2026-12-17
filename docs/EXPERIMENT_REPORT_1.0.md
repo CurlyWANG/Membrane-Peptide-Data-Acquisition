@@ -141,7 +141,7 @@ node --experimental-strip-types tests/report_notebook.mjs "<Notebook>/app" "旧�
 
 ## 六、报告格式 1.0 的增补修订 1.1
 
-LDA 4.2.0-alpha.13 起增加 `<script type="application/json" id="recording-conditions">`。这是 **1.0 格式的增补修订**。Notebook 的 `isFormalLdaReport` 和 LDA 的 `file_action.py` 按 `data-lda-report="1.0"` 识别正式报告，HTML 属性保持 "1.0"。新块内 `report_revision` 为 "1.1"。保留原六块和同内容的 `experiment.html`。读取方检查块是否存在及其 `format`，忽略未知字段。仅增加字段时不变更 format。缺少的值用 null，清单为空用 []。所有文字按 JSON 解码。
+LDA 4.2.0-alpha.13 起增加 `<script type="application/json" id="recording-conditions">`。这是 **1.0 格式的增补修订**。Notebook 的 `isFormalLdaReport` 和 LDA 的 `file_action.py` 按 `data-lda-report="1.0"` 识别正式报告，HTML 属性保持 "1.0"。新块内 `report_revision` 为 "1.1"。保留原六块和同内容的 `experiment.html`。读取方检查块是否存在及其 `format`，忽略未知字段。仅增加字段时不变更 format。缺少的值用 null，清单为空用 []。所有文字按 JSON 解码。metadata 里的 NaN、Infinity 和 −Infinity 输出为 null，键仍保留。
 
 | 路径 | 含义 |
 | --- | --- |
@@ -167,15 +167,25 @@ LDA 4.2.0-alpha.13 起增加 `<script type="application/json" id="recording-cond
 
 ### 电压段
 
-每段有从 0 开始的 index、文件内存储行号的半开区间 [start_sample, end_sample)，连续覆盖 [0, n_samples)，与 NPA 的行号一致。duration_s 为行数除以采样率，无根采样率时可用所选通道一致的正 wf_increment，未知时为 null。缺口不插行。
+每段有从 0 开始的 index、文件内存储行号的半开区间 [start_sample, end_sample)，连续覆盖 [0, n_samples)，与 NPA 的行号一致。duration_s 为行数除以采样率，无根采样率时可用所选通道一致的正 wf_increment，未知时为 null。缺口不插行。n_samples 为 0 时 segments 为 []，不产生空段。根采样率为非有限值时按未知处理，sample_rate 和 duration_s 均为 null。采样率未知时无法应用 20 ms 门槛，只要求平台至少 2 个样本，单样本平台按短段处理。
 
 - basis 为 command 时，选 Command 组首个 role 为 Command（忽略大小写，缺省 Command）、单位 mV 的通道。按百万行分块读经 calibration_json 换算的物理值。连续非有限值为 unknown。有限值与本段首值相差不超过 0.01 mV 视为同一平台，容差用于吸收 DAQ 浮点误差。达到 2 个样本且至少 20 ms 为 hold，command_mv 取带符号中位数，舍入至 0.001 mV。相邻短平台合成 sweep，仅 sweep 给 min_mv、max_mv。其他类型的对应数值为 null。
-- IV、EP 同 run_id 的 protocol_start 至 protocol_end 或 protocol_aborted 为 sweep，非有限区间仍保留 unknown，前后独立切段。protocol_bounds 为 markers 时，使用 file_sample，遇缺口扣除其前已缺失的行数。缺口按 [会话起点, 缺失数] 解释，核对区间顺序、重叠和已知会话跨度。落入缺口、坐标冲突或无成对标记时，尝试由连续有限 Command 的变化推断（detected）。两端有稳定基线时取中间变化区，单次阶跃保留两侧电平。无法确定时为 null。
-- 仅 4.2.0-alpha.9 起，对非首段 hold 的起点检查同通道 output_change。换算后相差不超过 2 行，value 与 command_mv 相差不超过 0.01 mV 时 markers_agree 为 true，否则 false。value 已是通道物理单位 mV。其他段、老版本及无法识别的版本写 null。此核对不移动边界。
-- 旧格式或无 Command 时只给一段 unknown，basis 为 none，不从测量电压推断。unreadable 的 n_samples 为 null，segments 为 []。
+- IV、EP 同 run_id 的 protocol_start 至 protocol_end 或 protocol_aborted 为 sweep，非有限区间仍保留 unknown，前后独立切段。protocol_bounds 为 markers 时，使用 file_sample，遇缺口扣除其前已缺失的行数。缺口按 [会话起点, 缺失数] 解释，核对区间顺序、重叠和已知会话跨度。定时分段录制中，起点等于根属性 end_sample 的尾部缺口在文件范围之外，保留 has_gaps，不从已存行数中再扣除。结束或中止标记指向不含端点的边界，恰在缺口起点时换算成缺口前的行数。其他落入缺口的标记不能换算。协议标记无法换算、坐标冲突或无成对标记时，尝试由连续有限 Command 的变化推断（detected）。两端有稳定基线时取中间变化区，单次阶跃保留两侧电平。无法确定时为 null。
+- 仅对 4.2.0-alpha.9 起的非首段 hold 核对起点。依据为同通道 output_change 的 value，或 protocol_end、protocol_aborted 的 final_value。两者均为通道物理单位，在所选 Command 上为 mV，不再换算。协议标记未写通道时，可用同 run_id 的协议快照排除其他输出通道。布尔值不作为电压。此核对不移动边界。
+- 旧格式或无 Command 时只给一段 unknown，basis 为 none，不从测量电压推断。unreadable 的 n_samples 为 null，segments 为 []。条件提取失败时保留已读到的根属性和文件身份，只将该条条件标记为 unreadable，原有页面照常显示。若已知 trial 为 IV，iv_fit 记录 failed 和 unreadable。
+
+| markers_agree | 含义 |
+| --- | --- |
+| true | 找到可换算的标记，距段起点不超过 2 行，目标值与 command_mv 相差不超过 0.01 mV。其他标记无法换算不影响已找到的匹配 |
+| false | 具备核对条件，但未找到同时满足行号和电压要求的标记 |
+| null | 不适用（首段、非 hold、老版本或版本未知），或无法可靠核对（例如缺口跨度冲突、相关标记无法换算或缺少通道标识且没有已确认的匹配） |
 
 ### IV 结果
 
 只对 IV 给 iv_fit，沿用报告的电阻估计。status 为 ok 时 reason 为 null，resistance_ohm 以 Ω 计。method 为 linear 时 r2、points 和 v_min_mv、v_max_mv 来自去掉端点后实际参与拟合的窗口中位数。final_step 给末阶跃估计窗口的电压范围、delta_v_mv 和 delta_i_pa。无关字段为 null。status 为 failed 时仅用 reason 说明失败分支，如 gaps、missing current、current saturated 或 no command step in view。此块不判定裸管或成膜状态。
+
+### 已知限制
+
+分块读取限制了每次读取的样本数，段数没有上限。审查时的合成样例中，10 分钟、每 25 ms 切换一次的脉冲串产生约 2.4 万段，报告约 4.9 MB。无协议标记的长缓坡需要逐个平台按段首值判断，导出可能明显变慢。审查实测 10 分钟三角波约 6 秒，最坏的慢斜坡估计约 70 秒。后者是估算，不能视为耗时上限。
 
 [合成报告与逐项说明](../tests/fixtures/report-conditions-v1/README.md)可供读取方回归。

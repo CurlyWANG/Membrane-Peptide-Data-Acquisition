@@ -8,39 +8,94 @@ import numpy as np
 # DAQ floating-point conversion can perturb a theoretically constant hold.
 TOLERANCE_MV = 0.01
 BLOCK = 1_000_000
+PROTOCOL_ENDS = ("protocol_end", "protocol_aborted")
 
 
-def marker_rows(rec, gaps, n):
-    """Discard ambiguous mappings, including markers in unstored samples."""
+def gap_intervals(rec, gaps, n):
+    """Return file-relative gaps or None if stored rows cannot be reconciled."""
+    if not gaps:
+        return []
     first = rec.props.get("start_sample")
     end = rec.props.get("end_sample")
+    if first is None or not isinstance(gaps, list):
+        return None
     intervals = []
-    if gaps:
-        if first is None or not isinstance(gaps, list):
-            return
-        for gap in gaps:
-            if not (isinstance(gap, list) and len(gap) == 2 and all(type(i) is int for i in gap)):
-                return
-            pos, count = gap
-            pos -= first
-            if count <= 0 or pos < 0 or (intervals and pos < intervals[-1][1]):
-                return
-            intervals.append((pos, pos + count))
-        span = n + sum(b - a for a, b in intervals)
-        if intervals[-1][1] > span or (end is not None and end - first != span):
-            return
+    for gap in gaps:
+        if not (isinstance(gap, list) and len(gap) == 2 and all(type(i) is int for i in gap)):
+            return None
+        pos, count = gap
+        pos -= first
+        if count <= 0 or pos < 0 or (intervals and pos < intervals[-1][1]):
+            return None
+        intervals.append((pos, pos + count))
+    # A segmented writer stops AT the first dropped block. That final
+    # gap is recorded but lies outside [start_sample, end_sample).
+    if end is not None and intervals[-1][0] == end - first:
+        intervals.pop()
+    span = n + sum(b - a for a, b in intervals)
+    if (intervals and intervals[-1][1] > span) or (end is not None and end - first != span):
+        return None
+    return intervals
+
+
+def marker_row(mark, first, intervals, n):
+    if intervals is None:
+        return None
+    pos = mark.get("file_sample")
+    if first is not None and type(mark.get("sample")) is int:
+        absolute_offset = mark["sample"] - first
+        if pos is not None and pos != absolute_offset:
+            return None
+        pos = absolute_offset
+    if type(pos) is not int:
+        return None
+    missing = 0
+    for a, b in intervals:
+        # An exclusive protocol end at a is still the preceding row boundary.
+        if pos < a or (pos == a and mark.get("kind") in PROTOCOL_ENDS):
+            break
+        if pos < b:
+            return None
+        missing += b - a
+    row = pos - missing
+    return row if 0 <= row <= n else None
+
+
+def command_markers(rec, command, gaps, n, protocol):
+    intervals = gap_intervals(rec, gaps, n)
+    reliable = intervals is not None
+    first = rec.props.get("start_sample") if gaps else None
+    starts, bounds, changes = {}, [], {}
+    channel_id = command.props.get("channel_id")
+    output_by_run = {p.get("run_id"): p.get("output_channel")
+                     for p in (rec.json_prop("protocols_json", []) or []) if isinstance(p, dict) and p.get("run_id")}
     for mark in rec.markers:
-        pos = mark.get("file_sample")
-        if gaps and first is not None and isinstance(mark.get("sample"), int):
-            absolute_offset = mark["sample"] - first
-            if pos is not None and pos != absolute_offset:
-                continue
-            pos = absolute_offset
-        if type(pos) is not int or any(a <= pos < b for a, b in intervals):
+        kind, run_id = mark.get("kind"), mark.get("run_id")
+        row = marker_row(mark, first, intervals, n)
+        if row is None:
+            if (kind in PROTOCOL_ENDS or kind == "protocol_start"
+                    or (kind == "output_change" and mark.get("channel") == channel_id)):
+                reliable = False
             continue
-        row = pos - sum(b - a for a, b in intervals if b <= pos)
-        if 0 <= row <= n:
-            yield row, mark
+        if protocol and run_id:
+            if kind == "protocol_start":
+                starts[run_id] = row
+            elif kind in PROTOCOL_ENDS and starts.get(run_id, n) < row:
+                bounds.append((starts.pop(run_id), row))
+        if kind == "output_change" and channel_id and mark.get("channel") == channel_id:
+            value = mark.get("value")
+        elif kind in PROTOCOL_ENDS:
+            # End markers have no channel in LDA files. Use the protocol
+            # snapshot when present to exclude runs on a different output.
+            output = mark.get("channel") or output_by_run.get(run_id)
+            if output and output != channel_id:
+                continue
+            value = mark.get("final_value")
+        else:
+            continue
+        if type(value) in (float, int):
+            changes.setdefault(row, []).append(value)
+    return bounds, changes, reliable and bool(channel_id)
 
 
 def supports_changes(version):
@@ -183,22 +238,13 @@ def detect_protocol(parts):
 
 
 def segment_command(rec, command, n, rate, gaps, protocol):
-    parts, changes, starts, bounds = [], {}, {}, []
+    parts, bounds = [], []
     check = command and supports_changes(rec.props.get("app_version"))
     if not command:
-        parts.append(Run(0, n, "unknown"))
+        if n:
+            parts.append(Run(0, n, "unknown"))
     else:
-        for row, mark in marker_rows(rec, gaps, n):
-            kind, run_id = mark.get("kind"), mark.get("run_id")
-            if protocol and run_id:
-                if kind == "protocol_start":
-                    starts[run_id] = row
-                elif kind in ("protocol_end", "protocol_aborted") and starts.get(run_id, n) < row:
-                    bounds.append((starts.pop(run_id), row))
-            if (check and kind == "output_change" and mark.get("channel")
-                    and mark["channel"] == command.props.get("channel_id")
-                    and isinstance(mark.get("value"), (float, int))):
-                changes.setdefault(row, []).append(mark["value"])
+        bounds, changes, reliable = command_markers(rec, command, gaps, n, protocol)
         minimum = max(2, .020 * (rate or 0))
         pos = 0
         for a, b in sorted(bounds) + [(n, n)]:
@@ -235,6 +281,8 @@ def segment_command(rec, command, n, rate, gaps, protocol):
             if check and index:
                 agree = any(mv - TOLERANCE_MV <= value <= mv + TOLERANCE_MV for row in range(run.start-2, run.start+3)
                             for value in changes.get(row, []))
+                if not agree and not reliable:
+                    agree = None
         segments.append(dict(index=index, start_sample=run.start, end_sample=run.end, kind=run.kind,
                              command_mv=mv, min_mv=run.low if run.kind == "sweep" else None,
                              max_mv=run.high if run.kind == "sweep" else None,

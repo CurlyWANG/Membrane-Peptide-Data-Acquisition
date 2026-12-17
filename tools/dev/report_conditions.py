@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 from nptdms import ChannelObject, RootObject, TdmsWriter
@@ -86,7 +87,9 @@ def create_experiment(parent):
 
 def render(parent):
     root = create_experiment(parent.resolve() / "SIM")
-    page = generate_report(root).read_text(encoding="utf-8")
+    # Keep this published interoperability fixture stable across app releases.
+    with patch("lda.reports.conditions.__version__", VERSION):
+        page = generate_report(root).read_text(encoding="utf-8")
     page = page.replace(parent.resolve().as_uri(), "file:///Volumes").replace(parent.resolve().as_posix(), "/Volumes")
     return re.sub(r'<svg class="spark".*?</svg>', "", page, flags=re.S)
 

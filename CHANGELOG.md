@@ -8,7 +8,9 @@
 
 导出的 HTML 增加 [逐录制条件与现场事件](docs/EXPERIMENT_REPORT_1.0.md#recording-conditions)，供 Notebook 读取原始快照、文件行号上的电压段和 IV 估计。保留报告识别值 1.0、六个已有 JSON 块、兼容入口及原交互。未改 TDMS、采集和依赖。
 
-**验证**　macOS 27.3 离屏仿真和合成 TDMS，报告、版本与仓库规范定向测试 44 项通过，Chrome 交互测试通过。`tools/dev/run_tests.sh -q -o faulthandler_timeout=120` 全量 2802 项通过（656.82 秒）。50 kS/s、10 分钟 DT 本机预热后 5 次导出中位数从 81.6 ms 增至 121.6 ms。Windows 真机、018–020 实验与 NPA 对照、旧版 Notebook 导入待[实验室验收](docs/HARDWARE_VALIDATION.md#alpha13-report-conditions)。
+首轮审查后修正定时分段尾部缺口、协议结束边界与返回电压核对，无法可靠核对时保留未知状态。条件提取异常只影响单条条件并保留已读根属性。修正空文件、非有限采样率与夹具版本固定。
+
+**验证**　macOS 27.3 离屏仿真和合成 TDMS，报告、版本与仓库规范定向测试 44 项通过，Chrome 交互测试通过。`tools/dev/run_tests.sh -q -o faulthandler_timeout=120` 全量 2802 项通过（656.82 秒）。首轮审查修复后，定向 67 项和 Chrome 交互测试通过，同一命令全量 2825 项通过（692.80 秒）。50 kS/s、10 分钟 DT 本机预热后 5 次导出中位数从 81.6 ms 增至 121.6 ms。无协议标记的 10 分钟三角波审查实测约 6 秒，最坏的慢斜坡估计约 70 秒。Windows 真机、018–020 实验与 NPA 对照、旧版 Notebook 导入待[实验室验收](docs/HARDWARE_VALIDATION.md#alpha13-report-conditions)。
 
 ## [4.2.0-alpha.12] — 2026-12-17
 
