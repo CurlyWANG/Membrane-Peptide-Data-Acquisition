@@ -10,7 +10,7 @@
 
 常驻开发工作区“LDA·开发”的分支为 `CurlyWANG/brant`。
 
-开发分支 `CurlyWANG/导出-实现` 已实现 `4.2.0-alpha.11` Data → Export… 多目标导出。Hydrogen 与 Claude 第一轮审查均建议修复后合并，已修复，待复审。新增内部清单 [lda-export/1](DATA_FORMAT.md#lda-export1)，请主管转告 Notebook，导入报告时忽略 `.lda-export/`，原件与副本沿用同一实验身份。未改报告、日志、TDMS。尚未打标签。
+开发分支 `CurlyWANG/导出-实现` 已实现 `4.2.0-alpha.11` Data → Export… 多目标导出。第二轮审查后修复嵌套 Pipette 漏拷、扁平目录跳过状态、中断重试、时间戳偏移和目标路径处理，待复审。新增内部清单 [lda-export/1](DATA_FORMAT.md#lda-export1)，请主管转告 Notebook，导入报告时忽略 `.lda-export/`，原件与副本沿用同一实验身份。未改报告、日志、TDMS。尚未打标签。
 
 ## 等实验室验收
 

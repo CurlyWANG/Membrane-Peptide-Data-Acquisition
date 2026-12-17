@@ -3,6 +3,7 @@ from collections import Counter
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
 from datetime import datetime
+import errno
 import hashlib
 import json
 import os
@@ -60,6 +61,22 @@ def _stream(src, cancel, out=None, cached=None, progress=None):
     return size, cached or digest.hexdigest()
 
 
+class TargetReadError(OSError):
+    """A target failed during preflight. Do not start writes on that drive."""
+
+
+class DestinationPathError(OSError):
+    """A single file cannot be placed at the requested path."""
+
+
+def _path_problem(exc, rel):
+    if isinstance(exc, DestinationPathError):
+        return str(exc)
+    if getattr(exc, "winerror", None) == 206 or getattr(exc, "errno", None) == errno.ENAMETOOLONG:
+        return f"Destination path too long for {rel}. Select a shorter target path in Settings."
+    return ""
+
+
 def _destination(base, rel, create=False):
     # Never mkdir the selected directory or follow a redirect on the drive.
     if unsafe_relative(rel):
@@ -73,9 +90,12 @@ def _destination(base, rel, create=False):
             raise ValueError(f"Linked path {path}. Choose another target in Settings.")
         if path != base / rel:
             if create:
-                path.mkdir(exist_ok=True)
-            if path.exists() and not path.is_dir():
-                raise ValueError(f"Path conflict at {path}. Move the file or choose another target in Settings.")
+                try:
+                    path.mkdir(exist_ok=True)
+                except (FileExistsError, NotADirectoryError) as exc:
+                    raise DestinationPathError(f"Path conflict at {path}. Move the blocking file.") from exc
+            elif path.exists() and not path.is_dir():
+                raise DestinationPathError(f"Path conflict at {path}. Move the blocking file.")
     return path
 
 
@@ -87,7 +107,7 @@ class Entry:
     before: tuple | None
     action: str
     sha: str = ""
-    source_error: str = ""
+    error: str = ""
 
 
 @dataclass
@@ -134,48 +154,58 @@ def _prepare(plan, files, hashes, cancel):
         plan.pending = set(json.loads(pending.read_text(encoding="utf-8")))
     for rel, src in files.items():
         _check(cancel)
-        path = _destination(base, rel)
-        try:
-            stamp = _stamp(src)
-        except OSError as exc:
-            plan.entries.append(Entry(src, rel, (None, None), None, "failed", source_error=str(exc)))
-            continue
-        before = _stamp(path) if path.exists() else None
-        entry = Entry(src, rel, stamp, before, "copy")
+        entry = Entry(src, rel, (None, None), None, "copy")
         plan.entries.append(entry)
-        part = path.with_name(path.name + ".lda-part")
-        if is_link(part) or (part.exists() and (not part.is_file() or rel.as_posix() not in plan.pending)):
-            entry.action = "conflict"
-            continue
-        if before is None:
-            entry.sha = hashes.get((src, stamp), "")
-            continue
-        previous = plan.verified.get(rel.as_posix())
-        if not previous or list(before) != previous[:2]:
-            previous = None
-        if not path.is_file() or (not previous and before[0] != stamp[0]):
-            entry.action = "conflict"
-            continue
-        key = (src, stamp)
-        if key not in hashes:
-            try:
-                hashes[key] = _stream(src, cancel)[1]
-            except OSError as exc:
-                entry.action, entry.source_error = "failed", str(exc)
-                continue
-        entry.sha = hashes[key]
-        if not previous:
-            # Includes manual copies, lost manifests and FAT clock shifts.
-            # Never overwrite an unrecognised destination.
-            entry.action = "unchanged" if _stream(path, cancel) == (stamp[0], entry.sha) else "conflict"
-        elif previous[2] == entry.sha:
-            entry.action = "unchanged"
+        try:
+            _prepare_entry(plan, entry, hashes, cancel)
+        except SourceError as exc:
+            entry.action, entry.error = "failed", str(exc)
+        except OSError as exc:
+            problem = _path_problem(exc, rel)
+            if not problem:
+                raise TargetReadError(f"Cannot inspect {rel}. Check the target drive and refresh ({exc}).") from exc
+            entry.action, entry.error = "path-error", problem
+            plan.warnings.append(problem)
     unavailable = [e.rel for e in plan.entries if e.action == "failed"]
     if unavailable:
         plan.warnings.append(f"Cannot read {unavailable[0]}. Check source access or continue without unreadable files.")
     conflicts = [e.rel for e in plan.entries if e.action == "conflict"]
     if conflicts:
         plan.warnings.append(f"{len(conflicts)} path conflict(s), including {conflicts[0]}. Move changed files aside or continue without overwriting them.")
+
+
+def _prepare_entry(plan, entry, hashes, cancel):
+    src, rel = entry.src, entry.rel
+    entry.stamp = stamp = _source_call(_stamp, src)
+    path = _destination(plan.base, rel)
+    entry.before = before = _stamp(path) if path.exists() else None
+    part = path.with_name(path.name + ".lda-part")
+    if is_link(part) or (part.exists() and (not part.is_file() or rel.as_posix() not in plan.pending)):
+        entry.action = "conflict"
+        return
+    key = (src, stamp)
+    if before is None:
+        entry.sha = hashes.get(key, "")
+        return
+    previous = plan.verified.get(rel.as_posix())
+    if not path.is_file() or (not previous and before[0] != stamp[0]):
+        entry.action = "conflict"
+        return
+    if key not in hashes:
+        hashes[key] = _source_call(_stream, src, cancel)[1]
+    entry.sha = hashes[key]
+    if previous and list(before) == previous[:2]:
+        if previous[2] == entry.sha:
+            entry.action = "unchanged"
+        return
+
+    # A shifted clock invalidates the stat shortcut, but the last verified
+    # digest can still identify our old copy even if the source has grown.
+    actual = _stream(path, cancel)
+    if actual == (stamp[0], entry.sha):
+        entry.action = "unchanged"
+    elif not previous or actual != (previous[0], previous[2]):
+        entry.action = "conflict"
 
 
 def prepare(targets, experiments, cancel, progress=lambda *args: None):
@@ -190,9 +220,13 @@ def prepare(targets, experiments, cancel, progress=lambda *args: None):
             plans.extend(Plan(target, exp, error=str(exc)) for exp in experiments)
             continue
         group = []
+        drive_error = ""
         for exp in experiments:
             plan = Plan(target, exp, base)
             plans.append(plan)
+            if drive_error:
+                plan.error = drive_error
+                continue
             progress(0, plan.label)
             try:
                 _check(cancel)
@@ -203,6 +237,11 @@ def prepare(targets, experiments, cancel, progress=lambda *args: None):
                 plan.warnings = warnings.copy()
                 _prepare(plan, files, hashes, cancel)
                 group.append(plan)
+            except TargetReadError as exc:
+                drive_error = plan.error = str(exc)
+                for previous in group:
+                    previous.error = drive_error
+                group.clear()
             except json.JSONDecodeError:
                 plan.error = "Unreadable export manifest. Check the target folder in Settings."
             except ValueError as exc:
@@ -221,7 +260,9 @@ def prepare(targets, experiments, cancel, progress=lambda *args: None):
 def _transfer(plan, entry, hashes, cancel, progress, row):
     src, rel, stamp = entry.src, entry.rel, entry.stamp
     if entry.action == "failed":
-        raise SourceError(entry.source_error)
+        raise SourceError(entry.error)
+    if entry.action == "path-error":
+        raise DestinationPathError(entry.error)
     plan.guard()
     dst = _destination(plan.base, rel, create=True)
     if entry.action == "conflict" or (_stamp(dst) if dst.exists() else None) != entry.before:
@@ -280,20 +321,28 @@ def _begin(plan):
     if shutil.disk_usage(plan.base).free < plan.required + RESERVE:
         raise ValueError("Insufficient space. Free space and retry.")
     pending = _destination(plan.base, plan.latest.with_name("pending.json"), create=True)
-    names = plan.pending.difference(plan.verified)
-    names.update(e.rel.as_posix() for e in plan.entries if e.action == "copy")
+    # Keep the original plan.pending for ownership checks during transfer.
+    names = plan.pending.union(e.rel.as_posix() for e in plan.entries if e.action == "copy")
     _atomic(pending, json.dumps(sorted(names), ensure_ascii=False))
+    return names
 
 
-def _save(plan, manifest):
+def _save(plan, manifest, pending_names):
     plan.guard()
     latest = _destination(plan.base, plan.latest, create=True)
     history = latest.with_name(datetime.now().strftime("export-%Y%m%d-%H%M%S-%f.json"))
     payload = json.dumps(manifest, indent=2, ensure_ascii=False)
     _atomic(history, payload)
     _atomic(latest, payload)
-    if manifest["status"] == "complete":
-        latest.with_name("pending.json").unlink(missing_ok=True)
+    # Older verified records say nothing about the current attempt. A
+    # successful transfer has already replaced or removed its owned part.
+    pending_names.difference_update(row["path"] for row in manifest["files"]
+                                    if row["result"] in ("copied", "unchanged"))
+    pending = _destination(plan.base, plan.latest.with_name("pending.json"))
+    if pending_names:
+        _atomic(pending, json.dumps(sorted(pending_names), ensure_ascii=False))
+    else:
+        pending.unlink(missing_ok=True)
 
 
 def execute(plans, cancel, operator="", progress=lambda *args: None):
@@ -308,7 +357,7 @@ def execute(plans, cancel, operator="", progress=lambda *args: None):
             summary.append(f"{plan.label} — skipped · {plan.error or 'cancelled'}")
             continue
         try:
-            _begin(plan)
+            pending_names = _begin(plan)
         except (OSError, ValueError) as exc:
             stopped.add(plan.target.id)
             summary.append(f"{plan.label} — failed · {exc} Check the drive in Settings.")
@@ -334,9 +383,11 @@ def execute(plans, cancel, operator="", progress=lambda *args: None):
                 result = "failed"
                 row["error"] = "cancelled"
             except Exception as exc:
-                stopped.add(plan.target.id)
+                problem = _path_problem(exc, entry.rel)
+                if not problem:
+                    stopped.add(plan.target.id)
                 result = "failed"
-                error = row["error"] = str(exc)
+                error = row["error"] = problem or str(exc)
             row["result"] = result
             counts[result] += 1
             if entry.action == "copy":
@@ -345,10 +396,10 @@ def execute(plans, cancel, operator="", progress=lambda *args: None):
                 break
         good = counts["copied"] + counts["unchanged"]
         if good == len(plan.entries):
-            status = "complete"
+            status = "partial" if exp.skipped else "complete"
         elif cancel.is_set():
             status = "cancelled"
-        elif good or counts["conflict"] or counts["changed-during-copy"]:
+        elif good or exp.skipped or counts["conflict"] or counts["changed-during-copy"]:
             status = "partial"
         else:
             status = "failed"
@@ -356,14 +407,17 @@ def execute(plans, cancel, operator="", progress=lambda *args: None):
                         created_at=datetime.now().astimezone().isoformat(), producer=f"LDA {__version__}",
                         operator=operator, experiment_id=exp.name, source=dict(data=str(exp.layout.data),
                         media=str(exp.layout.media)), status=status, files=rows, verified=plan.verified,
-                        warnings=plan.warnings, planned_files=len(plan.entries))
+                        warnings=plan.warnings, planned_files=len(plan.entries),
+                        skipped_folders=[p.relative_to(exp.layout.data).as_posix() for p in exp.skipped])
         try:
-            _save(plan, manifest)
+            _save(plan, manifest, pending_names)
         except Exception as exc:
             stopped.add(plan.target.id)
             error += f" Cannot save manifest. Check the drive and retry ({exc})."
             if status == "complete":
                 status = "partial"
+        if exp.skipped:
+            error += f" {len(exp.skipped)} skipped folder(s). Repair metadata and refresh."
         if counts["changed-during-copy"]:
             error += " Export again after edits finish."
         summary.append(f"{plan.label} — {status} · {good}/{len(plan.entries)} verified · "

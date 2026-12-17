@@ -1,7 +1,7 @@
 """Read-only experiment inventory and portable paths. Never follow links from metadata."""
 from concurrent.futures import CancelledError
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 import json
 import os
@@ -18,14 +18,20 @@ MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".mp4", ".avi", ".mo
 
 
 def is_link(path):
-    # Path.is_junction is unavailable on Python 3.11. Fail closed on any
-    # Windows reparse point, including directory junctions.
+    # Python 3.11 lacks Path.is_junction. Only name-surrogate links
+    # redirect traversal; cloud placeholders and deduplication tags do not.
     try:
         info = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return False
-    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                or stat.S_ISLNK(info.st_mode))
+    tag = getattr(info, "st_reparse_tag", None)
+    if not tag:
+        return stat.S_ISLNK(info.st_mode)
+    # The constants are Windows-only. Use their Win32 values for simulated tags.
+    return tag in (
+        getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+        getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+    )
 
 
 def unsafe_relative(path):
@@ -62,6 +68,7 @@ class Experiment:
     today: bool
     report: str
     skipped: tuple = ()
+    metadata_warnings: tuple = ()
 
     @property
     def media(self):
@@ -73,13 +80,13 @@ class Experiment:
         seen = set()
         for folder in (self.root, *self.siblings, self.media):
             exclude = self.layout.media if folder != self.media else self.layout.data
-            for path in _files(folder, exclude, self.skipped):
+            for path in _files(folder, exclude):
                 if path not in seen:
                     seen.add(path)
                     yield path
 
 
-def _files(folder, exclude, skipped):
+def _files(folder, exclude):
     if is_link(folder):
         raise ValueError(f"Linked folder {folder}. Select the original folder in Settings.")
     try:
@@ -87,13 +94,13 @@ def _files(folder, exclude, skipped):
     except FileNotFoundError:
         return
     for p in entries:
-        if (p == exclude or p in skipped or p.name in (".lda-export", ".lda-export-target.json")
+        if (p == exclude or p.name in (".lda-export", ".lda-export-target.json")
                 or p.name.startswith(".lda-report-") or p.name.endswith(".lda-part")):
             continue
         if is_link(p):
             raise ValueError(f"Linked path {p}. Remove the link before exporting.")
         if p.is_dir():
-            yield from _files(p, exclude, skipped)
+            yield from _files(p, exclude)
         elif p.is_file():
             yield p
         else:
@@ -116,6 +123,7 @@ def _metadata(path):
 def discover(layout, today=None, cancel=None, warnings=None):
     warnings = [] if warnings is None else warnings
     invalid = set()
+    sibling_layout = set()
 
     def metadata(folder, filename):
         try:
@@ -139,6 +147,8 @@ def discover(layout, today=None, cancel=None, warnings=None):
                 flat.setdefault(pip, []).append(folder)
             if meta:
                 roots[folder] = str(meta.get("experiment", {}).get("id") or folder.name)
+                if meta.get("pipette_layout") == "siblings":
+                    sibling_layout.add(roots[folder])
             elif not pip and folder != layout.media and any(
                     not is_link(p) and pipette_number(p) is not None and next(recording_paths(p), None)
                     for p in folder.glob("P*")):
@@ -158,14 +168,22 @@ def discover(layout, today=None, cancel=None, warnings=None):
             grouped.setdefault(name, []).append(root)
     items = []
     for name, (root, *others) in sorted(grouped.items()):
-        nested_invalid = []
+        # A broken sibling cannot be assigned to any particular flat
+        # experiment. Flag all possible owners, even when its sole pipette is bad.
+        skipped = tuple(sorted(invalid)) if name in sibling_layout or name in flat else ()
+        notices = [f"Skipped {p}. Repair its metadata and refresh." for p in skipped]
         for parent in (root, *others):
             for path in parent.glob("*/pipette.json"):
-                if not is_link(path.parent):
-                    metadata(path.parent, path.name)
-                    if path.parent in invalid:
-                        nested_invalid.append(path.parent)
-        exp = Experiment(layout, root, name, (*others, *flat.get(name, ())), False, "", tuple(nested_invalid))
+                if is_link(path.parent):
+                    continue
+                try:
+                    _metadata(path)
+                except (OSError, ValueError):
+                    # Membership follows from the parent, regardless of metadata.
+                    msg = f"Invalid {path}. Its folder will be copied. Check the metadata."
+                    notices.append(msg)
+                    warnings.append(msg)
+        exp = Experiment(layout, root, name, (*others, *flat.get(name, ())), False, "", skipped, tuple(notices))
         latest, recent = 0, False
         for path in exp.sources():
             if cancel and cancel.is_set():
@@ -181,7 +199,7 @@ def discover(layout, today=None, cancel=None, warnings=None):
                 if suffix == ".tdms":
                     latest = max(latest, stamp.st_mtime_ns)
         state = _report_state(exp, latest)
-        items.append(Experiment(layout, root, name, exp.siblings, recent, state, exp.skipped))
+        items.append(replace(exp, today=recent, report=state))
     return items
 
 
@@ -196,7 +214,7 @@ def inventory(exp, cancel=None):
     """Map each source once and check stored links lexically, without opening their targets."""
     data, media = exp.layout.offsets()
     files = {}
-    warnings = {f"Skipped {p}. Repair pipette.json and refresh." for p in exp.skipped}
+    warnings = set(exp.metadata_warnings)
     for src in exp.sources():
         if src.is_relative_to(exp.media):
             rel = media / src.relative_to(exp.layout.media)

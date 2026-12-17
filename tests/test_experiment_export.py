@@ -1,6 +1,7 @@
 """Temporary trees and synthetic recordings only."""
 from dataclasses import replace
 from datetime import datetime, timedelta
+import errno
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -531,12 +532,34 @@ def test_bad_metadata_skips_only_affected_folder(tmp_path, filename, bad):
 
 def test_bad_nested_pipette_metadata(tmp_path):
     layout = recording(tmp_path)
-    path = layout.data / "样本/Pipette-02"
-    path.mkdir()
+    path = layout.data / "样本/Pipette-01"
     (path / "pipette.json").write_text("[]")
     warnings = []
     exp, = discover(layout, warnings=warnings)
-    assert warnings and all(not src.is_relative_to(path) for src in exp.sources())
+    assert any("Invalid" in w and "pipette.json" in w for w in warnings)
+    target = drive(tmp_path)
+    data = run(target, exp)
+    assert data["status"] == "complete" and not data["skipped_folders"]
+    assert any("pipette.json" in w for w in data["warnings"])
+    for name in ("file.tdms", "pipette.json"):
+        copy = target.folder / "课题/样本/Pipette-01" / name
+        assert copy.read_bytes() == (path / name).read_bytes()
+
+
+def test_bad_flat_pipette_is_reported_as_partial(tmp_path):
+    layout = recording(tmp_path, flat=True)
+    broken = layout.data / "样本-P1"
+    (broken / "pipette.json").write_text("[]")
+    warnings = []
+    exp, = discover(layout, warnings=warnings)
+    assert any("Skipped" in w and broken.name in w for w in warnings)
+    target = drive(tmp_path)
+    data = run(target, exp)
+    assert data["status"] == "partial"
+    assert data["skipped_folders"] == [broken.name]
+    assert any(broken.name in w for w in data["warnings"])
+    assert not (target.folder / "课题" / broken.name).exists()
+    assert (target.folder / "课题/样本/experiment.json").exists()
 
 
 @pytest.mark.parametrize("mode", ["vanished", "locked", "read", "preflight"])
@@ -611,7 +634,9 @@ def test_unsafe_relative_paths(tmp_path, invalid):
         export._destination(target.folder, Path(invalid), create=True)
 
 
-def test_junction_311(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tag,linked", [(0xA0000003, True), (0xA000000C, True),
+                                          (0x9000001A, False), (0x80000013, False)])
+def test_windows_reparse_tags(tmp_path, monkeypatch, tag, linked):
     exp, = discover(recording(tmp_path))
     target = drive(tmp_path)
     junction = target.folder / "课题/样本/Pipette-01"
@@ -620,13 +645,18 @@ def test_junction_311(tmp_path, monkeypatch):
     def lstat(path, *args, **kwargs):
         info = original(path, *args, **kwargs)
         if path == junction:
-            return SimpleNamespace(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT, st_mode=info.st_mode)
+            return SimpleNamespace(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                                   st_reparse_tag=tag, st_mode=info.st_mode)
         return info
     monkeypatch.setattr(os, "lstat", lstat)
     plan, = export.prepare([target], [exp], Event())
-    assert "Linked path" in plan.error
-    assert "skipped" in export.execute([plan], Event())[0]
-    assert not list(junction.iterdir())
+    if linked:
+        assert "Linked path" in plan.error
+        assert "skipped" in export.execute([plan], Event())[0]
+        assert not list(junction.iterdir())
+    else:
+        assert "complete" in export.execute([plan], Event())[0]
+        assert (junction / "file.tdms").is_file()
 
 
 def test_photo_only_and_missing_source_text(tmp_path):
@@ -661,3 +691,122 @@ def test_mounted_volumes(tmp_path, monkeypatch):
                     "3 0 0:2 / /share rw - nfs host:/x rw\n")
     monkeypatch.setattr(export_targets, "sys", SimpleNamespace(platform="linux"))
     assert list(volumes(mountinfo=info)) == [Path("/"), Path("/media/USB 3")]
+
+
+def test_pending_keeps_cancelled_update_while_source_locked(tmp_path, monkeypatch):
+    exp, = discover(recording(tmp_path))
+    target = drive(tmp_path)
+    src = exp.root / "experiment.json"
+    rel = "课题/样本/experiment.json"
+    old = run(target, exp)["verified"][rel]
+    src.write_bytes(src.read_bytes() + b"  ")
+    cancel = Event()
+    plans = export.prepare([target], [exp], cancel)
+    pending = (target.folder / plans[0].latest).with_name("pending.json")
+    part = target.folder / (rel + ".lda-part")
+
+    def stop_during_update(percent, label):
+        if percent and label.endswith(rel):
+            cancel.set()
+    export.execute(plans, cancel, progress=stop_during_update)
+    assert manifest(plans[0])["status"] == "cancelled"
+    assert part.exists() and json.loads(pending.read_text()) == [rel]
+    original = Path.open
+    def locked(path, *args, **kwargs):
+        if path == src:
+            raise PermissionError("locked")
+        return original(path, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", locked)
+        data = run(target, exp)
+    assert data["status"] == "partial" and data["verified"][rel] == old
+    assert part.exists() and json.loads(pending.read_text()) == [rel]
+    assert run(target, exp)["status"] == "complete"
+    assert (target.folder / rel).read_bytes() == src.read_bytes()
+    assert not pending.exists() and not part.exists()
+
+
+@pytest.mark.parametrize("external", [True, False])
+def test_shifted_timestamp_then_source_grows(tmp_path, external):
+    exp, = discover(recording(tmp_path))
+    target = drive(tmp_path)
+    run(target, exp)
+    src = exp.root / "experiment.json"
+    dst = target.folder / "课题/样本/experiment.json"
+    src.write_bytes(src.read_bytes() + b"\n")
+    if external:
+        dst.write_bytes(b"X" * dst.stat().st_size)
+    before = dst.read_bytes()
+    shifted = dst.stat().st_mtime_ns + 3600 * 10**9
+    os.utime(dst, ns=(shifted, shifted))
+    data = run(target, exp)
+    row = next(r for r in data["files"] if r["path"].endswith("experiment.json"))
+    if external:
+        assert data["status"] == "partial" and row["result"] == "conflict"
+        assert dst.read_bytes() == before
+    else:
+        assert data["status"] == "complete" and row["result"] == "copied"
+        assert dst.read_bytes() == src.read_bytes()
+
+
+@pytest.mark.parametrize("phase", ["prepare", "execute"])
+@pytest.mark.parametrize("problem", ["file", "windows", "posix"])
+def test_path_failure_keeps_rest_of_drive(tmp_path, monkeypatch, phase, problem):
+    layout = recording(tmp_path, "A")
+    recording(tmp_path, "B")
+    a, b = discover(layout)
+    target = drive(tmp_path)
+    folder = target.folder / "课题/A/Pipette-01"
+    def obstruct():
+        if problem == "file":
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            folder.write_bytes(b"keep me")
+        else:
+            original = os.lstat
+            def fail(path, *args, **kwargs):
+                if path == folder / "file.tdms":
+                    if problem == "posix":
+                        raise OSError(errno.ENAMETOOLONG, "long path")
+                    exc = OSError("long path")
+                    exc.winerror = 206
+                    raise exc
+                return original(path, *args, **kwargs)
+            monkeypatch.setattr(os, "lstat", fail)
+    if phase == "prepare":
+        obstruct()
+    plans = export.prepare([target], [a, b], Event())
+    assert all(not p.error for p in plans)
+    if phase == "execute":
+        obstruct()
+    result = export.execute(plans, Event())
+    assert "partial" in result[0] and "complete" in result[1]
+    data = manifest(plans[0])
+    assert len(data["files"]) == data["planned_files"]
+    failed = next(r for r in data["files"] if r["path"].endswith("file.tdms"))
+    assert failed["result"] == "failed" and failed["error"]
+    assert (target.folder / "课题/A/experiment.json").is_file()
+    assert (target.folder / "课题/B/Pipette-01/file.tdms").is_file()
+    if problem == "file":
+        assert folder.read_bytes() == b"keep me"
+
+
+def test_target_readback_failure_blocks_affected_drive(tmp_path, monkeypatch):
+    layout = recording(tmp_path, "A")
+    recording(tmp_path, "B")
+    recording(tmp_path, "C")
+    experiments = discover(layout)
+    targets = [drive(tmp_path), drive(tmp_path, "second")]
+    path = targets[0].folder / "课题/B/experiment.json"
+    path.parent.mkdir(parents=True)
+    shutil.copyfile(layout.data / "B/experiment.json", path)
+    original = export._stream
+    def unreadable(src, *args, **kwargs):
+        if src == path:
+            raise OSError("read-back error")
+        return original(src, *args, **kwargs)
+    monkeypatch.setattr(export, "_stream", unreadable)
+    plans = export.prepare(targets, experiments, Event())
+    results = export.execute(plans, Event())
+    assert all("skipped" in s and "read-back error" in s for s in results[:3])
+    assert not list(targets[0].folder.rglob("latest.json"))
+    assert all("complete" in s for s in results[3:])
