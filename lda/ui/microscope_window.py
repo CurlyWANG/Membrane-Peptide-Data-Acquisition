@@ -1,12 +1,13 @@
 """Temporary second view of the panel's live image and the main DAQ display."""
+import logging
 import time
 from html import escape
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QPainter, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QGridLayout, QHBoxLayout, QLabel,
                                QProgressBar, QPushButton,
                                QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
@@ -15,6 +16,7 @@ from .camera_controls import Controls, Overlay, Recovery
 from ..analysis.decimate import minmax
 from ..hardware.cameras.folder_watch import photo_stem
 
+log = logging.getLogger(__name__)
 KEY = "camera/large/"
 
 
@@ -109,13 +111,15 @@ class Canvas(QWidget):
 
 class MicroscopeWindow(QWidget):
     def __init__(self, main):
-        super().__init__(main, Qt.Window | Qt.WindowStaysOnTopHint)
-        self.setWindowTitle("Microscope view")
+        super().__init__(None, Qt.Window | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_QuitOnClose, False)
+        self.setWindowTitle("Microscope view – LDA")
+        self.close_reason = None
         self.main = main
         self.panel = p = main.microscope
         self.settings = p.settings
         self.setMinimumSize(760, 460)
-        QShortcut("Esc", self, activated=self.close)
+        QShortcut("Esc", self, activated=lambda: self.close_view("Esc"))
         self.changing_pin = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 7, 8, 5)
@@ -157,7 +161,7 @@ class MicroscopeWindow(QWidget):
         self.pin = button(top, "On top", self.change_pin)
         self.pin.setCheckable(True)
         self.pin.setChecked(True)
-        self.close_button = button(top, "Close (F8 / Esc)", self.close)
+        self.close_button = button(top, "Close (F8 / Esc)", lambda: self.close_view("Close button"))
         self.stop = button(top, "Stop all (F12)", main.stop_all, "stopAll")
         self.note_line = QHBoxLayout()
         header.addLayout(self.note_line)
@@ -503,11 +507,39 @@ class MicroscopeWindow(QWidget):
         finally:
             self.changing_pin = False
 
+        log.info("Microscope view On top requested=%s actual=%s",
+                 checked, bool(self.windowHandle().flags() & hint))
+
+    def event(self, event):
+        # Activation is asynchronous. A key already routed to this window
+        # during that handover belongs here even if Qt still reports the
+        # previous active window. Normally the application action handles F8.
+        if (event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
+                and event.key() == Qt.Key_F8 and not event.modifiers()
+                and self.isVisible() and not self.isMinimized() and not self.isActiveWindow()
+                and QApplication.activeModalWidget() is None):
+            event.accept()
+            if event.type() == QEvent.KeyPress:
+                self.close_view("F8")
+            return True
+        # Qt blocks input across top-level windows for application-modal
+        # dialogs. Drop only the native hint until the last blocker goes away.
+        if event.type() in (QEvent.WindowBlocked, QEvent.WindowUnblocked):
+            if self.windowHandle() and self.pin.isChecked():
+                self.changing_pin = True
+                try:
+                    self.windowHandle().setFlag(Qt.WindowStaysOnTopHint, event.type() == QEvent.WindowUnblocked)
+                finally:
+                    self.changing_pin = False
+        return super().event(event)
+
     def source_changed(self, direct):
         if not direct:
-            self.close()
+            self.close_view("NIS")
 
     def open_view(self):
+        if self.isMinimized():
+            self.showNormal()
         if not self.isVisible():
             screen = self.main.screen()
             area = screen.availableGeometry()
@@ -517,11 +549,14 @@ class MicroscopeWindow(QWidget):
                     or not isinstance(rect, QRect) or not area.contains(rect)):
                 rect = default_rect(area)
             self.setGeometry(rect)
-            self.show()
+        self.show()
         self.raise_()
         self.activateWindow()
+        log.info("Microscope view opened geometry=%s screen=%s On top=%s",
+                 self.geometry().getRect(), self.screen().name(), self.pin.isChecked())
 
     def showEvent(self, event):
+        self.close_reason = None
         super().showEvent(event)
         if not self.subscribed:
             self.subscribed = True
@@ -534,6 +569,8 @@ class MicroscopeWindow(QWidget):
             self.frame()
 
     def hideEvent(self, event):
+        if not self.close_reason and not self.changing_pin:
+            log.info("Microscope view hidden by system")
         if self.subscribed and not self.changing_pin:
             self.subscribed = False
             for signal, callback in self.subscriptions:
@@ -544,7 +581,16 @@ class MicroscopeWindow(QWidget):
             self.panel.pause_drawing()
         super().hideEvent(event)
 
-    def closeEvent(self, event):
+    def close_view(self, reason):
         if self.isVisible():
+            self.close_reason = reason
+            self.close()
+
+    def closeEvent(self, event):
+        self.close_reason = self.close_reason or "window button"
+        log.info("Microscope view closed (%s)", self.close_reason)
+        if self.isVisible() and self.close_reason != "main window closing":
+            if self.main.isMinimized():
+                self.main.showNormal()
             self.main.activateWindow()
         super().closeEvent(event)

@@ -1,13 +1,16 @@
 # 项目状态与交接
 
-## 当前状态（2026-12-16）
+## 当前状态（2026-12-17）
 
 `main` 为 `4.2.0-alpha.9`，已推送，未打标签。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
+
+开发分支已实现 `4.2.0-alpha.10` 的显微镜独立窗口、F8 叫回和诊断日志，待独立审查及合并。采集循环只增加第二次 AO 补写计时和日志字段，未更改数据格式。
 
 常驻开发工作区“LDA·开发”的分支为 `CurlyWANG/brant`。
 
 ## 等实验室验收
 
+- alpha.10 按[大窗口与诊断日志](HARDWARE_VALIDATION.md#alpha10-view)验证 Windows 置顶、模态框、快捷键、退出和 3 小时以上运行日志。
 - alpha.9 按[AO 停止操作验收](HARDWARE_VALIDATION.md#ao-stop)核对末块停止、重新 Arm、安全值等待、停录和实测端口。
 - alpha.7 在本机和远程桌面分别验证 Live 时单击照片、点菜单外、按 Esc 关闭菜单，检查焦点、键鼠响应、布局和离线照片显示。
 - alpha.6 运行[相机诊断](DIRECT_CAMERA.md) `--check` 和 `--gain-table`，验证 NIS 接管、MP4 中断恢复和 1 小时 AO 连续运行。记录见[硬件验收清单](HARDWARE_VALIDATION.md)。

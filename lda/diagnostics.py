@@ -1,7 +1,10 @@
 """Low-overhead acquisition diagnostics, independent of the DAQ backend."""
+import gc
 import logging
+import sys
 import threading
 import time
+from collections import deque
 from datetime import datetime
 
 log = logging.getLogger(__name__)
@@ -9,6 +12,88 @@ log = logging.getLogger(__name__)
 
 def timestamp(wall: float) -> str:
     return datetime.fromtimestamp(wall).astimezone().isoformat(timespec="milliseconds")
+
+
+class GCMonitor:
+    """CPython serializes collections. Only the UI consumes pending records."""
+
+    def __init__(self, threshold_ms=50, clock=time.perf_counter_ns):
+        self.threshold_ms = threshold_ms
+        self.clock = clock
+        self.started = None
+        self.pending = deque(maxlen=64)
+
+    def install(self):
+        if self.callback not in gc.callbacks:
+            gc.callbacks.append(self.callback)
+
+    def uninstall(self):
+        if self.callback in gc.callbacks:
+            gc.callbacks.remove(self.callback)
+        self.started = None
+
+    def callback(self, phase, info):
+        if info["generation"] != 2:
+            return
+        if phase == "start":
+            self.started = self.clock(), time.time(), gc.get_count()
+        elif self.started is not None:
+            start, wall, counts = self.started
+            self.started = None
+            elapsed = (self.clock() - start) / 1e6
+            if elapsed > self.threshold_ms:
+                # current_thread() may register a dummy thread under a lock
+                # for a native Qt thread. Only look up registered threads.
+                ident = threading.get_ident()
+                thread = threading._active.get(ident)
+                name = thread.name if thread else f"native-{ident}"
+                self.pending.append((wall, elapsed, counts, info["collected"], info["uncollectable"], name))
+
+    def flush(self):
+        for _ in range(len(self.pending)):
+            wall, elapsed, counts, collected, uncollectable, name = self.pending.popleft()
+            log.warning("Slow GC gen2 at %s: %.3f ms, counts=%s, collected=%d, uncollectable=%d, thread=%s",
+                        timestamp(wall), elapsed, counts, collected, uncollectable, name)
+
+
+gc_monitor = GCMonitor()
+
+
+def _windows_memory(kernel):
+    import ctypes as ct
+
+    class Counters(ct.Structure):  # PROCESS_MEMORY_COUNTERS_EX
+        _fields_ = [("cb", ct.c_uint32), ("PageFaultCount", ct.c_uint32)] + [
+            (name, ct.c_size_t) for name in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
+                "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+    counters = Counters()
+    counters.cb = ct.sizeof(counters)
+    kernel.GetCurrentProcess.restype = ct.c_void_p
+    read = kernel.K32GetProcessMemoryInfo
+    read.argtypes = [ct.c_void_p, ct.POINTER(Counters), ct.c_uint32]
+    read.restype = ct.c_int
+    if not read(kernel.GetCurrentProcess(), ct.byref(counters), counters.cb):
+        raise ct.WinError()
+    return {"rss": counters.WorkingSetSize, "private": counters.PrivateUsage}
+
+
+def resource_snapshot():
+    """Memory in bytes, cumulative collections and live Python threads."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            memory = _windows_memory(ctypes.windll.kernel32)
+        else:
+            import resource
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            memory = {"peak_rss": peak if sys.platform == "darwin" else peak * 1024}
+    except (AttributeError, ImportError, OSError):
+        log.warning("Process memory unavailable", exc_info=True)
+        memory = {}
+    return memory, tuple(item["collections"] for item in gc.get_stats()), threading.active_count()
 
 
 class SchedulerJitterProbe(threading.Thread):

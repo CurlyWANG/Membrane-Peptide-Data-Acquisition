@@ -107,6 +107,21 @@ Simulation mode never counts as validation of steps 3–10.
 3. 大窗口打开时录制电生理，核对读数、输出命令、协议、录制状态和 5 s 电流图，检查日志无 -200290。断开或停止更新的 Z 不显示旧值。确认 F5、F9、F12 与主窗口一致。
 4. 固定视野、曝光和增益，手动缓慢转动调焦旋钮越过焦点，再反向复查。确认清晰度随调焦变化，在目视焦点附近达到峰值，取帧速度无明显下降。
 
+<a id="alpha10-view"></a>
+## 4.2.0-alpha.10 大窗口与诊断日志
+
+仅由实验室操作者在 Windows 上验收。直连相机进入 Live，打开大窗口并按下 On top。每步记下时间，最后一并发回日志。输出测试使用前述安全回环配置。
+
+1. 最小化主窗口，大窗口应留在屏幕上，任务栏有 **Microscope view – LDA** 按钮。恢复主窗口，大窗口不变。核对主窗口最小化、恢复两行日志。
+2. 按 Win+D 收起两窗，从任务栏单独叫回大窗口。再按 Win+D，点主窗口任务栏按钮让 LDA 获得焦点，按 F8 叫回大窗口。
+3. 保持 On top，打开并点击 NIS 窗口，不连接或抢占相机。大窗口应保持在前。如果被盖住，记录准确时间和操作以便对照日志。
+4. 关闭 On top，再点 NIS，此时允许被盖住。在主窗口按 F8 叫回大窗口，并分别试任务栏和 Alt+Tab。核对 On top 请求和实际标志日志。
+5. 大窗口在主窗口后面或最小化时，按 F8 叫回。大窗口在前且有焦点时，按 F12 确认 Stop all 生效，协议停止、输出回安全值、DAQ 录制停止、Monitoring 继续。分别用 F8、Esc、Close、× 关闭大窗口，确认焦点回主窗口、小画面恢复、日志注明各关闭来源。
+6. 重新置顶，录制 TDMS 时触发退出确认。若可安全触发 Hardware error 类提示也检查一次。对话框应可见、可操作，大窗口不能操作采集、输出或录制，提示结束后 On top 与原选择一致。
+7. 有录制时先取消退出，大窗口仍在。再次退出并确认，大窗口关闭，任务栏无残留，进程正常结束。
+8. 若日常使用远程桌面或切换显示器，断开重连或变更显示设置，核对屏幕变化日志。确认任务栏和 F8 仍可找回大窗口。
+9. 按平时方式运行至少 3 小时，发回当天的 `lda-YYYYMMDD.log` 和 hang 日志。检查启动及每 10 分钟的 Resource usage，比较事件条数、表格行数及内存趋势。Windows 的 rss、private 分别是工作集和私有提交字节数，Mac 的 peak_rss 为常驻内存峰值。对照 Slow GC gen2 的开始时间与 Scheduler jitter 警告，记录停顿行的 refill_ms 和 read_ms。
+
 ## alpha.6 诊断
 
 仅由操作者在 Windows 实验电脑按 2a 准备并关闭 NIS。先运行 `python -m lda.hardware.cameras.direct_camera --check --seconds 60`，清理完成后再运行 `python -m lda.hardware.cameras.direct_camera --check --seconds 60 --gain-table`。第二次会逐档改变增益，核对结束时已恢复原档，检查两次 cleanup 和 DsU2 残留。

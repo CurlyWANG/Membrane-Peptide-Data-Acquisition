@@ -126,6 +126,10 @@ def main(argv=None) -> int:
                 f"TDMS={writer.path.name if writer else '-'} TDMS_samples={writer.samples if writer else 0}")
 
     with ExitStack() as stack:
+        from lda.diagnostics import gc_monitor
+        gc_monitor.install()
+        stack.callback(gc_monitor.uninstall)
+        stack.callback(gc_monitor.flush)
         path = log_path.with_name(f"{log_path.stem}-hang-{os.getpid()}.log")
         try:
             watcher = stack.enter_context(HangWatchdog(path, progress))
@@ -136,7 +140,11 @@ def main(argv=None) -> int:
             heartbeat.start()
             stack.callback(heartbeat.stop)
             log.info("UI hang diagnostics: %s", path)
-        code = app.exec()
+        try:
+            code = app.exec()
+        finally:
+            # An exception escaping exec() can bypass aboutToQuit.
+            win.dispose_microscope()
     # A "started" line without this line means LDA was killed or crashed (see the hang log for stacks).
     log.info("%s exited normally (code %s)", APP_NAME, code)
     return code

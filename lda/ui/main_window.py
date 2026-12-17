@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QList
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, paths
+from .. import APP_NAME, __version__, diagnostics, paths
 from ..core.models import ProtocolState
 from ..core.workstation import WorkstationError
 from ..hardware.sicm_link import CAPTURE_PERIODS, SicmLink
@@ -42,6 +42,8 @@ from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
 from .theme import Theme, icon
 from .widgets.common import Card, ControlTile, FileListDelegate, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
 from .widgets.plot_area import ABBR, PlotArea
+
+log = logging.getLogger(__name__)
 
 RATES = [10_000, 20_000, 25_000, 50_000, 100_000]
 WINDOWS = [1, 2, 5, 10, 20, 30]
@@ -144,6 +146,62 @@ class MainWindow(QMainWindow):
         self.poll_timer = QTimer(self, interval=100, timeout=self.ws.poll)
         self.poll_timer.start()
         self._update_ui()
+        self.next_resource_log = 0
+        self.diagnostic_timer = QTimer(self, interval=1000, timeout=self._diagnostics)
+        self._diagnostics()
+        self.diagnostic_timer.start()
+        app = QApplication.instance()
+        app.aboutToQuit.connect(self.dispose_microscope)
+        app.screenAdded.connect(self._screen_added)
+        app.screenRemoved.connect(self._screen_removed)
+        app.primaryScreenChanged.connect(self._primary_changed)
+        for screen in app.screens():
+            self._watch_screen(screen)
+
+    def _diagnostics(self):
+        diagnostics.gc_monitor.flush()
+        now = time.monotonic()
+        if now >= self.next_resource_log:
+            self.next_resource_log = now + 600
+            memory, collections, threads = diagnostics.resource_snapshot()
+            usage = " ".join(f"{key}={size}B" for key, size in memory.items())
+            log.info("Resource usage: events=%d table_rows=%d %s gc_collections=%s threads=%d",
+                     len(self.ws.experiment.events), self.events.table.rowCount(),
+                     usage or "memory=n/a", collections, threads)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.WindowStateChange:
+            if bool(event.oldState() & Qt.WindowMinimized) != self.isMinimized():
+                log.info("Main window %s", "minimized" if self.isMinimized() else "restored")
+        super().changeEvent(event)
+
+    @staticmethod
+    def _screen_log(reason, screen):
+        if screen is None:
+            log.info("Screen %s: none", reason)
+        else:
+            log.info("Screen %s: name=%s geometry=%s dpi=%.1f", reason, screen.name(),
+                     screen.geometry().getRect(), screen.logicalDotsPerInch())
+
+    def _watch_screen(self, screen):
+        screen.geometryChanged.connect(self._geometry_changed)
+        screen.logicalDotsPerInchChanged.connect(self._dpi_changed)
+
+    def _geometry_changed(self, rect):
+        self._screen_log("geometry changed", self.sender())
+
+    def _dpi_changed(self, dpi):
+        self._screen_log("DPI changed", self.sender())
+
+    def _screen_added(self, screen):
+        self._watch_screen(screen)
+        self._screen_log("added", screen)
+
+    def _screen_removed(self, screen):
+        self._screen_log("removed", screen)
+
+    def _primary_changed(self, screen):
+        self._screen_log("primary changed", screen)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -782,8 +840,9 @@ class MainWindow(QMainWindow):
             trace.close()
 
     def toggle_microscope(self):
-        if self.large_view and self.large_view.isVisible():
-            self.large_view.close()
+        view = self.large_view
+        if view and view.isVisible() and not view.isMinimized() and view.isActiveWindow():
+            view.close_view("F8")
         else:
             self.open_microscope()
 
@@ -1436,6 +1495,16 @@ class MainWindow(QMainWindow):
         self.settings.setValue("experiment/trial_type", self.ws.trial_type)
         self.settings.setValue("experiment/recent", json.dumps(self.session.recent_ids[:12]))
 
+    def dispose_microscope(self):
+        view, self.large_view = self.large_view, None
+        if view is not None:
+            view.close_view("main window closing")
+            view.deleteLater()
+            # Outside exec() (including an exception escaping it), no event
+            # loop remains to deliver deferred deletion of this top-level.
+            if not self.thread().loopLevel():
+                QApplication.sendPostedEvents(view, QEvent.DeferredDelete)
+
     def closeEvent(self, e):
         if not self.session.save_note():
             e.ignore()
@@ -1455,7 +1524,7 @@ class MainWindow(QMainWindow):
             self._error("DAQ still stopping", "Waiting for DAQ cleanup. Check the output independently before closing.")
             e.ignore()
             return
-        for tm in (self.plot_timer, self.ui_timer, self.poll_timer):
+        for tm in (self.plot_timer, self.ui_timer, self.poll_timer, self.diagnostic_timer):
             tm.stop()
         ws.poll()
         # Wait until every queued sample is on disk (no fixed timeout); only a dead writer ends the wait.
@@ -1476,8 +1545,7 @@ class MainWindow(QMainWindow):
         if ws.recording.stage_trace:
             ws.recording.stage_trace.close()
         self.statusBar().showMessage("Saving the microscope video…")
-        if self.large_view:
-            self.large_view.close()
+        self.dispose_microscope()
         self.microscope.shutdown()
         self.file_catalog.shutdown()
         self.report_worker.shutdown(wait=False, cancel_futures=True)

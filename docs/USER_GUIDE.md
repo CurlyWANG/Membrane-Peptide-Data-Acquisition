@@ -71,6 +71,14 @@ Stop All 还会停止录制，文件中可能只有开始标记。结合运行�
 
 需要核对物理端口时，按[硬件验收](HARDWARE_VALIDATION.md)测量。若停止监测时报 **Safe output not confirmed**，用仪表核对端口读数。
 
+### 找回显微镜大窗口
+
+从 4.2.0-alpha.10 起，使用 Direct camera 时可在 LDA 内按 **F8** 打开大窗口。它有自己的 Windows 任务栏按钮 **Microscope view – LDA**，默认置顶，点 **On top** 可切换。最小化主窗口不会收起它。如果被遮挡或最小化，从主窗口按 **F8** 叫回，也可用任务栏或 Alt+Tab。Win+D 后可先点主窗口任务栏按钮再按 F8。
+
+大窗口在前面且有焦点时，**F8**、Esc、Close 或 × 都会关闭它，Live 和录像继续。主窗口确认退出时两窗一起关闭。出现确认或错误提示时，先处理提示再操作大窗口。
+
+遇到卡顿或窗口被遮挡，记下时间，从 Help → Open log folder 取当天的 `lda-YYYYMMDD.log` 和对应的 hang 日志。运行日志记录窗口和屏幕变化、超过 50 ms 的第 2 代垃圾回收、启动时和每 10 分钟的资源用量。采集延迟行里 `read_ms` 是读数耗时，`refill_ms` 是第二次 AO 补写耗时。
+
 ### 可选外设
 
 - **NIS（Windows）**：原生 NIS 开 Live，保持可见；LDA 的 NIS Live 是窗口预览，不是 SDK 直驱。用 NIS 原生 Auto 保存照片，配置独立的监看目录；LDA 的录像使用当前预览。详见[项目 README 的相机限制](../README.md#known-limitations-current-version)。

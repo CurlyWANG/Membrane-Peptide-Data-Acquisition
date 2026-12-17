@@ -4,6 +4,14 @@
 - 日期为美东时间。每个版本都有对应的 git 标签 `v<版本号>`。git 历史从 1.0.0-alpha.3 开始，alpha.1 和 alpha.2 只有文字记录。
 - 每个版本的"验证情况"写明这一版实际测试过什么。用户已在实验室 Windows 电脑上运行 alpha.33。各版本的真机验收以对应版本记录为准。
 
+## [4.2.0-alpha.10] — 2026-12-17
+
+- 直连显微镜大窗口独立于主窗口，默认置顶，可从 Windows 任务栏或 Alt+Tab 找回。最小化主窗口不再连带最小化大窗口。Win+D 仍可收起两者。主窗口确认退出时一并关闭，取消退出则保留。模态提示期间临时撤下大窗口置顶。
+- F8 在大窗口活动时关闭它，在其他 LDA 窗口活动时打开或叫回大窗口，包括恢复最小化的窗口。F5、F7、F9、F12 保留应用级作用。
+- 运行日志新增慢速第 2 代 GC、进程资源、屏幕和窗口状态。采集停顿日志和 hang 转储的 `refill_ms` 单列第二次 AO 补写耗时，未完成时为 `n/a`。不改变 TDMS、事件和报告格式。
+
+**验证**：macOS 27.3 arm64，PySide6 6.12.1 离屏仿真。运行 `tools/dev/run_tests.sh -q tests/test_microscope_window.py tests/test_acquisition_diagnostics.py tests/test_independent_view.py tests/test_runtime_diagnostics.py tests/test_version.py -o faulthandler_timeout=60`，64 项通过（104.29 秒）。`tools/dev/run_tests.sh -q -o faulthandler_timeout=120` 全量 2699 项通过（983.96 秒）。两次均无失败或跳过。开发中曾遇 Qt 菜单销毁阻塞和应用样式表时的原生崩溃，补充无事件循环时的窗口清理后两轮均未复现，根因未确认。未在 Windows 真机验证任务栏、Alt+Tab、置顶与模态框叠放、快捷键、远程重连、进程内存读取、长时间运行日志、相机及 NI 任务释放和实际输出。Qt 依据引用当前 Qt 6 官方文档，未逐字核对 PySide6 6.12.1 对应版本页。
+
 ## [4.2.0-alpha.9] — 2026-12-16
 
 - AO 整块写入成功后才提交协议进度、手动变更和协议标记。短写只保留驱动确认的命令前缀，不重发。每个通道在同一块生成前多次设值，只记录实际生效的最后一次。
