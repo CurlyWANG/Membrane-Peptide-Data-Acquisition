@@ -1,0 +1,22 @@
+# 离屏界面测试
+
+在仓库根目录运行 `tools/dev/run_tests.sh -q`。脚本使用当前工作区的 .venv 和 Qt offscreen。测试仅用仿真和临时数据。
+
+## 复现实验电脑的 125% 缩放
+
+设置 1920×1080 的虚拟屏幕。单独设置 `QT_SCALE_FACTOR=1.25` 会缩小默认离屏桌面的逻辑尺寸，可能容不下窗口恢复测试中的 770×500 窗口。以下命令用相对路径，避免平台插件误读工作区路径中的中文。
+
+```sh
+mkdir -p .lda-home
+cat > .lda-home/screen.json <<'JSON'
+{"screens":[{"name":"offscreen","x":0,"y":0,"width":1920,"height":1080,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1.0}]}
+JSON
+
+QT_QPA_PLATFORM=offscreen:configfile=.lda-home/screen.json \
+QT_SCALE_FACTOR=1.25 LDA_HOME="$(mktemp -d)" \
+tools/dev/run_tests.sh -q tests/test_microscope_window.py tests/test_camera_panel.py \
+  tests/test_independent_view.py tests/test_ui_geometry.py tests/test_version.py \
+  -o faulthandler_timeout=120
+```
+
+在上述配置下，Qt 逻辑屏幕为 1536×864。macOS 离屏字体与 Windows 的 Segoe UI 有差异，真机检查见[硬件验收](../../docs/HARDWARE_VALIDATION.md#alpha12-camera)。

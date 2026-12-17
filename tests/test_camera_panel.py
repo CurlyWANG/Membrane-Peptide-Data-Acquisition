@@ -552,7 +552,7 @@ def test_controls_and_layout(panel, monkeypatch):
         assert p.note.height() == 22 and p.view.height() >= 135
         assert p.note.placeholderText() == "Note (optional)"
         p.note.setText("before peptide 50nM")
-        assert p.contexts[-1][4] + ".tif" in p.note.toolTip()
+        assert p.note.toolTip() == f"Photo filename: {p.contexts[-1][4]}.tif"
         assert p.view.width() == p.live.width() + 4 + p.video_button.width()
         assert p.view.width() == size[0] - 174
     for obj in [*p.findChildren(QWidget), *p.device_menu.menu().actions()]:

@@ -1,6 +1,7 @@
 """Temporary second view of the panel's live image and the main DAQ display."""
 import logging
 import time
+from html import escape
 
 import numpy as np
 import pyqtgraph as pg
@@ -12,7 +13,6 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QGridLayout, QHBoxLayout
 
 from .recent_photos import RecentPhotos
 from .camera_controls import Controls, Overlay, Recovery, reserved_width, tabular
-from .widgets.common import ReadingLabel
 from ..analysis.decimate import minmax
 from ..hardware.cameras.folder_watch import photo_stem
 
@@ -48,19 +48,39 @@ def flexible(row):
     return label
 
 
-class MicroscopeReading(ReadingLabel):
-    def paintEvent(self, event):
-        # A disconnected stage needs the full cell, including the unit column.
-        if self.text() != "— Not connected":
-            return super().paintEvent(event)
-        painter = QPainter(self)
-        font = self.font()
-        font.setPixelSize(12)
-        font.setWeight(font.Weight.Normal)
-        painter.setFont(font)
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(self.contentsRect(), Qt.AlignRight | Qt.AlignVCenter, self.text())
-        painter.end()
+class MicroscopeReading(QLabel):
+    """Keep the value and unit together, even in a 95 px collapsed cell."""
+
+    def __init__(self, color):
+        super().__init__(alignment=Qt.AlignLeft | Qt.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setTextFormat(Qt.RichText)
+        self.setStyleSheet(f"color: {color}")
+        tabular(self)
+        self.value = None
+        self.display("—")
+        # Smaller type must not move the next row.
+        self.setMinimumHeight(self.sizeHint().height())
+
+    def display(self, value):
+        if self.value == value:
+            return
+        self.value = value
+        self.setToolTip(value)
+        self._fit_text()
+
+    def _fit_text(self):
+        number, _, unit = self.value.partition(" ")
+        for digits, suffix in ((17, 12), (16, 11), (14, 10), (12, 10)):
+            self.setText(f'<span style="font-size:{digits}px; font-weight:600">{escape(number)}</span>'
+                         f' <span style="font-size:{suffix}px">{escape(unit)}</span>')
+            if self.sizeHint().width() <= self.contentsRect().width():
+                break
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._fit_text()
 
 
 class FilenameLabel(QLabel):
@@ -188,6 +208,7 @@ class MicroscopeWindow(QWidget):
         self.top = top
         top.setSpacing(4)
         top.addWidget(c.status)
+        top.addSpacing(8)
         top.addStretch()
         self.device_menu = QToolButton(text="≡")
         self.device_menu.setMenu(p.window_menu(self))
@@ -330,12 +351,8 @@ class MicroscopeWindow(QWidget):
             caption = QLabel(title, objectName="caption")
             caption.setToolTip(title)
             caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            line = MicroscopeReading()
-            line.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            line.setTextFormat(Qt.PlainText)
             color = {"i": "trace_i", "cmd": "trace_v"}.get(key, "text")
-            line.setStyleSheet(f"color: {self.main.theme[color]};font-size:17px;font-weight:600")
-            tabular(line)
+            line = MicroscopeReading(self.main.theme[color])
             self.readings[key] = line, caption
             row, col = divmod(index, 2)
             grid.addWidget(caption, row * 2, col)
@@ -410,7 +427,7 @@ class MicroscopeWindow(QWidget):
         wide = self.width() >= 1060
         target = self.top if wide else self.summary_row
         if target.indexOf(self.summary) < 0:
-            target.insertWidget(1 if wide else 0, self.summary, 1)
+            target.insertWidget(2 if wide else 0, self.summary, 1)
             self.summary.parentWidget().updateGeometry()
             self.layout().activate()
 
@@ -467,8 +484,7 @@ class MicroscopeWindow(QWidget):
             value = w.ao_value.text() if key == "cmd" else w.measure.rows[key].text()
             if key.endswith(" Z") and (value == "—" or w.ws.recording.stage_trace is None):
                 value = "— Not connected"
-            line.setText(value)
-            line.setToolTip(value)
+            line.display(value)
 
     def sync_controls(self):
         p, c = self.panel, self.controls

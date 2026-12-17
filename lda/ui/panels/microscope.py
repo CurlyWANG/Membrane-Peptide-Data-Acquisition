@@ -242,7 +242,7 @@ class MicroscopePanel(Card):
         self.ws.cell = f"Cell{self.cell}"
         stem = microscope_stem(self.cell, str(exp.metadata["lipid"].get("type") or ""),
                                exp.pipette if self.pipette_button.isChecked() else None, self.note.text())
-        self.note.setToolTip(f"Media filename: {stem}.tif")
+        self.note.setToolTip(f"Photo filename: {stem}.tif")
         context = (exp.folder(), exp.experiment_id, exp.pipette, self.cell, stem, exp.media_index())
         if not self.contexts or self.contexts[-1] != context:
             if self.contexts and self.contexts[-1][:4] != context[:4]:

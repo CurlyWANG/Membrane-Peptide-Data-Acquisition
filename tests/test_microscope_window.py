@@ -187,6 +187,48 @@ def test_layout_and_source(main, tmp_path):
     assert not restored.isVisible() and p.pause_message is None
 
 
+@pytest.mark.parametrize("compact", [False, True])
+def test_readings_fit_without_moving_neighbours(main, compact):
+    from PySide6.QtWidgets import QLabel
+
+    main.ui_timer.stop()
+    main.open_microscope()
+    view = main.large_view
+    view.resize(760, 460)
+    view.collapse(compact)
+    QApplication.processEvents()
+    visible = [item for pair in view.readings.values() for item in pair if item.isVisible()]
+    original = [item.geometry() for item in visible]
+    values = [("0.0 pA", "—"), ("-1234.5 pA", "1.23e+05 Ω"), ("-1234.56 pA", "-1.23e+05 GΩ"),
+              ("— Not connected", "9.99 MΩ"), ("-123456.78 pA", "-1.234e-05 Ω")]
+    for current, resistance in values:
+        main.measure.rows["i"].setText(current)
+        main.measure.rows["r"].setText(resistance)
+        view.sync()
+        QApplication.processEvents()
+        assert original == [item.geometry() for item in visible]
+        for key, (line, caption) in view.readings.items():
+            if not line.isVisible():
+                continue
+            assert line.x() == caption.x() and line.alignment() & Qt.AlignLeft
+            expected = {"i": current, "r": resistance, "Motor Z": "— Not connected",
+                        "Piezo Z": "— Not connected"}.get(key, line.toolTip())
+            assert QTextDocumentFragment.fromHtml(line.text()).toPlainText().strip() == expected
+            # An unconstrained label measures both rich text spans together.
+            probe = QLabel()
+            probe.setFont(line.font())
+            probe.setTextFormat(line.textFormat())
+            probe.setText(line.text())
+            assert probe.sizeHint().width() <= line.contentsRect().width(), (key, expected)
+            assert probe.sizeHint().height() <= line.contentsRect().height(), (key, expected)
+    view.collapse(not compact)
+    QApplication.processEvents()
+    line = view.readings["i"][0]
+    assert line.sizeHint().width() <= line.contentsRect().width()
+    if compact:
+        assert "font-size:17px" in line.text()
+
+
 def test_keys_and_readings(main, monkeypatch):
     main.open_microscope()
     v = main.large_view
@@ -499,7 +541,7 @@ def test_header_widths(main):
             assert v.summary.y() > v.note.geometry().bottom(), width
         else:
             assert v.summary.geometry().bottom() < v.note.y()
-            assert v.controls.status.geometry().right() < v.summary.x()
+            assert v.summary.x() - v.controls.status.geometry().right() - 1 >= 12
             assert v.summary.geometry().right() < v.device_menu.x()
         assert v.stop.mapTo(v, v.stop.rect().topRight()).x() == width - 18
         row = (v.controls.status, v.device_menu,

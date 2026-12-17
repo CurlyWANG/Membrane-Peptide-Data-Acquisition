@@ -241,6 +241,50 @@ def test_cancel_quit_allows_camera_start(window, monkeypatch):
     assert panel.feed.state == "live"
 
 
+def test_daq_still_stopping_restores_camera_controls(window, monkeypatch):
+    ws, panel = window.ws, window.microscope
+    ws.start_monitoring()
+    ws.start_recording()
+    finish = threading.Event()
+    stop_backend, stop_acquisition = ws.backend.stop, ws.acquisition.stop
+    during_stop = []
+
+    def delayed_release():
+        finish.wait(10)
+        stop_backend()
+
+    def short_wait():
+        # Observe both entry points after Yes, before shutdown returns.
+        window.open_microscope()
+        during_stop.append((panel.live.isEnabled(), window.large_view is None))
+        return stop_acquisition(timeout=.1)
+
+    monkeypatch.setattr(ws.backend, "stop", delayed_release)
+    monkeypatch.setattr(ws.acquisition, "stop", short_wait)
+    confirm = Mock(return_value=QMessageBox.Yes)
+    warning, safety = Mock(), Mock()
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    monkeypatch.setattr(QMessageBox, "warning", warning)
+    monkeypatch.setattr(QMessageBox, "critical", safety)
+    try:
+        assert not window.close()
+        assert confirm.call_args.args[1] == "Quit"
+        assert ws.acquisition.worker_alive
+        assert warning.call_args.args[1] == "DAQ still stopping"
+        assert during_stop == [(False, True)]
+        assert window.isVisible() and panel.live.isEnabled()
+        window.open_microscope()
+        assert window.large_view.isVisible()
+    finally:
+        finish.set()
+        assert stop_acquisition()
+    panel.live.click()
+    wait_for(lambda: panel.full_frame is not None)
+    assert panel.feed.state == "live" and window.large_view.live.isChecked()
+    safety.assert_called_once()
+    assert safety.call_args.args[1] == "Safe output not confirmed"
+
+
 def test_late_camera_release_after_view_deletion(window):
     view = open_view(window)
     panel = window.microscope
