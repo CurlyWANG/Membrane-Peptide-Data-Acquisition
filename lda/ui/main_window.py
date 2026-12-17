@@ -447,6 +447,7 @@ class MainWindow(QMainWindow):
         self.measure.setMinimumWidth(230)
         self.microscope = MicroscopePanel(ws, t, self.settings)
         self.large_view = None
+        self._microscope_closing = False
         self.microscope.enlarge.connect(self.open_microscope)
         self.microscope.notice.connect(lambda text: self.statusBar().showMessage(text, 8000))
         self.events = EventLogPanel(ws, t)
@@ -848,7 +849,7 @@ class MainWindow(QMainWindow):
             self.open_microscope()
 
     def open_microscope(self):
-        if not self.microscope.direct:
+        if self._microscope_closing or not self.microscope.direct:
             return
         if self.large_view is None:
             from .microscope_window import MicroscopeWindow
@@ -1548,6 +1549,11 @@ class MainWindow(QMainWindow):
         if ws.recording.stage_trace:
             ws.recording.stage_trace.close()
         self.statusBar().showMessage("Saving the microscope video…")
+        # shutdown() processes events while releasing the camera and saving
+        # video. Keep the owner alive but prevent F8 from reopening it.
+        self._microscope_closing = True
+        if self.large_view is not None:
+            self.large_view.close_view("main window closing")
         self.microscope.shutdown()
         self.dispose_microscope()
         release_plot_menus(self)

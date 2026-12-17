@@ -189,6 +189,37 @@ def test_live_owner_shutdown(window, monkeypatch):
     assert_disposed(window, view)
 
 
+def test_view_hidden_while_camera_shuts_down(window, monkeypatch):
+    view = open_view(window)
+    view.live.click()
+    panel = window.microscope
+    wait_for(lambda: panel.full_frame is not None)
+    feed = panel.feed
+    camera_thread = feed.thread
+    shutdown = feed.shutdown
+    observed = []
+
+    def check_shutdown(timeout):
+        result = shutdown(timeout)
+        # Record inside the Qt callback, assert outside so pytest sees failures.
+        observed.append((shiboken6.isValid(view), view.isVisible()))
+        window.toggle_microscope()  # F8 during the nested event processing
+        observed.append((shiboken6.isValid(view), view.isVisible()))
+        return result
+
+    monkeypatch.setattr(feed, "shutdown", check_shutdown)
+    confirm = Mock(return_value=QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    window.ws.start_monitoring()
+    window.ws.start_recording()
+    assert window.close()
+    confirm.assert_called_once()
+    assert confirm.call_args.args[1] == "Quit"
+    assert observed == [(True, False), (True, False)]
+    assert feed.state == "idle" and not camera_thread.is_alive()
+    assert_disposed(window, view)
+
+
 def test_late_camera_release_after_view_deletion(window):
     view = open_view(window)
     panel = window.microscope
