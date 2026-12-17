@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
+import gc
 import json
 import logging
 import os
@@ -145,6 +146,8 @@ def main(argv=None) -> int:
         finally:
             # An exception escaping exec() can bypass aboutToQuit.
             win.dispose_microscope()
+            # exec() has now delivered deferred deletions from closeEvent.
+            gc.collect()
     # A "started" line without this line means LDA was killed or crashed (see the hang log for stacks).
     log.info("%s exited normally (code %s)", APP_NAME, code)
     return code

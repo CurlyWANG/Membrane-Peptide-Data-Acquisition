@@ -1,4 +1,5 @@
 """Low-overhead acquisition diagnostics, independent of the DAQ backend."""
+import ctypes as ct
 import gc
 import logging
 import sys
@@ -45,7 +46,7 @@ class GCMonitor:
                 # current_thread() may register a dummy thread under a lock
                 # for a native Qt thread. Only look up registered threads.
                 ident = threading.get_ident()
-                thread = threading._active.get(ident)
+                thread = getattr(threading, "_active", {}).get(ident)
                 name = thread.name if thread else f"native-{ident}"
                 self.pending.append((wall, elapsed, counts, info["collected"], info["uncollectable"], name))
 
@@ -59,23 +60,27 @@ class GCMonitor:
 gc_monitor = GCMonitor()
 
 
+class _MemoryCounters(ct.Structure):  # PROCESS_MEMORY_COUNTERS_EX
+    _fields_ = [("cb", ct.c_uint32), ("PageFaultCount", ct.c_uint32)] + [
+        (name, ct.c_size_t) for name in (
+            "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+            "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
+            "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+
+if sys.platform == "win32":
+    _kernel = ct.WinDLL("kernel32")
+    _kernel.GetCurrentProcess.argtypes = []
+    _kernel.GetCurrentProcess.restype = ct.c_void_p
+    if hasattr(_kernel, "K32GetProcessMemoryInfo"):
+        _kernel.K32GetProcessMemoryInfo.argtypes = [ct.c_void_p, ct.POINTER(_MemoryCounters), ct.c_uint32]
+        _kernel.K32GetProcessMemoryInfo.restype = ct.c_int
+
+
 def _windows_memory(kernel):
-    import ctypes as ct
-
-    class Counters(ct.Structure):  # PROCESS_MEMORY_COUNTERS_EX
-        _fields_ = [("cb", ct.c_uint32), ("PageFaultCount", ct.c_uint32)] + [
-            (name, ct.c_size_t) for name in (
-                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
-                "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
-
-    counters = Counters()
+    counters = _MemoryCounters()
     counters.cb = ct.sizeof(counters)
-    kernel.GetCurrentProcess.restype = ct.c_void_p
-    read = kernel.K32GetProcessMemoryInfo
-    read.argtypes = [ct.c_void_p, ct.POINTER(Counters), ct.c_uint32]
-    read.restype = ct.c_int
-    if not read(kernel.GetCurrentProcess(), ct.byref(counters), counters.cb):
+    if not kernel.K32GetProcessMemoryInfo(kernel.GetCurrentProcess(), ct.byref(counters), counters.cb):
         raise ct.WinError()
     return {"rss": counters.WorkingSetSize, "private": counters.PrivateUsage}
 
@@ -84,8 +89,7 @@ def resource_snapshot():
     """Memory in bytes, cumulative collections and live Python threads."""
     try:
         if sys.platform == "win32":
-            import ctypes
-            memory = _windows_memory(ctypes.windll.kernel32)
+            memory = _windows_memory(_kernel)
         else:
             import resource
             peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss

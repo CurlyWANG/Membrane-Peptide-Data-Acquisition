@@ -492,9 +492,14 @@ class MicroscopeWindow(QWidget):
         rect, focus = self.geometry(), self.focusWidget()
         hint = Qt.WindowStaysOnTopHint
         flags = self.windowFlags()
+        handle = self.windowHandle()
+        if handle is None:
+            self.pin.setChecked(bool(flags & hint))
+            log.info("Microscope view On top requested=%s actual=n/a", checked)
+            return
         self.changing_pin = True
         try:
-            self.windowHandle().setFlag(hint, checked)
+            handle.setFlag(hint, checked)
             self.overrideWindowFlags(flags | hint if checked else flags & ~hint)
             if self.isHidden():  # Some window managers remap after a flag change.
                 self.show()
@@ -507,8 +512,9 @@ class MicroscopeWindow(QWidget):
         finally:
             self.changing_pin = False
 
+        handle = self.windowHandle()
         log.info("Microscope view On top requested=%s actual=%s",
-                 checked, bool(self.windowHandle().flags() & hint))
+                 checked, bool(handle.flags() & hint) if handle else "n/a")
 
     def event(self, event):
         # Activation is asynchronous. A key already routed to this window
@@ -541,7 +547,10 @@ class MicroscopeWindow(QWidget):
         if self.isMinimized():
             self.showNormal()
         if not self.isVisible():
-            screen = self.main.screen()
+            screen = self.main.screen() or self.screen()
+            if screen is None:
+                log.info("Microscope view cannot open without a screen")
+                return
             area = screen.availableGeometry()
             self.display = (*area.getRect(), screen.devicePixelRatio(), screen.logicalDotsPerInch())
             rect = self.settings.value(KEY + "rect")
@@ -552,8 +561,9 @@ class MicroscopeWindow(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
+        screen = self.screen()
         log.info("Microscope view opened geometry=%s screen=%s On top=%s",
-                 self.geometry().getRect(), self.screen().name(), self.pin.isChecked())
+                 self.geometry().getRect(), screen.name() if screen else "n/a", self.pin.isChecked())
 
     def showEvent(self, event):
         self.close_reason = None
@@ -589,8 +599,7 @@ class MicroscopeWindow(QWidget):
     def closeEvent(self, event):
         self.close_reason = self.close_reason or "window button"
         log.info("Microscope view closed (%s)", self.close_reason)
-        if self.isVisible() and self.close_reason != "main window closing":
-            if self.main.isMinimized():
-                self.main.showNormal()
+        if (self.isVisible() and self.close_reason != "main window closing"
+                and self.main.isVisible() and not self.main.isMinimized()):
             self.main.activateWindow()
         super().closeEvent(event)

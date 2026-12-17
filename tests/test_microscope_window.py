@@ -1,3 +1,4 @@
+import gc
 import time
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
@@ -5,7 +6,7 @@ from multiprocessing import get_context
 import numpy as np
 import pytest
 from PIL import Image, ImageFilter
-from PySide6.QtCore import QPoint, QPointF, QRect, QSettings, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, Qt
 from PySide6.QtGui import QTextDocumentFragment, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QScrollBar
@@ -37,8 +38,10 @@ def main(tmp_path):
     w.microscope.finish_movie()
     ws.shutdown()
     ws.poll()
-    w.close()
-    app.processEvents()
+    assert w.close()
+    w.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    gc.collect()
 
 
 def test_live_window(main, monkeypatch):
@@ -163,7 +166,7 @@ def test_layout_and_source(main, tmp_path):
     v.setGeometry(10, 45, 770, 500)
     v.canvas.set_zoom(2.)
     v.close()
-    main.large_view = None
+    main.dispose_microscope()
     main.open_microscope()
     restored = main.large_view
     assert restored.compact and restored.canvas.zoom == 2

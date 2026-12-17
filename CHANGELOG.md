@@ -8,9 +8,13 @@
 
 - 直连显微镜大窗口独立于主窗口，默认置顶，可从 Windows 任务栏或 Alt+Tab 找回。最小化主窗口不再连带最小化大窗口。Win+D 仍可收起两者。主窗口确认退出时一并关闭，取消退出则保留。模态提示期间临时撤下大窗口置顶。
 - F8 在大窗口活动时关闭它，在其他 LDA 窗口活动时打开或叫回大窗口，包括恢复最小化的窗口。F5、F7、F9、F12 保留应用级作用。
-- 运行日志新增慢速第 2 代 GC、进程资源、屏幕和窗口状态。采集停顿日志和 hang 转储的 `refill_ms` 单列第二次 AO 补写耗时，未完成时为 `n/a`。不改变 TDMS、事件和报告格式。
+- 运行日志新增慢速第 2 代 GC、进程资源、屏幕和窗口状态。采集停顿日志和 hang 转储的 `refill_ms` 单列第二次 AO 补写耗时，补写失败时计到异常发生，未进入补写时为 `n/a`。不改变 TDMS、事件和报告格式。
+- 审查栈显示，后台线程回收 pyqtgraph 无父菜单时，Qt 信号锁与 Python GIL 互相等待。现在退出和重建绘图时，先在界面线程禁用并销毁旧菜单，再删除控件。重建不主动触发 GC。测试夹具逐例清理窗口，避免部件累积后应用样式表时崩溃。测试确认旧菜单没有残留，无法证明低概率的锁互等今后绝不会发生。
+- 退出时先释放相机，再删除大窗口，延迟回调不再访问已删除的发起窗口。单独关闭大窗口时，已最小化的主窗口保持最小化。
 
-**验证**：macOS 27.3 arm64，PySide6 6.12.1 离屏仿真。运行 `tools/dev/run_tests.sh -q tests/test_microscope_window.py tests/test_acquisition_diagnostics.py tests/test_independent_view.py tests/test_runtime_diagnostics.py tests/test_version.py -o faulthandler_timeout=60`，64 项通过（104.29 秒）。`tools/dev/run_tests.sh -q -o faulthandler_timeout=120` 全量 2699 项通过（983.96 秒）。两次均无失败或跳过。开发中曾遇 Qt 菜单销毁阻塞和应用样式表时的原生崩溃，补充无事件循环时的窗口清理后两轮均未复现，根因未确认。未在 Windows 真机验证任务栏、Alt+Tab、置顶与模态框叠放、快捷键、远程重连、进程内存读取、长时间运行日志、相机及 NI 任务释放和实际输出。Qt 依据引用当前 Qt 6 官方文档，未逐字核对 PySide6 6.12.1 对应版本页。
+**验证**：macOS 27.3 arm64，PySide6 6.12.1 离屏仿真。运行 `tools/dev/run_tests.sh -q tests/test_microscope_window.py tests/test_acquisition_diagnostics.py tests/test_independent_view.py tests/test_runtime_diagnostics.py tests/test_version.py -o faulthandler_timeout=60`，连续 3 轮各 73 项通过。独立窗口、显微镜、相机面板及运行诊断四文件组合连续 10 轮各 65 项通过，默认捕获单跑显微镜窗口连续 3 轮各 17 项通过。`tools/dev/run_tests.sh -q -o faulthandler_timeout=120` 全量两轮各 2708 项通过（637.62 秒、615.00 秒）。上述各轮均无失败、跳过、卡死或原生崩溃。
+
+未在 Windows 真机验证任务栏、Alt+Tab、置顶与模态框叠放、快捷键、远程重连、进程内存读取、长时间运行日志、相机及 NI 任务释放和实际输出。Qt 依据引用当前 Qt 6 官方文档，未逐字核对 PySide6 6.12.1 对应版本页。
 
 ## [4.2.0-alpha.9] — 2026-12-16
 

@@ -1,8 +1,10 @@
 """Top-level microscope, application shortcuts and shutdown in Simulation."""
+import gc
 import logging
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 import time
 from types import SimpleNamespace
@@ -13,7 +15,7 @@ import shiboken6
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 
 from lda.core.workstation import Workstation
 from lda.hardware.config import default_profile
@@ -34,10 +36,10 @@ def window(tmp_path, caplog, ui_sim_clock):
     if main.isVisible():
         ws.shutdown()
         ws.poll()
-        main.close()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
+        assert main.close()
     main.deleteLater()
-    app.sendPostedEvents(main, QEvent.DeferredDelete)
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    gc.collect()
 
 
 def wait_for(condition):
@@ -94,6 +96,125 @@ def test_independent_recall_and_close(window, monkeypatch, caplog):
         assert "Microscope view hidden by system" not in caplog.messages
 
 
+def test_plot_menus_destroyed_with_view(window):
+    def menus():
+        return {id(m): m for m in gc.get_objects()
+                if isinstance(m, QMenu) and shiboken6.isValid(m) and m.parent() is None}
+
+    baseline = set(menus())
+    view = open_view(window)
+    current = menus()
+    # Even retained wrappers must not keep native widgets alive past teardown.
+    added = [current[key] for key in current.keys() - baseline]
+    assert view.plot_widget.getViewBox().menu in added
+    assert view.plot_widget.getPlotItem().ctrlMenu in added
+    window.dispose_microscope()
+    assert_disposed(window, view)
+    assert all(not shiboken6.isValid(menu) for menu in added)
+    assert set(menus()) <= baseline
+
+
+def test_monitoring_rebuild_releases_menus_on_gui_thread(window, monkeypatch):
+    ws, area = window.ws, window.plots
+    gui = threading.get_ident()
+    destroyed = []
+
+    def observe():
+        destroyed.append(threading.get_ident())
+
+    def monitor_old_widgets():
+        menus = []
+        for index, item in enumerate(area.plots):
+            pair = item.getViewBox().menu, item.ctrlMenu
+            menus.extend(pair)
+            for root in (area.gw.widget(index), *pair):
+                for widget in (root, *root.findChildren(QWidget)):
+                    widget.destroyed.connect(observe, Qt.DirectConnection)
+        return menus
+
+    gc.collect()
+    old_items = list(area.plots)
+    menus = monitor_old_widgets()
+    assert menus and all(shiboken6.isValid(m) and m.parent() is None for m in menus)
+    ws.start_monitoring()
+    with monkeypatch.context() as patch:
+        collect = Mock(wraps=gc.collect)
+        patch.setattr(gc, "collect", collect)
+        area.rebuild(ws.profile)
+        collect.assert_not_called()
+    assert ws.monitoring and ws.acquisition.worker_alive
+    assert all(not shiboken6.isValid(m) for m in menus)
+    for item in old_items:
+        assert not item.menuEnabled() and item.getMenu() is None
+        assert not item.getViewBox().menuEnabled() and item.getViewBox().menu is None
+    assert all(item.menuEnabled() and item.getViewBox().menuEnabled() for item in area.plots)
+    del old_items, item, menus
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert destroyed and set(destroyed) == {gui}
+    destroyed.clear()
+    worker = threading.Thread(target=gc.collect)
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive() and not destroyed
+
+
+def test_close_leaves_main_minimized(window):
+    view = open_view(window)
+    window.showMinimized()
+    view.close_button.click()
+    QApplication.processEvents()
+    assert not view.isVisible() and window.isMinimized()
+
+
+def test_live_owner_shutdown(window, monkeypatch):
+    exceptions = []
+    monkeypatch.setattr(sys, "excepthook", lambda *args: exceptions.append(args))
+    confirm = Mock(return_value=QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    view = open_view(window)
+    view.live.click()
+    panel = window.microscope
+    wait_for(lambda: panel.full_frame is not None)
+    assert panel.connection_owner is view
+    ws = window.ws
+    ws.start_monitoring()
+    ws.start_recording()
+    assert window.close()
+    QApplication.processEvents()
+    confirm.assert_called_once()
+    assert confirm.call_args.args[1] == "Quit"
+    assert not exceptions
+    assert panel.feed.state == "idle" and not panel.releasing
+    assert not ws.acquisition.worker_alive and not ws.backend._running
+    assert_disposed(window, view)
+
+
+def test_late_camera_release_after_view_deletion(window):
+    view = open_view(window)
+    panel = window.microscope
+    panel.connection_owner = view
+    window.dispose_microscope()
+    assert_disposed(window, view)
+    panel.releasing = True
+    panel._feed_changed("released", None)
+    assert panel.connection_owner is window and not panel.releasing
+
+
+def test_missing_screen_or_handle(window, caplog, monkeypatch):
+    view = open_view(window)
+    with monkeypatch.context() as patch:
+        patch.setattr(view, "windowHandle", lambda: None)
+        view.pin.click()
+        assert view.pin.isChecked()
+        assert "On top requested=False actual=n/a" in caplog.text
+    view.close()
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "screen", lambda: None)
+        patch.setattr(view, "screen", lambda: None)
+        view.open_view()
+        assert not view.isVisible()
+
+
 def test_shortcuts_stop_all(window, monkeypatch):
     actions = {a.shortcut().toString(): a for a in window.actions() if isinstance(a, QAction)}
     for key in ("F5", "F7", "F8", "F9", "F12"):
@@ -122,7 +243,7 @@ def test_shortcuts_stop_all(window, monkeypatch):
     wait_for(lambda: ws.recording.idle and not ws.output.safety_pending)
     assert not ws.output.armed and ws.monitoring
     wait_for(lambda: ws.output.value_at(channel.id, ws.sample_index) == channel.safe_value)
-    assert not ws.protocols.run.state.active
+    wait_for(lambda: not ws.protocols.run.state.active)
     QTest.keyClick(v, Qt.Key_F8)
     assert not v.isVisible()
 

@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
 
+from shiboken6 import isValid
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import (
@@ -448,8 +449,8 @@ class MicroscopePanel(Card):
         if state == "released" and not self.lost:
             self.notice.emit("Camera released. You can open NIS.")
         owner = getattr(self, "connection_owner", self.window())
-        if not owner.isVisible():
-            owner = self.window()
+        if not isValid(owner) or not owner.isVisible():
+            owner = self.connection_owner = self.window()
         if state == "nis":
             box = QMessageBox(QMessageBox.Warning, "Camera Live", data, QMessageBox.Cancel, owner)
             switch = box.addButton("Use NIS window", QMessageBox.AcceptRole)

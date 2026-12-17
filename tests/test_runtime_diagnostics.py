@@ -47,6 +47,14 @@ def test_deferred_gc(caplog):
     assert len(monitor.pending) == 64 and monitor.pending[0][1] == 52
 
 
+def test_gc_without_thread_registry(monkeypatch):
+    monitor = diagnostics.GCMonitor(clock=iter([0, 60_000_000]).__next__)
+    monkeypatch.setattr(diagnostics, "threading", SimpleNamespace(get_ident=lambda: 42))
+    monitor.callback("start", {"generation": 2})
+    monitor.callback("stop", {"generation": 2, "collected": 0, "uncollectable": 0})
+    assert monitor.pending[0][-1] == "native-42"
+
+
 def test_real_collection():
     before = list(gc.callbacks)
     monitor = diagnostics.GCMonitor(threshold_ms=0)
@@ -124,3 +132,37 @@ def test_refill_timing(outputs, tmp_path, caplog, ui_sim_clock):
         assert 190 <= float(refill) < 400
     else:
         assert refill == "n/a" and calls == 0
+
+
+@pytest.mark.parametrize("failed_call", [1, 2])
+def test_failed_service_timing(failed_call, tmp_path, ui_sim_clock):
+    profile = default_profile()
+    bus = EventBus()
+    acq = AcquisitionEngine(bus)
+    output = OutputEngine(bus)
+    output.configure(profile)
+    service = output.service
+    calls = 0
+
+    def fail(*args):
+        nonlocal calls
+        calls += 1
+        if calls == failed_call:
+            time.sleep(.06)
+            raise RuntimeError("simulated service failure")
+        service(*args)
+
+    output.service = fail
+    path = tmp_path / "hang.log"
+    with HangWatchdog(path, lambda: "", timeout=60):
+        acq.start(SimulatedDAQ(profile), profile, output)
+        acq._thread.join(5)
+        assert not acq.worker_alive
+    assert acq.error == "simulated service failure"
+    line = next(row for row in path.read_text().splitlines() if "Acquisition loop error" in row)
+    refill = re.search(r"refill_ms=(\S+)", line).group(1)
+    if failed_call == 1:
+        assert refill == "n/a"
+    else:
+        assert float(refill) >= 55
+        assert float(re.search(r"read_ms=(\S+)", line).group(1)) < float(refill)

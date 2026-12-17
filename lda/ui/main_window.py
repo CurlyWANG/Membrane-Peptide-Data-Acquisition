@@ -1,6 +1,7 @@
 """LDA acquisition, devices and data workspace."""
 from __future__ import annotations
 
+import gc
 import math
 import ipaddress
 import json
@@ -41,7 +42,7 @@ from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
 from .theme import Theme, icon
 from .widgets.common import Card, ControlTile, FileListDelegate, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
-from .widgets.plot_area import ABBR, PlotArea
+from .widgets.plot_area import ABBR, PlotArea, release_plot_menus
 
 log = logging.getLogger(__name__)
 
@@ -1499,11 +1500,13 @@ class MainWindow(QMainWindow):
         view, self.large_view = self.large_view, None
         if view is not None:
             view.close_view("main window closing")
+            release_plot_menus(view)
             view.deleteLater()
             # Outside exec() (including an exception escaping it), no event
             # loop remains to deliver deferred deletion of this top-level.
             if not self.thread().loopLevel():
                 QApplication.sendPostedEvents(view, QEvent.DeferredDelete)
+                gc.collect()
 
     def closeEvent(self, e):
         if not self.session.save_note():
@@ -1545,8 +1548,9 @@ class MainWindow(QMainWindow):
         if ws.recording.stage_trace:
             ws.recording.stage_trace.close()
         self.statusBar().showMessage("Saving the microscope video…")
-        self.dispose_microscope()
         self.microscope.shutdown()
+        self.dispose_microscope()
+        release_plot_menus(self)
         self.file_catalog.shutdown()
         self.report_worker.shutdown(wait=False, cancel_futures=True)
         self.viewer.close()

@@ -115,6 +115,7 @@ class AcquisitionEngine:
         st = self.stats
         t0 = None
         wall = serviced = returned = delivered = refilled = end = None
+        refill_started = False
         previous_ms = None
 
         def timing(end):
@@ -125,7 +126,8 @@ class AcquisitionEngine:
             service = serviced if serviced is not None else end
             read = returned if returned is not None else end
             sinks = delivered if delivered is not None else end
-            refill = "n/a" if refilled is None else f"{(refilled-sinks)*1000:.3f}"
+            refill_end = refilled if refilled is not None else end
+            refill = f"{(refill_end-sinks)*1000:.3f}" if refill_started else "n/a"
             previous = "n/a" if previous_ms is None else f"{previous_ms:.3f}"
             return (f"start={timestamp(wall)} service_ms={(service-t0)*1000:.3f} "
                     f"read_ms={(read-service)*1000:.3f} sinks_ms={(sinks-read)*1000:.3f} "
@@ -147,6 +149,7 @@ class AcquisitionEngine:
                     previous_ms = gap * 1000
                 t0, wall = end, wall_start
                 serviced = returned = delivered = refilled = None
+                refill_started = False
                 watch.arm()
                 if self.output.outputs:
                     backlog = b.ao_backlog()
@@ -189,6 +192,7 @@ class AcquisitionEngine:
                 if self._stop.is_set():
                     break
                 if self.output.outputs:
+                    refill_started = True
                     backlog = b.ao_backlog()
                     st["min_ao_backlog_ms"] = min(st["min_ao_backlog_ms"], backlog / self.rate * 1000)
                     self.output.service(b, backlog)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
+import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
@@ -19,6 +20,23 @@ from ..theme import icon
 from .common import fmt_value
 
 ABBR = {"Voltage": "V", "Current": "I", "Command": "Cmd", "Position": "Z"}
+
+
+def release_plot_menus(root):
+    """Retire pyqtgraph 0.14's parentless menus on the GUI thread."""
+    plots = (root,) if isinstance(root, pg.PlotWidget) else root.findChildren(pg.PlotWidget)
+    for plot in plots:
+        item = plot.getPlotItem()
+        if item is None:
+            continue
+        # Hold both wrappers until the two context menu providers are
+        # disabled. setMenuEnabled clears ViewBox.menu but not ctrlMenu.
+        menus = item.getViewBox().menu, item.ctrlMenu
+        item.setMenuEnabled(False)
+        item.ctrlMenu = None
+        for menu in menus:
+            if menu is not None and shiboken6.isValid(menu):
+                shiboken6.delete(menu)
 
 
 class PlotArea(QWidget):
@@ -137,6 +155,7 @@ class PlotArea(QWidget):
         t = self.theme
         while self.gw.count():
             widget = self.gw.widget(0)
+            release_plot_menus(widget)
             widget.setParent(None)
             widget.deleteLater()
         self.curves, self.plots, self.cursor_lines, self.markers = [], [], [], []
