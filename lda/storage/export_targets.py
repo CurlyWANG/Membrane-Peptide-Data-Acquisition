@@ -1,0 +1,97 @@
+"""Identify a selected directory by its marker, never by drive letter alone."""
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+from .export_sources import is_link
+
+MARKER = ".lda-export-target.json"
+
+
+def windows_drives(kernel):
+    bits = kernel.GetLogicalDrives()
+    for i in range(26):
+        root = chr(65 + i) + ":\\"
+        if bits & (1 << i) and kernel.GetDriveTypeW(root) in (2, 3):
+            yield Path(root)
+
+
+def volumes():
+    if sys.platform == "win32":
+        import ctypes
+        yield from windows_drives(ctypes.windll.kernel32)
+        return
+    yield Path("/")
+    if sys.platform == "darwin":
+        for path in Path("/Volumes").glob("*"):
+            if not is_link(path) and path.is_dir():
+                yield path
+    elif Path("/proc/self/mountinfo").exists():
+        for line in Path("/proc/self/mountinfo").read_text().splitlines():
+            mount, fs = line.split(" - ", 1)
+            if fs.split()[1].startswith("/dev/"):
+                yield Path(mount.split()[4].replace(r"\040", " "))
+
+
+def marker(folder):
+    path = folder / MARKER
+    if is_link(folder) or is_link(path):
+        raise ValueError("Linked target or marker. Select the original folder in Settings.")
+    obj = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(obj, dict) or not obj.get("id"):
+        raise ValueError("Invalid marker. Choose a different target folder in Settings.")
+    return obj
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    id: str
+    volume: str
+    relative: str
+    checked: bool = True
+
+    @property
+    def folder(self):
+        return Path(self.volume) / self.relative
+
+    @classmethod
+    def select(cls, folder, name, checked=True):
+        folder = folder.resolve(strict=True)
+        roots = [v for v in volumes() if folder.is_relative_to(v)]
+        if not roots:
+            raise ValueError("Choose a local fixed or removable drive.")
+        volume = max(roots, key=lambda v: len(v.parts))
+        try:
+            info = marker(folder)
+        except FileNotFoundError:
+            info = dict(id=uuid4().hex, name=name, created_at=datetime.now().astimezone().isoformat())
+            with (folder / MARKER).open("x", encoding="utf-8") as f:
+                json.dump(info, f, ensure_ascii=False)
+        return cls(name, info["id"], str(volume), folder.relative_to(volume).as_posix(), checked)
+
+    def locate(self):
+        roots = sorted(dict.fromkeys(volumes()), key=lambda v: str(v) != self.volume)
+        matches, present = [], False
+        if Path(self.relative).anchor or ".." in Path(self.relative).parts:
+            raise ValueError("Invalid target path. Select the folder again in Settings.")
+        for root in roots:
+            p = root / self.relative
+            try:
+                if not p.is_dir():
+                    continue
+                present = True
+                if marker(p)["id"] == self.id and p.resolve() == p:
+                    matches.append(p)
+            except (OSError, ValueError):
+                continue
+        if len(matches) > 1:
+            raise ValueError("Duplicate marker ID. Disconnect the cloned drive and retry.")
+        if not matches:
+            reason = "Marker missing or changed" if present else "Not connected"
+            raise ValueError(f"{reason}. Connect the drive or reselect its folder in Settings.")
+        return matches[0]

@@ -8,9 +8,10 @@ from ...storage.file_manager import validate_patterns
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QLabel, QStackedWidget, QWidget, QLineEdit, QListWidget, QPushButton, QVBoxLayout)
+                               QLabel, QScrollArea, QStackedWidget, QWidget, QLineEdit, QListWidget, QPushButton, QVBoxLayout)
 
 from ..widgets.common import label
+from .export_targets import TargetEditor
 
 
 class SettingsDialog(QDialog):
@@ -65,6 +66,8 @@ class SettingsDialog(QDialog):
         f.addRow("Data folder", rr)
         f.addRow("Media folder", media_row)
         f.addRow("", label("New photos and videos are archived here by experiment, Cell and pipette.", "faint", wrap=True))
+        self.exports = TargetEditor(self, getattr(parent, "settings", None))
+        f.addRow("Export targets", self.exports)
         patterns = QHBoxLayout()
         for title, edit in (("Folder pattern", self.folder_pattern), ("File pattern", self.file_pattern)):
             group = QVBoxLayout()
@@ -112,7 +115,13 @@ class SettingsDialog(QDialog):
             group.addWidget(QLabel(("General", "Data & naming", "Display")[pages.count()], objectName="pageTitle"))
             group.addLayout(form)
             group.addStretch(1)
+            if form is f:
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setWidget(page)
+                page = scroll
             pages.addWidget(page)
+        self.nav = nav
         nav.currentRowChanged.connect(pages.setCurrentIndex)
         nav.setCurrentRow(0)
         body.addWidget(nav)
@@ -178,5 +187,6 @@ class SettingsDialog(QDialog):
         em.trial_types = types or em.trial_types
         if self.ws.trial_type not in em.trial_types:
             self.ws.trial_type = em.trial_types[0]
+        self.exports.save()
         self.theme_name = self.theme.currentData()
         self.accept()

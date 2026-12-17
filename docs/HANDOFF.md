@@ -10,7 +10,11 @@
 
 常驻开发工作区“LDA·开发”的分支为 `CurlyWANG/brant`。
 
+开发分支 `4.2.0-alpha.11` 已实现 Data → Export… 多目标导出，待独立审查和合并。新增内部清单 [lda-export/1](DATA_FORMAT.md#lda-export1)，请主管转告 Notebook，导入报告时忽略 `.lda-export/`，原件与副本沿用同一实验身份。未改报告、日志、TDMS。尚未打标签。
+
 ## 等实验室验收
+
+- alpha.11 按[一键导出](HARDWARE_VALIDATION.md#alpha11-export)核对双目标、预览、断盘恢复及 Mac 读回。
 
 - alpha.10 按[大窗口与诊断日志](HARDWARE_VALIDATION.md#alpha10-view)验证 Windows 置顶、模态框、快捷键、退出和 3 小时以上运行日志。
 - alpha.9 按[AO 停止操作验收](HARDWARE_VALIDATION.md#ao-stop)核对末块停止、重新 Arm、安全值等待、停录和实测端口。

@@ -598,6 +598,9 @@ class MicroscopePanel(Card):
             self.notice.emit(f"Video encoder unavailable: {exc}")
 
     def toggle_movie(self, *, dialog_parent=None):
+        if getattr(self.window(), "_export_busy", lambda: False)():
+            self.notice.emit("Finish or cancel export before recording video.")
+            return
         if self.movie is not None:
             self.finish_movie()
             return

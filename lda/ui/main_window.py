@@ -29,6 +29,7 @@ from ..reports.experiment import generate_report
 from ..storage.file_notes import ACQUISITION_NOTE, is_legacy_file_note
 from .bridge import BusBridge
 from .dialogs.data_viewer import DataViewer
+from .dialogs.export_dialog import ExportDialog, blocked
 from .dialogs.hardware_dialog import HardwareDialog
 from .dialogs.metadata_dialog import MetadataDialog
 from .dialogs.settings_dialog import SettingsDialog
@@ -110,7 +111,12 @@ class MainWindow(QMainWindow):
         self.report_future = None
         self.report_button = QPushButton("Export experiment report", clicked=self._generate_report)
         self.report_button.setToolTip("Export report 1.0 and event logs to the selected experiment’s Reports folder")
-        file_card.body.addWidget(self.report_button)
+        self.export_dialog = None
+        self.export_button = QPushButton("Export…", clicked=self._export)
+        exports = QHBoxLayout()
+        exports.addWidget(self.report_button, 1)
+        exports.addWidget(self.export_button)
+        file_card.body.addLayout(exports)
         self.data_filter = QLineEdit(placeholderText="Filter filenames, trial types or labels…")
         self.data_filter.textChanged.connect(self._filter_data_files)
         file_card.body.addWidget(self.data_filter)
@@ -892,8 +898,25 @@ class MainWindow(QMainWindow):
         root = self.data_experiment.currentData() if browse else None
         self.file_catalog.load(exp.folder(), exp.experiment_id, Path(root) if root else None, browse, exp.report_root())
 
+    def _export_busy(self):
+        return self.export_dialog is not None and self.export_dialog.future is not None
+
+    def _export(self):
+        if blocked(self):
+            return
+        if self.export_dialog is None:
+            self.export_dialog = ExportDialog(self)
+            self.export_dialog.finished.connect(self._export_closed)
+            self.export_dialog.show()
+        self.export_dialog.raise_()
+        self.export_dialog.activateWindow()
+
+    def _export_closed(self):
+        self.export_dialog.deleteLater()
+        self.export_dialog = None
+
     def _generate_report(self):
-        if self.report_future is not None:
+        if self.report_future is not None or self._export_busy():
             return
         exp = self.ws.experiment
         selected = self.data_experiment.currentData()
@@ -1025,6 +1048,10 @@ class MainWindow(QMainWindow):
         return "\n".join(details)
 
     def toggle_monitoring(self, on):
+        if on and self._export_busy():
+            self.monitor_b.setChecked(False)
+            self.statusBar().showMessage("Finish or cancel export first.", 3000)
+            return
         try:
             if on:
                 self.ws.start_monitoring()
@@ -1147,6 +1174,9 @@ class MainWindow(QMainWindow):
         self.settings.setValue("ui/window", self.win_combo.currentData())
 
     def configure_hardware(self):
+        if self.export_dialog:
+            self.statusBar().showMessage("Close the export window before changing hardware.", 3000)
+            return
         dlg = HardwareDialog(self.ws, self)
         if dlg.exec() and hasattr(dlg, "result_profile"):
             old_sim = self.ws.profile.simulated
@@ -1175,9 +1205,17 @@ class MainWindow(QMainWindow):
         if isinstance(trace, SicmLink):
             trace.period_ms = self.capture_ms
 
-    def open_settings(self):
+    def open_settings(self, *, export_target=None, example=None):
+        if self._export_busy():
+            self.statusBar().showMessage("Finish or cancel export first.", 3000)
+            return
         dlg = SettingsDialog(self.ws, self.theme.name, self)
+        if export_target is not None:
+            dlg.nav.setCurrentRow(1)
+            dlg.exports.focus_target(export_target, example)
         if dlg.exec():
+            if self.export_dialog:
+                self.export_dialog.scan()
             self.panel_ms = dlg.refresh_ms.currentData()
             self.settings.setValue("ui/panel_ms", self.panel_ms)
             self.ui_timer.setInterval(self.panel_ms)
@@ -1334,8 +1372,18 @@ class MainWindow(QMainWindow):
             self._fit_record_width()
         return super().eventFilter(watched, event)
 
+    def _update_export_controls(self):
+        reason = blocked(self)
+        if self._export_busy() and self.export_dialog.stage == "Generating reports":
+            reason = "Wait for report generation to finish."
+        self.export_button.setEnabled(not reason)
+        self.export_button.setToolTip(reason or "Export experiments and media to drives")
+        self.report_button.setEnabled(self.report_future is None and not self._export_busy())
+        self.monitor_b.setEnabled(self.ws.monitoring or not self._export_busy())
+
     def _update_ui(self):
         self._finish_report()
+        self._update_export_controls()
         self._update_video_label()
         recorder = self.ws.recording
         trace = recorder.stage_trace
@@ -1523,6 +1571,8 @@ class MainWindow(QMainWindow):
                     != QMessageBox.Yes:
                 e.ignore()
                 return
+        if self.export_dialog:
+            self.export_dialog.shutdown()
         ws.shutdown()
         if ws.acquisition.worker_alive:
             self._error("DAQ still stopping", "Waiting for DAQ cleanup. Check the output independently before closing.")
