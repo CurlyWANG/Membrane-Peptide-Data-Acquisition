@@ -1215,7 +1215,7 @@ class MainWindow(QMainWindow):
             dlg.exports.focus_target(export_target, example)
         if dlg.exec():
             if self.export_dialog:
-                self.export_dialog.scan()
+                self.export_dialog.scan(replacements=dlg.exports.replacements())
             self.panel_ms = dlg.refresh_ms.currentData()
             self.settings.setValue("ui/panel_ms", self.panel_ms)
             self.ui_timer.setInterval(self.panel_ms)

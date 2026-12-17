@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import sqlite3
+import stat
 
 from nptdms import TdmsFile
 
@@ -17,7 +18,20 @@ MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".mp4", ".avi", ".mo
 
 
 def is_link(path):
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+    # Path.is_junction is unavailable on Python 3.11. Fail closed on any
+    # Windows reparse point, including directory junctions.
+    try:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or stat.S_ISLNK(info.st_mode))
+
+
+def unsafe_relative(path):
+    # Settings can contain Windows syntax even when read on macOS.
+    windows = PureWindowsPath(path)
+    return bool(path.anchor or windows.anchor or ".." in path.parts or ".." in windows.parts)
 
 
 @dataclass(frozen=True)
@@ -47,6 +61,7 @@ class Experiment:
     siblings: tuple
     today: bool
     report: str
+    skipped: tuple = ()
 
     @property
     def media(self):
@@ -58,13 +73,13 @@ class Experiment:
         seen = set()
         for folder in (self.root, *self.siblings, self.media):
             exclude = self.layout.media if folder != self.media else self.layout.data
-            for path in _files(folder, exclude):
+            for path in _files(folder, exclude, self.skipped):
                 if path not in seen:
                     seen.add(path)
                     yield path
 
 
-def _files(folder, exclude):
+def _files(folder, exclude, skipped):
     if is_link(folder):
         raise ValueError(f"Linked folder {folder}. Select the original folder in Settings.")
     try:
@@ -72,13 +87,13 @@ def _files(folder, exclude):
     except FileNotFoundError:
         return
     for p in entries:
-        if (p == exclude or p.name in (".lda-export", ".lda-export-target.json")
+        if (p == exclude or p in skipped or p.name in (".lda-export", ".lda-export-target.json")
                 or p.name.startswith(".lda-report-") or p.name.endswith(".lda-part")):
             continue
         if is_link(p):
             raise ValueError(f"Linked path {p}. Remove the link before exporting.")
         if p.is_dir():
-            yield from _files(p, exclude)
+            yield from _files(p, exclude, skipped)
         elif p.is_file():
             yield p
         else:
@@ -89,22 +104,39 @@ def _metadata(path):
     if is_link(path):
         raise ValueError(f"Linked metadata {path}. Remove the link before exporting.")
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        obj = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
+    if (not isinstance(obj, dict) or not obj or not isinstance(obj.get("experiment", {}), dict)
+            or not isinstance(obj.get("experiment_id", ""), str)):
+        raise ValueError("Invalid metadata object")
+    return obj
 
 
-def discover(layout, today=None, cancel=None):
+def discover(layout, today=None, cancel=None, warnings=None):
+    warnings = [] if warnings is None else warnings
+    invalid = set()
+
+    def metadata(folder, filename):
+        try:
+            return _metadata(folder / filename)
+        except (OSError, ValueError):
+            invalid.add(folder)
+            warnings.append(f"Skipped {folder}. Repair {filename} and refresh.")
+            return {}
+
     today = today or date.today()
     roots, flat = {}, {}
     if layout.data.is_dir():
         for folder in sorted(layout.data.iterdir()):
             if is_link(folder) or not folder.is_dir() or folder.name.startswith("."):
                 continue
-            pip = _metadata(folder / "pipette.json").get("experiment_id")
+            pip = metadata(folder, "pipette.json").get("experiment_id")
+            meta = metadata(folder, "experiment.json")
+            if folder in invalid:
+                continue
             if pip:
                 flat.setdefault(pip, []).append(folder)
-            meta = _metadata(folder / "experiment.json")
             if meta:
                 roots[folder] = str(meta.get("experiment", {}).get("id") or folder.name)
             elif not pip and folder != layout.media and any(
@@ -122,22 +154,34 @@ def discover(layout, today=None, cancel=None):
                 roots.setdefault(layout.data / p.name, p.name)
     grouped = {}
     for root, name in roots.items():
-        grouped.setdefault(name, []).append(root)
+        if root not in invalid:
+            grouped.setdefault(name, []).append(root)
     items = []
     for name, (root, *others) in sorted(grouped.items()):
-        exp = Experiment(layout, root, name, (*others, *flat.get(name, ())), False, "")
+        nested_invalid = []
+        for parent in (root, *others):
+            for path in parent.glob("*/pipette.json"):
+                if not is_link(path.parent):
+                    metadata(path.parent, path.name)
+                    if path.parent in invalid:
+                        nested_invalid.append(path.parent)
+        exp = Experiment(layout, root, name, (*others, *flat.get(name, ())), False, "", tuple(nested_invalid))
         latest, recent = 0, False
         for path in exp.sources():
             if cancel and cancel.is_set():
                 raise CancelledError
             suffix = path.suffix.lower()
             if suffix == ".tdms" or (suffix in MEDIA_SUFFIXES and path.is_relative_to(exp.media)):
-                stamp = path.stat()
+                try:
+                    stamp = path.stat()
+                except OSError:
+                    warnings.append(f"Cannot check {path}. Check source access and refresh.")
+                    continue
                 recent |= datetime.fromtimestamp(stamp.st_mtime).date() == today
                 if suffix == ".tdms":
                     latest = max(latest, stamp.st_mtime_ns)
         state = _report_state(exp, latest)
-        items.append(Experiment(layout, root, name, exp.siblings, recent, state))
+        items.append(Experiment(layout, root, name, exp.siblings, recent, state, exp.skipped))
     return items
 
 
@@ -151,7 +195,8 @@ def _report_state(exp, latest):
 def inventory(exp, cancel=None):
     """Map each source once and check stored links lexically, without opening their targets."""
     data, media = exp.layout.offsets()
-    files, warnings = {}, set()
+    files = {}
+    warnings = {f"Skipped {p}. Repair pipette.json and refresh." for p in exp.skipped}
     for src in exp.sources():
         if src.is_relative_to(exp.media):
             rel = media / src.relative_to(exp.layout.media)
@@ -188,8 +233,8 @@ def inventory(exp, cancel=None):
         if cancel and cancel.is_set():
             raise CancelledError
         if src.suffix.lower() == ".tdms":
-            latest = max(latest, src.stat().st_mtime_ns)
             try:
+                latest = max(latest, src.stat().st_mtime_ns)
                 with TdmsFile.open(src) as tdms:
                     md = json.loads(tdms.properties.get("metadata_json") or "{}")
                     check(rel, md.get("media", {}).get("index"), True)

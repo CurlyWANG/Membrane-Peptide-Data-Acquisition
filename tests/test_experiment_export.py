@@ -1,9 +1,11 @@
 """Temporary trees and synthetic recordings only."""
+from dataclasses import replace
 from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path, PureWindowsPath
 import shutil
+import stat
 from threading import Event
 import time
 import tracemalloc
@@ -14,7 +16,7 @@ import pytest
 
 from lda.storage import experiment_export as export, export_targets
 from lda.storage.export_sources import Layout, discover, inventory
-from lda.storage.export_targets import MARKER, Target
+from lda.storage.export_targets import MARKER, Target, volumes
 from lda.storage.file_manager import ExperimentManager
 from lda.storage.media_index import register, relative
 
@@ -262,7 +264,7 @@ def test_sparse_2gb(tmp_path):
 def test_export_dialog(tmp_path, monkeypatch):
     from concurrent.futures import Future
     from PySide6.QtCore import QSettings, QTimer, Qt
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLabel, QPushButton
     from lda.core.workstation import Workstation
     from lda.hardware.config import default_profile
     from lda.ui.dialogs import export_dialog
@@ -280,7 +282,21 @@ def test_export_dialog(tmp_path, monkeypatch):
     settings = SettingsDialog(ws, main.theme.name, main)
     editor = settings.exports
     assert not editor.rows
+    with monkeypatch.context() as patch:
+        names = iter(["one", "two"])
+        folders = iter([a.folder, b.folder])
+        patch.setattr(QInputDialog, "getText", lambda *args, **kw: (next(names), True))
+        patch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(next(folders)))
+        editor.add()
+        assert editor.rows == [replace(a, name="one")]
+        editor.rename()
+        assert editor.rows == [replace(a, name="two")]
+        editor.browse()
+        assert editor.rows == [replace(b, name="two")]
+        editor.remove()
+        assert not editor.rows and not editor.original_ids and (b.folder / MARKER).exists()
     editor.rows = [a, b]
+    editor.original_ids = [a.id, b.id]
     editor.refresh()
     dest, media = layout.preview(a.folder, layout.data / "样本", "样本")
     assert all(str(p) in editor.list.item(0).text() for p in (dest, media))
@@ -289,6 +305,9 @@ def test_export_dialog(tmp_path, monkeypatch):
     assert not targets(main.settings, ws.experiment)[0].checked
     assert not targets(main.settings, SimpleNamespace(simulated=False))
     shutil.rmtree(b.folder)
+    bad = layout.data / "broken"
+    bad.mkdir()
+    (bad / "experiment.json").write_text("[]")
     main.export_button.click()
     dialog = main.export_dialog
 
@@ -301,13 +320,15 @@ def test_export_dialog(tmp_path, monkeypatch):
 
     try:
         wait_for(lambda: dialog.future is None)
+        assert "Skipped" in dialog.results.toPlainText() and "broken" in dialog.results.toPlainText()
         assert len(export_dialog._checked(dialog.experiments)) == 2
         assert "Report missing" in dialog.experiments.item(0).text()
         assert "Not connected" in dialog.targets.item(1).text()
         assert export_dialog._checked(dialog.targets) == [b]
         dialog.start.click()
         wait_for(lambda: dialog.future is None)
-        assert not dialog.start.isEnabled() and "reselect" in dialog.results.toPlainText()
+        assert not dialog.start.isEnabled()
+        assert "reselect" in dialog.issues.widget().findChild(QLabel).text()
         selected = []
         def inspect(dlg):
             selected.append((dlg.nav.currentRow(), dlg.exports.list.currentRow()))
@@ -316,8 +337,30 @@ def test_export_dialog(tmp_path, monkeypatch):
         dialog.settings.click()
         assert selected == [(1, 1)]
         dialog.targets.item(0).setCheckState(Qt.Checked)
+        dialog.start.click()
+        wait_for(lambda: dialog.future is None)
+        buttons = dialog.issues.widget().findChildren(QPushButton)
+        assert len(buttons) == 2
+        for button in buttons:
+            button.click()
+        assert selected[-2:] == [(1, 0), (1, 1)]
+        new = tmp_path / "replacement"
+        new.mkdir()
+        with monkeypatch.context() as patch:
+            def reselect(dlg):
+                dlg.exports.browse()
+                dlg._accept()
+                return True
+            patch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(new))
+            patch.setattr(SettingsDialog, "exec", reselect)
+            buttons[1].click()
+            wait_for(lambda: dialog.future is None)
+        current = export_dialog._checked(dialog.targets)
+        assert current[0] == replace(a, checked=False) and current[1].id != b.id and current[1].folder == new
+        shutil.rmtree(new)
         for obj, attr, state, expected in (
                 (ws, "monitoring", True, "Monitoring"), (main, "report_future", Future(), "report"),
+                (main.microscope, "photo_job", object(), "photo"),
                 (main.microscope, "movie", object(), "video"), (main.microscope, "finishing", [1], "video"),
                 (ws, "recording", SimpleNamespace(active=True, idle=True), "TDMS"),
                 (ws, "recording", SimpleNamespace(active=False, idle=False), "TDMS")):
@@ -404,3 +447,217 @@ def test_space_rechecked_after_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=1))
     assert "Insufficient space" in export.execute(plans, Event())[0]
     assert list(target.folder.iterdir()) == [target.folder / MARKER]
+
+
+def test_twice_interrupted_before_save(tmp_path, monkeypatch):
+    exp, = discover(recording(tmp_path))
+    target = drive(tmp_path)
+    with monkeypatch.context() as patch:
+        def fail(*args):
+            raise OSError("unplugged before manifest")
+        patch.setattr(export, "_save", fail)
+        for action in ("copy", "unchanged"):
+            plans = export.prepare([target], [exp], Event())
+            assert all(e.action == action for e in plans[0].entries)
+            assert "Cannot save manifest" in export.execute(plans, Event())[0]
+            pending = (target.folder / plans[0].latest).with_name("pending.json")
+            assert set(json.loads(pending.read_text())) == {e.rel.as_posix() for e in plans[0].entries}
+    data = run(target, exp)
+    assert data["status"] == "complete" and not pending.exists()
+    assert all(r["result"] == "unchanged" for r in data["files"])
+
+
+def test_adopt_manual_copy_clock_shift_and_reinsert(tmp_path, monkeypatch):
+    exp, = discover(recording(tmp_path))
+    target = drive(tmp_path)
+    files, _ = inventory(exp)
+    for rel, src in files.items():
+        dst = target.folder / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+    stream = export._stream
+    reads = set()
+    def count(path, *args, **kwargs):
+        if path.is_relative_to(target.folder):
+            reads.add(path.relative_to(target.folder))
+        return stream(path, *args, **kwargs)
+    monkeypatch.setattr(export, "_stream", count)
+    for phase in ("manual", "shift", "incremental", "reinsert"):
+        if phase == "shift":
+            for rel in files:
+                path = target.folder / rel
+                shifted = path.stat().st_mtime_ns + 3600 * 10**9
+                os.utime(path, ns=(shifted, shifted))
+        if phase == "reinsert":
+            latest = next(target.folder.rglob("latest.json"))
+            latest.rename(latest.with_name("prior.json"))
+        reads.clear()
+        before = {rel: export._stamp(target.folder / rel) for rel in files}
+        data = run(target, exp)
+        assert data["status"] == "complete"
+        assert reads == (set() if phase == "incremental" else set(files))
+        assert all(r["result"] == "unchanged" for r in data["files"])
+        for rel, stamp in before.items():
+            assert export._stamp(target.folder / rel) == stamp
+            assert data["verified"][rel.as_posix()][:2] == list(stamp)
+
+
+def test_all_different_same_size_files_are_conflicts(tmp_path):
+    exp, = discover(recording(tmp_path))
+    target = drive(tmp_path)
+    files, _ = inventory(exp)
+    for rel, src in files.items():
+        dst = target.folder / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"X" * src.stat().st_size)
+    data = run(target, exp)
+    assert data["status"] == "partial" and not data["verified"]
+    assert all(r["result"] == "conflict" for r in data["files"])
+    assert all((target.folder / rel).read_bytes() == b"X" * src.stat().st_size for rel, src in files.items())
+
+
+@pytest.mark.parametrize("filename", ["experiment.json", "pipette.json"])
+@pytest.mark.parametrize("bad", ["", "{", "null", "[]", "{}", '{"experiment": []}'])
+def test_bad_metadata_skips_only_affected_folder(tmp_path, filename, bad):
+    layout = recording(tmp_path)
+    recording(tmp_path, "broken")
+    folder = layout.data / "broken"
+    (folder / filename).write_text(bad)
+    warnings = []
+    exp, = discover(layout, warnings=warnings)
+    assert exp.name == "样本"
+    assert len(warnings) == 1 and filename in warnings[0] and str(folder) in warnings[0]
+
+
+def test_bad_nested_pipette_metadata(tmp_path):
+    layout = recording(tmp_path)
+    path = layout.data / "样本/Pipette-02"
+    path.mkdir()
+    (path / "pipette.json").write_text("[]")
+    warnings = []
+    exp, = discover(layout, warnings=warnings)
+    assert warnings and all(not src.is_relative_to(path) for src in exp.sources())
+
+
+@pytest.mark.parametrize("mode", ["vanished", "locked", "read", "preflight"])
+def test_bad_source_does_not_stop_experiment(tmp_path, monkeypatch, mode):
+    exp, = discover(recording(tmp_path))
+    target = drive(tmp_path)
+    src = next(exp.sources())
+    real_open = Path.open
+    def open_file(path, *args, **kw):
+        if path == src:
+            if mode == "read":
+                from contextlib import nullcontext
+                def fail_read(size):
+                    raise OSError("cannot read source")
+                return nullcontext(SimpleNamespace(read=fail_read))
+            raise PermissionError("locked source")
+        return real_open(path, *args, **kw)
+    if mode == "preflight":
+        run(target, exp)
+        monkeypatch.setattr(Path, "open", open_file)
+    plans = export.prepare([target], [exp], Event())
+    assert not plans[0].error
+    if mode == "vanished":
+        src.unlink()
+    else:
+        monkeypatch.setattr(Path, "open", open_file)
+    export.execute(plans, Event())
+    data = manifest(plans[0])
+    assert data["status"] == "partial"
+    assert data["files"][0]["result"] == "failed"
+    assert len(data["files"]) == data["planned_files"] > 1
+    assert all(row["result"] in ("copied", "unchanged") for row in data["files"][1:])
+
+
+def test_destination_failure_stops_drive_only(tmp_path, monkeypatch):
+    layout = recording(tmp_path)
+    recording(tmp_path, "other")
+    a, b = drive(tmp_path), drive(tmp_path, "B")
+    plans = export.prepare([a, b], discover(layout), Event())
+    real_open = Path.open
+    def open_file(path, *args, **kw):
+        if path.is_relative_to(a.folder) and path.name.endswith(".tdms.lda-part"):
+            raise OSError("disk full")
+        return real_open(path, *args, **kw)
+    monkeypatch.setattr(Path, "open", open_file)
+    result = export.execute(plans, Event())
+    assert "disk full" in result[0] and "skipped" in result[1]
+    assert not (a.folder / plans[1].latest).exists()
+    assert all("complete" in line for line in result[2:])
+
+
+def test_late_cancel_keeps_complete(tmp_path, monkeypatch):
+    exp, = discover(recording(tmp_path))
+    plans = export.prepare([drive(tmp_path)], [exp], Event())
+    transfer, cancel = export._transfer, Event()
+    def late(plan, entry, *args):
+        result = transfer(plan, entry, *args)
+        if entry is plan.entries[-1]:
+            cancel.set()
+        return result
+    monkeypatch.setattr(export, "_transfer", late)
+    assert "complete" in export.execute(plans, cancel)[0]
+    assert manifest(plans[0])["status"] == "complete"
+
+
+@pytest.mark.parametrize("invalid", ["../outside", "/abs", r"C:\abs", r"\\server\share\data", r"..\outside"])
+def test_unsafe_relative_paths(tmp_path, invalid):
+    target = drive(tmp_path)
+    with pytest.raises(ValueError, match="Invalid target path"):
+        replace(target, relative=invalid).locate()
+    with pytest.raises(ValueError, match="Unsafe export path"):
+        export._destination(target.folder, Path(invalid), create=True)
+
+
+def test_junction_311(tmp_path, monkeypatch):
+    exp, = discover(recording(tmp_path))
+    target = drive(tmp_path)
+    junction = target.folder / "课题/样本/Pipette-01"
+    junction.mkdir(parents=True)
+    original = os.lstat
+    def lstat(path, *args, **kwargs):
+        info = original(path, *args, **kwargs)
+        if path == junction:
+            return SimpleNamespace(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT, st_mode=info.st_mode)
+        return info
+    monkeypatch.setattr(os, "lstat", lstat)
+    plan, = export.prepare([target], [exp], Event())
+    assert "Linked path" in plan.error
+    assert "skipped" in export.execute([plan], Event())[0]
+    assert not list(junction.iterdir())
+
+
+def test_photo_only_and_missing_source_text(tmp_path):
+    layout = Layout(tmp_path / "D", tmp_path / "M")
+    index = layout.media / "Photo#1/media_index.sqlite"
+    index.parent.mkdir(parents=True)
+    image = index.parent / "photo.png"
+    image.write_bytes(b"photo")
+    register(index, "photo", image, "Photo#1", 1, "Cell1")
+    exp, = discover(layout)
+    assert exp.today and exp.name == "Photo#1"
+    target = drive(tmp_path)
+    data = run(target, exp)
+    assert data["status"] == "complete" and len(data["files"]) == 2
+    assert (target.folder / "M/Photo#1/photo.png").read_bytes() == b"photo"
+    shutil.rmtree(layout.media)
+    plan, = export.prepare([target], [exp], Event())
+    assert plan.error == "No source files found. Check the data folder in Settings."
+
+
+def test_mounted_volumes(tmp_path, monkeypatch):
+    mac = tmp_path / "Volumes"
+    disk = mac / "T7"
+    disk.mkdir(parents=True)
+    (mac / "alias").symlink_to(disk, target_is_directory=True)
+    (mac / "file").touch()
+    monkeypatch.setattr(export_targets, "sys", SimpleNamespace(platform="darwin"))
+    assert list(volumes(mac_root=mac)) == [Path("/"), disk]
+    info = tmp_path / "mountinfo"
+    info.write_text("1 0 8:0 / /media/USB\\0403 rw - exfat /dev/sdb1 rw\n"
+                    "2 0 0:1 / /proc rw - proc proc rw\n"
+                    "3 0 0:2 / /share rw - nfs host:/x rw\n")
+    monkeypatch.setattr(export_targets, "sys", SimpleNamespace(platform="linux"))
+    assert list(volumes(mountinfo=info)) == [Path("/"), Path("/media/USB 3")]

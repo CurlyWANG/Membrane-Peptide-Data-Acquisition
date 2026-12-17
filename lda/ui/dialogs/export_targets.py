@@ -29,6 +29,7 @@ class TargetEditor(QWidget):
         self.settings = settings
         self.em = dialog.ws.experiment
         self.rows = targets(settings, self.em)
+        self.original_ids = [t.id for t in self.rows]
         self.example = None
         self.list = QListWidget()
         self.list.setMinimumHeight(120)
@@ -108,6 +109,7 @@ class TargetEditor(QWidget):
             if i < 0:
                 i = len(self.rows)
                 self.rows.append(target)
+                self.original_ids.append(None)
             else:
                 self.rows[i] = target
             self.refresh()
@@ -125,7 +127,11 @@ class TargetEditor(QWidget):
         i = self.list.currentRow()
         if i >= 0:
             self.rows.pop(i)
+            self.original_ids.pop(i)
             self.refresh()
+
+    def replacements(self):
+        return {old: row.id for old, row in zip(self.original_ids, self.rows) if old and old != row.id}
 
     def save(self):
         if self.settings is not None:

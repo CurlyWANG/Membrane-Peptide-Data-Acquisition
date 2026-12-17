@@ -2,12 +2,11 @@
 from dataclasses import dataclass
 from datetime import datetime
 import json
-import os
 from pathlib import Path
 import sys
 from uuid import uuid4
 
-from .export_sources import is_link
+from .export_sources import is_link, unsafe_relative
 
 MARKER = ".lda-export-target.json"
 
@@ -20,18 +19,18 @@ def windows_drives(kernel):
             yield Path(root)
 
 
-def volumes():
+def volumes(*, mac_root=Path("/Volumes"), mountinfo=Path("/proc/self/mountinfo")):
     if sys.platform == "win32":
         import ctypes
         yield from windows_drives(ctypes.windll.kernel32)
         return
     yield Path("/")
     if sys.platform == "darwin":
-        for path in Path("/Volumes").glob("*"):
+        for path in mac_root.glob("*"):
             if not is_link(path) and path.is_dir():
                 yield path
-    elif Path("/proc/self/mountinfo").exists():
-        for line in Path("/proc/self/mountinfo").read_text().splitlines():
+    elif mountinfo.exists():
+        for line in mountinfo.read_text().splitlines():
             mount, fs = line.split(" - ", 1)
             if fs.split()[1].startswith("/dev/"):
                 yield Path(mount.split()[4].replace(r"\040", " "))
@@ -39,7 +38,7 @@ def volumes():
 
 def marker(folder):
     path = folder / MARKER
-    if is_link(folder) or is_link(path):
+    if any(is_link(p) for p in (folder, *folder.parents, path)):
         raise ValueError("Linked target or marker. Select the original folder in Settings.")
     obj = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(obj, dict) or not obj.get("id"):
@@ -61,6 +60,8 @@ class Target:
 
     @classmethod
     def select(cls, folder, name, checked=True):
+        if any(is_link(p) for p in (folder, *folder.parents)):
+            raise ValueError("Linked target. Select the original folder in Settings.")
         folder = folder.resolve(strict=True)
         roots = [v for v in volumes() if folder.is_relative_to(v)]
         if not roots:
@@ -77,7 +78,7 @@ class Target:
     def locate(self):
         roots = sorted(dict.fromkeys(volumes()), key=lambda v: str(v) != self.volume)
         matches, present = [], False
-        if Path(self.relative).anchor or ".." in Path(self.relative).parts:
+        if unsafe_relative(Path(self.relative)):
             raise ValueError("Invalid target path. Select the folder again in Settings.")
         for root in roots:
             p = root / self.relative

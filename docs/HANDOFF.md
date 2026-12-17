@@ -10,12 +10,11 @@
 
 常驻开发工作区“LDA·开发”的分支为 `CurlyWANG/brant`。
 
-开发分支 `4.2.0-alpha.11` 已实现 Data → Export… 多目标导出，待独立审查和合并。新增内部清单 [lda-export/1](DATA_FORMAT.md#lda-export1)，请主管转告 Notebook，导入报告时忽略 `.lda-export/`，原件与副本沿用同一实验身份。未改报告、日志、TDMS。尚未打标签。
+开发分支 `CurlyWANG/导出-实现` 已实现 `4.2.0-alpha.11` Data → Export… 多目标导出。Hydrogen 与 Claude 第一轮审查均建议修复后合并，已修复，待复审。新增内部清单 [lda-export/1](DATA_FORMAT.md#lda-export1)，请主管转告 Notebook，导入报告时忽略 `.lda-export/`，原件与副本沿用同一实验身份。未改报告、日志、TDMS。尚未打标签。
 
 ## 等实验室验收
 
 - alpha.11 按[一键导出](HARDWARE_VALIDATION.md#alpha11-export)核对双目标、预览、断盘恢复及 Mac 读回。
-
 - alpha.10 按[大窗口与诊断日志](HARDWARE_VALIDATION.md#alpha10-view)验证 Windows 置顶、模态框、快捷键、退出和 3 小时以上运行日志。
 - alpha.9 按[AO 停止操作验收](HARDWARE_VALIDATION.md#ao-stop)核对末块停止、重新 Arm、安全值等待、停录和实测端口。
 - alpha.7 在本机和远程桌面分别验证 Live 时单击照片、点菜单外、按 Esc 关闭菜单，检查焦点、键鼠响应、布局和离线照片显示。
@@ -24,7 +23,7 @@
 
 ## 开发待办
 
-- alpha.11 一键导出到外接盘（多个命名目标、自动找盘、逐文件 SHA-256 校验和 lda-export/1 清单）开发中。
+- alpha.11 一键导出到外接盘（多个命名目标、自动找盘、逐文件 SHA-256 校验和 lda-export/1 清单）待复审、合并和验收。
 - alpha.12 相机界面：大窗口顶栏分两层、小画面 Note 满宽、实时数字不跳动；并入退出等待期间小画面 Live 不可重新连接、数据查看器换文件或通道前释放 pyqtgraph 菜单。
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。

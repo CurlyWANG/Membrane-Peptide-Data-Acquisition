@@ -7,7 +7,7 @@ from threading import Event
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout)
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ...reports.experiment import generate_report
 from ...storage.experiment_export import execute, prepare
@@ -23,6 +23,8 @@ def blocked(window):
         return "Wait for recording and TDMS writing to finish."
     if scope.movie is not None or scope.finishing:
         return "Stop video and wait for encoding to finish."
+    if scope.photo_job is not None:
+        return "Wait for the photo to finish saving."
     if window.report_future is not None:
         return "Wait for report generation to finish."
     return ""
@@ -39,7 +41,9 @@ def _scan(layout, rows, cancel):
             found.append((replace(t, volume=str(volume)), f"Found · {folder}"))
         except (ValueError, OSError) as exc:
             found.append((t, str(exc)))
-    return discover(layout, cancel=cancel), found
+    warnings = []
+    experiments = discover(layout, cancel=cancel, warnings=warnings)
+    return experiments, found, warnings
 
 
 def _reports(experiments, cancel):
@@ -73,6 +77,8 @@ class ExportDialog(QDialog):
         self.message = (0, "")
         self.experiments, self.targets = QListWidget(), QListWidget()
         self.results = QPlainTextEdit(readOnly=True)
+        self.issues = QScrollArea(widgetResizable=True)
+        self.issues.hide()
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
@@ -92,6 +98,7 @@ class ExportDialog(QDialog):
         body.addWidget(QLabel("Targets · select a row to open its settings"))
         body.addWidget(self.targets)
         body.addWidget(self.results)
+        body.addWidget(self.issues)
         body.addWidget(self.status)
         body.addWidget(self.bar)
         actions = QHBoxLayout()
@@ -108,6 +115,8 @@ class ExportDialog(QDialog):
         self.plans = None
         self.start.setText("Export")
         self.results.clear()
+        self.issues.hide()
+        self.results.show()
         self._controls()
 
     def _controls(self):
@@ -126,12 +135,13 @@ class ExportDialog(QDialog):
         if idle:
             self.status.setText(reason or ("Select experiments and targets." if not exps or not _checked(self.targets) else ""))
 
-    def scan(self):
+    def scan(self, *, replacements=None):
         em = self.main.ws.experiment
         self.layout = Layout(em.data_root.absolute(), em.media_index().parent.parent)
         self.mode = em.simulated
         self.chosen = {e.root for e in _checked(self.experiments)}
-        self.selected = {t.id for t in _checked(self.targets)}
+        replacements = replacements or {}
+        self.selected = {replacements.get(t.id, t.id) for t in _checked(self.targets)}
         self.experiments.clear()
         self.targets.clear()
         self.invalidate()
@@ -143,6 +153,45 @@ class ExportDialog(QDialog):
         obj = exp.data(Qt.UserRole) if exp else next(iter(_checked(self.experiments)), None)
         example = (obj.name, obj.root.relative_to(obj.layout.data)) if obj else None
         self.main.open_settings(export_target=row.data(Qt.UserRole).id if row else "", example=example)
+
+    def _show_issues(self, plans):
+        groups = {}
+        for plan in plans:
+            messages = [f"Skipped · {plan.error}"] if plan.error else plan.warnings
+            if messages:
+                groups.setdefault(plan.target, []).append((plan.exp, messages))
+        if not groups:
+            return False
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        for target, entries in groups.items():
+            row = QHBoxLayout()
+            details = QLabel("\n".join(f"{target.name} / {exp.name} — {msg}"
+                                       for exp, messages in entries for msg in messages))
+            details.setTextFormat(Qt.PlainText)
+            details.setWordWrap(True)
+            details.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            row.addWidget(details, 1)
+            button = QPushButton("Open settings…")
+            button.setAccessibleName(f"Open settings for {target.name}")
+            button.clicked.connect(lambda checked=False, t=target, e=entries[0][0]: self._focus_issue(t, e, True))
+            row.addWidget(button)
+            layout.addLayout(row)
+        self.issues.setWidget(panel)
+        self.results.hide()
+        self.issues.show()
+        first = next(iter(groups))
+        self._focus_issue(first, groups[first][0][0], False)
+        return True
+
+    def _focus_issue(self, target, exp, open_settings):
+        for widget, value in ((self.targets, target), (self.experiments, exp)):
+            for i in range(widget.count()):
+                if widget.item(i).data(Qt.UserRole) == value:
+                    widget.setCurrentRow(i)
+                    break
+        if open_settings:
+            self._settings()
 
     def _generate(self):
         if not self.future and not blocked(self.main):
@@ -158,6 +207,8 @@ class ExportDialog(QDialog):
             self._submit("Copying", execute, self.plans, self.cancel, operator, self._progress)
 
     def _submit(self, stage, fn, *args):
+        self.issues.hide()
+        self.results.show()
         self.stage = stage
         self.cancel.clear()
         self.message = (0, "")
@@ -194,18 +245,8 @@ class ExportDialog(QDialog):
                 self.scan()
             else:
                 self.plans = result
-                issues = [f"{p.label} — {msg}" for p in result
-                          for msg in ([f"Skipped · {p.error}"] if p.error else p.warnings)]
-                if issues:
-                    self.results.setPlainText("\n".join(issues))
+                if self._show_issues(result):
                     self.start.setText("Continue export" if any(not p.error for p in result) else "Export")
-                    first = next(p for p in result if p.error or p.warnings)
-                    for i in range(self.experiments.count()):
-                        if self.experiments.item(i).data(Qt.UserRole) == first.exp:
-                            self.experiments.setCurrentRow(i)
-                    for i in range(self.targets.count()):
-                        if self.targets.item(i).data(Qt.UserRole) == first.target:
-                            self.targets.setCurrentRow(i)
                 else:
                     self._start()
         except CancelledError:
@@ -214,7 +255,7 @@ class ExportDialog(QDialog):
             self.results.setPlainText(f"{exc} Check folders in Settings and refresh.")
         self._controls()
 
-    def _populate(self, experiments, found):
+    def _populate(self, experiments, found, warnings):
         for exp in experiments:
             state = f" · Report {exp.report} — generate or continue" if exp.report else ""
             _add(self.experiments, exp.name + state, exp, exp.root in self.chosen if self.chosen else exp.today)
@@ -225,9 +266,10 @@ class ExportDialog(QDialog):
         if self.mode == em.simulated:
             self.main.settings.setValue(key(em), json.dumps([asdict(t) for t, _ in found], ensure_ascii=False))
         if not found:
-            self.results.setPlainText("No export targets. Open settings to add a folder.")
+            warnings.append("No export targets. Open settings to add a folder.")
         elif not experiments:
-            self.results.setPlainText("No experiments found. Check the data folder in Settings.")
+            warnings.append("No experiments found. Check the data folder in Settings.")
+        self.results.setPlainText("\n".join(warnings))
 
     def reject(self):
         if self.future:
