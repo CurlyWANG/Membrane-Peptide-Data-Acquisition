@@ -38,7 +38,7 @@ def gap_intervals(rec, gaps, n):
     return intervals
 
 
-def marker_row(mark, first, intervals, n):
+def marker_row(mark, first, intervals):
     if intervals is None:
         return None
     pos = mark.get("file_sample")
@@ -57,8 +57,7 @@ def marker_row(mark, first, intervals, n):
         if pos < b:
             return None
         missing += b - a
-    row = pos - missing
-    return row if 0 <= row <= n else None
+    return pos - missing
 
 
 def command_markers(rec, command, gaps, n, protocol):
@@ -71,11 +70,14 @@ def command_markers(rec, command, gaps, n, protocol):
                      for p in (rec.json_prop("protocols_json", []) or []) if isinstance(p, dict) and p.get("run_id")}
     for mark in rec.markers:
         kind, run_id = mark.get("kind"), mark.get("run_id")
-        row = marker_row(mark, first, intervals, n)
+        row = marker_row(mark, first, intervals)
         if row is None:
             if (kind in PROTOCOL_ENDS or kind == "protocol_start"
                     or (kind == "output_change" and mark.get("channel") == channel_id)):
                 reliable = False
+            continue
+        # A valid coordinate outside this file says nothing about its holds.
+        if not 0 <= row <= n:
             continue
         if protocol and run_id:
             if kind == "protocol_start":

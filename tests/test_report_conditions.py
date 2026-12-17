@@ -338,3 +338,13 @@ def test_protocol_on_another_output_cannot_confirm_command(tmp_path):
     row = exported(tmp_path, np.repeat([0., 1.], 50), markers=marks,
                    protocols_json=json.dumps([dict(run_id="other", output_channel="ao1")]))
     assert row["segments"][1]["markers_agree"] is False
+
+
+@pytest.mark.parametrize("gaps", [[], [[1010, 10]]])
+def test_out_of_file_output_changes_do_not_disable_marker_checks(tmp_path, gaps):
+    volts = np.repeat([0., 10., 20.], 50)
+    offset = 10 if gaps else 0
+    marks = [dict(kind="output_change", channel="ao0", file_sample=pos, value=value)
+             for pos, value in [(-5, 20.), (50 + offset, 10.), (len(volts) + 50, 20.)]]
+    row = exported(tmp_path, volts, start=1000, gaps=gaps, markers=marks)
+    assert [seg["markers_agree"] for seg in row["segments"]] == [None, True, False]

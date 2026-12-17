@@ -171,14 +171,14 @@ LDA 4.2.0-alpha.13 起增加 `<script type="application/json" id="recording-cond
 
 - basis 为 command 时，选 Command 组首个 role 为 Command（忽略大小写，缺省 Command）、单位 mV 的通道。按百万行分块读经 calibration_json 换算的物理值。连续非有限值为 unknown。有限值与本段首值相差不超过 0.01 mV 视为同一平台，容差用于吸收 DAQ 浮点误差。达到 2 个样本且至少 20 ms 为 hold，command_mv 取带符号中位数，舍入至 0.001 mV。相邻短平台合成 sweep，仅 sweep 给 min_mv、max_mv。其他类型的对应数值为 null。
 - IV、EP 同 run_id 的 protocol_start 至 protocol_end 或 protocol_aborted 为 sweep，非有限区间仍保留 unknown，前后独立切段。protocol_bounds 为 markers 时，使用 file_sample，遇缺口扣除其前已缺失的行数。缺口按 [会话起点, 缺失数] 解释，核对区间顺序、重叠和已知会话跨度。定时分段录制中，起点等于根属性 end_sample 的尾部缺口在文件范围之外，保留 has_gaps，不从已存行数中再扣除。结束或中止标记指向不含端点的边界，恰在缺口起点时换算成缺口前的行数。其他落入缺口的标记不能换算。协议标记无法换算、坐标冲突或无成对标记时，尝试由连续有限 Command 的变化推断（detected）。两端有稳定基线时取中间变化区，单次阶跃保留两侧电平。无法确定时为 null。
-- 仅对 4.2.0-alpha.9 起的非首段 hold 核对起点。依据为同通道 output_change 的 value，或 protocol_end、protocol_aborted 的 final_value。两者均为通道物理单位，在所选 Command 上为 mV，不再换算。协议标记未写通道时，可用同 run_id 的协议快照排除其他输出通道。布尔值不作为电压。此核对不移动边界。
+- 仅对 4.2.0-alpha.9 起的非首段 hold 核对起点。依据为同通道 output_change 的 value，或 protocol_end、protocol_aborted 的 final_value。两者均为通道物理单位，在所选 Command 上为 mV，不再换算。协议标记未写通道时，可用同 run_id 的协议快照排除其他输出通道。布尔值不作为电压。换算行号在 [0, n_samples] 之外的标记直接忽略，不影响文件内其他边界的核对。此核对不移动边界。
 - 旧格式或无 Command 时只给一段 unknown，basis 为 none，不从测量电压推断。unreadable 的 n_samples 为 null，segments 为 []。条件提取失败时保留已读到的根属性和文件身份，只将该条条件标记为 unreadable，原有页面照常显示。若已知 trial 为 IV，iv_fit 记录 failed 和 unreadable。
 
 | markers_agree | 含义 |
 | --- | --- |
 | true | 找到可换算的标记，距段起点不超过 2 行，目标值与 command_mv 相差不超过 0.01 mV。其他标记无法换算不影响已找到的匹配 |
 | false | 具备核对条件，但未找到同时满足行号和电压要求的标记 |
-| null | 不适用（首段、非 hold、老版本或版本未知），或无法可靠核对（例如缺口跨度冲突、相关标记无法换算或缺少通道标识且没有已确认的匹配） |
+| null | 不适用（首段、非 hold、老版本或版本未知），或无法可靠核对（例如缺口表不可靠、相关标记落入缺口、坐标冲突或缺少通道标识且没有已确认的匹配） |
 
 ### IV 结果
 
