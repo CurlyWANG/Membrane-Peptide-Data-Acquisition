@@ -10,6 +10,7 @@ files have been inspected.
 from __future__ import annotations
 
 import json
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +34,38 @@ class ChannelRef:
     @property
     def key(self) -> str:
         return f"{self.group}/{self.name}"
+
+
+def _gap_boundaries(gaps, start: int) -> list[tuple[int, int, int]]:
+    """Index each gap by session start, exclusive stop and first stored row after it."""
+    # json_prop handles invalid JSON. Discard the entire table for malformed,
+    # unordered or overlapping entries: a partial correction would shift later rows.
+    if not isinstance(gaps, list):
+        return []
+    boundaries = []
+    missing = 0
+    previous_stop = None
+    for gap in gaps:
+        if not (isinstance(gap, list) and len(gap) == 2 and all(type(v) is int for v in gap)):
+            return []
+        first, count = gap
+        if count <= 0 or (previous_stop is not None and first < previous_stop):
+            return []
+        stop = first + count
+        previous_stop = stop
+        if stop > start:
+            missing += stop - max(first, start)
+            boundaries.append((first, stop, stop - start - missing))
+    return boundaries
+
+
+def _calibration_row(sample: int, start: int, boundaries: list[tuple[int, int, int]]) -> int:
+    i = bisect_right(boundaries, sample, key=lambda gap: gap[0])
+    if not i:
+        return max(0, sample - start)
+    # Every sample inside the gap maps to the same row as its exclusive stop.
+    _, stop, row = boundaries[i - 1]
+    return row + max(0, sample - stop)
 
 
 class RecordingFile:
@@ -60,9 +93,10 @@ class RecordingFile:
         if not self.rate and self.channels:
             self.rate = self.channels[0].rate
         # calibration_json: [[abs_sample or None, {channel_id: [scale, offset]}], ...]
+        boundaries = _gap_boundaries(self.json_prop("gaps_json"), self.start_sample) if self.is_lda else []
         self._calib = []
         for sample, params in self.json_prop("calibration_json", []) or []:
-            fs = 0 if sample is None else max(0, int(sample) - self.start_sample)
+            fs = 0 if sample is None else _calibration_row(int(sample), self.start_sample, boundaries)
             self._calib.append((fs, params))
 
     def close(self) -> None:

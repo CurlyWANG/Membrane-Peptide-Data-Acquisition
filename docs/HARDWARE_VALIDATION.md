@@ -176,3 +176,11 @@ Simulation mode never counts as validation of steps 3–10.
 1. 各抽若干 DT、IV、EP，按录制行 data-origin 查找 recording-conditions 中的记录。对照实验记录核实肽、浓度、Cell、现场备注、成膜和击穿事件，检查同一管中途换条件的录制。
 2. 在 NPA 中按存储行号对照段起止、指令电压、正负号、时长、IV 电阻和拟合状态。记录缺口或中止时的边界来源，跨监测会话按时间核对顺序。
 3. 用旧版 Notebook 导入新报告，确认识别实验、录制和原处理记录。记录版本、文件名、预期和实际差异。
+
+<a id="alpha14-calibration-gaps"></a>
+
+## alpha.14 缺口后的增益换算（用户在实验室操作）
+
+1. 在 Windows 上确认 LDA 版本为 4.2.0-alpha.14。用 Data → Export experiment report 重新导出 018–020 及之后实验的报告，在“待核实”里搜索 `data_lost`，记录候选文件名。
+2. 逐个确认候选文件不是定时分段录制，并对照 `gaps_json` 和 `calibration_json`，确认写入缺口之后同一文件内还有增益变化。若没有候选文件或筛查后没有符合条件的文件，记录“无受影响文件”。
+3. 对每个受影响文件，在 LDA 数据查看器与 NPA 中按相同通道和存储行号核对切换点前后的电流，预期两边一致。记录文件名、切换行和差异。以前用 LDA 数据查看器导出的相关 CSV 重新导出。

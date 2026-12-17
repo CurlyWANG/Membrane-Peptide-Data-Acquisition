@@ -2,7 +2,7 @@
 
 ## 当前状态（2026-12-17）
 
-`main` 为 `4.2.0-alpha.13`，已推送，未打标签。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
+开发分支 `4.2.0-alpha.14` 已修复写入缺口后的增益换算，待审查。采集、TDMS 和报告结构不变。`main` 为 `4.2.0-alpha.13`，已推送，未打标签。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
 
 `4.2.0-alpha.10` 加入显微镜独立窗口、F8 叫回和诊断日志，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，待实验室按 [HARDWARE_VALIDATION](HARDWARE_VALIDATION.md) 的 alpha.10 一节验收。采集循环只增加第二次 AO 补写计时和日志字段，未更改数据格式。
 
@@ -18,6 +18,7 @@
 
 ## 等实验室验收
 
+- alpha.14 按[缺口后增益换算](HARDWARE_VALIDATION.md#alpha14-calibration-gaps)筛查 018–020 及后续实验，与 NPA 对照切换点电流。
 - alpha.13 按[报告条件](HARDWARE_VALIDATION.md#alpha13-report-conditions)核验 018–020、NPA 与旧版 Notebook 导入。
 
 - alpha.12 按[相机界面](HARDWARE_VALIDATION.md#alpha12-camera)核对 Windows 字体和布局、真实相机长短曝光、长录像、退出和数据查看器。
@@ -32,7 +33,7 @@
 
 - alpha.11 导出已知小问题（不影响数据安全）：Windows 长路径可能停掉整个目标而不是只失败单个文件，待真机确认后再决定是否按长度预检；数据根里任何无法归属的损坏文件夹会让所有扁平布局实验记为 partial；源文件在中断后被删除时，pending.json 和本程序的 .lda-part 会残留在目标上。
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
-- 既有问题（alpha.13 审查发现，未处理）：`RecordingFile` 按会话偏移定位 calibration_json 切换点时未扣除写入缺口，有缺口且中途换增益的文件，切换行号会错位。
+- 已在 alpha.14 处理（alpha.13 审查发现）：`RecordingFile` 定位 `calibration_json` 切换点时扣除写入缺口，缺口内的切换从下一条存储行生效。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。
 
 ## 待用户决定

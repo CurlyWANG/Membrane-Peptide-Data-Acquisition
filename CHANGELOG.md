@@ -4,6 +4,16 @@
 - 日期为美东时间。每个版本都有对应的 git 标签 `v<版本号>`。git 历史从 1.0.0-alpha.3 开始，alpha.1 和 alpha.2 只有文字记录。
 - 每个版本的"验证情况"写明这一版实际测试过什么。用户已在实验室 Windows 电脑上运行 alpha.33。各版本的真机验收以对应版本记录为准。
 
+## [4.2.0-alpha.14] — 2026-12-17
+
+修复 LDA 读取 TDMS 时增益切换延迟的问题。受影响的是 `integrity` 为 `data_lost`、非定时分段录制、写入缺口之后又在同一文件内换过增益的录制。旧版把已丢失的样本也算作存储行，导致部分行仍按旧增益和偏移换算，影响数据查看器显示和 CSV 导出的物理值。报告条件块若读取了换过参数的 Command 通道，电压段也可能错位。NPA 不受影响。
+
+报告波形、IV/EP 估计和离线 PSD 也使用此读取器，但报告会跳过 `data_lost` 文件的波形与估计，离线 PSD 会拒绝这类标为 `completed_with_issues` 的文件。实时 PSD 直接使用采集缓冲区。
+
+TDMS 文件本身无需修复。用 alpha.14 重新打开或重新导出即可按正确参数换算。以前用 LDA 数据查看器从受影响文件导出的 CSV 需要重新导出。本次只修正物理值换算，不恢复丢失的样本，也不调整标记位置或时间轴。
+
+**验证**　macOS 27.3 arm64 合成 TDMS，修复前回归用例有 3 行沿用旧增益，修复后含新增 24 项在内的定向测试 127 项通过。另用合成文件核对分块 CSV、报告条件块、IV 和离线 PSD 的缺口处理。`tools/dev/run_tests.sh -q -o faulthandler_timeout=120` 全量 2851 项通过（677.29 秒）。Windows 真机、018–020 及后续实验和 NPA 对照待[实验室验收](docs/HARDWARE_VALIDATION.md#alpha14-calibration-gaps)。
+
 ## [4.2.0-alpha.13] — 2026-12-17
 
 导出的 HTML 增加 [逐录制条件与现场事件](docs/EXPERIMENT_REPORT_1.0.md#recording-conditions)，供 Notebook 读取原始快照、文件行号上的电压段和 IV 估计。保留报告识别值 1.0、六个已有 JSON 块、兼容入口及原交互。未改 TDMS、采集和依赖。

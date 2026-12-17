@@ -13,6 +13,8 @@ The recording interval is half-open, `[start_sample, end_sample)`. A marker's `s
 
 Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored channel lengths. A writer-queue gap is recorded as `[absolute_start_sample, missing_sample_count]`. After such a gap, a marker's `file_sample` can differ from its row index in a stored channel.
 
+For a `calibration_json` switch at session sample *s*, subtract from *s* − `start_sample` the number of missing samples in [`start_sample`, *s*). The new scale and offset apply from the first stored sample at or after *s*. A switch inside a gap takes effect on the first row after it. A null switch or one at or before the file start applies from row zero. Switches after the last stored sample and gaps beginning at `end_sample` have no effect.
+
 **Legacy and external TDMS in 4.1.0-alpha.5.** The Data viewer reads the root `sample_rate`, then uses a positive channel `wf_increment` (seconds per sample) when the root rate is missing. Without either, the reader substitutes 1 S/s and the viewer still labels the axis in seconds. Until the recording rate can be recovered, cite stored sample indices and label timing as unknown. This also applies to duration readouts and the time column in a viewer CSV export.
 
 ## Root properties
