@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QListWidget, QListWidge
                                QWidget)
 
 from ...storage.tdms_reader import RecordingFile
+from ..widgets.plot_area import release_plot_menus
 from ..widgets.common import fmt_duration, label, pill, set_state
 
 
@@ -184,6 +185,9 @@ class DataViewer(QWidget):
     def _build_plots(self):
         self.generation += 1
         self.pending = None
+        # Include stage plots, which are not in the sampled-channel list.
+        for item in self.gw.ci.items:
+            release_plot_menus(item)
         self.gw.clear()
         self.plots, self.region = [], None
         self.sel_b.setChecked(False)

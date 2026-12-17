@@ -12,7 +12,11 @@
 
 `4.2.0-alpha.11` 加入 Data → Export… 多目标导出，经 Gemini 4 Hydrogen 与 Claude 三轮审查后合并。新增内部清单 [lda-export/1](DATA_FORMAT.md#lda-export1)，请主管转告 Notebook，导入报告时忽略 `.lda-export/`，原件与副本沿用同一实验身份。未改报告、日志、TDMS。尚未打标签。
 
+`4.2.0-alpha.12` 已在开发分支实现显微镜分层顶栏、满宽 Note、实时数字定宽和分频刷新，并修复退出等待期间相机重连、数据查看器切换文件或通道时遗留菜单的问题。只做 macOS 仿真，待独立审查、合并及实验室验收。未改依赖、数据或配置格式。
+
 ## 等实验室验收
+
+- alpha.12 按[相机界面](HARDWARE_VALIDATION.md#alpha12-camera)核对 Windows 字体和布局、真实相机长短曝光、长录像、退出和数据查看器。
 
 - alpha.11 按[一键导出](HARDWARE_VALIDATION.md#alpha11-export)核对双目标、预览、断盘恢复及 Mac 读回。
 - alpha.10 按[大窗口与诊断日志](HARDWARE_VALIDATION.md#alpha10-view)验证 Windows 置顶、模态框、快捷键、退出和 3 小时以上运行日志。
@@ -24,7 +28,6 @@
 ## 开发待办
 
 - alpha.11 导出已知小问题（不影响数据安全）：Windows 长路径可能停掉整个目标而不是只失败单个文件，待真机确认后再决定是否按长度预检；数据根里任何无法归属的损坏文件夹会让所有扁平布局实验记为 partial；源文件在中断后被删除时，pending.json 和本程序的 .lda-part 会残留在目标上。
-- alpha.12 相机界面：大窗口顶栏分两层、小画面 Note 满宽、实时数字不跳动；并入退出等待期间小画面 Live 不可重新连接、数据查看器换文件或通道前释放 pyqtgraph 菜单。
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。
 

@@ -2,7 +2,7 @@
 import time
 
 from PySide6.QtCore import QEvent, Qt, QSize, QTimer
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QLabel, QLineEdit, QPushButton,
                                QProgressBar, QSizePolicy, QToolButton, QWidget)
 
@@ -13,6 +13,23 @@ from .theme import icon
 EXPOSURE_ORDER = "short_to_long"
 NIS_HINT = "Gain factors from the NIS table, not yet verified on this camera"
 LOCKED = "Stop recording first"
+STATUS_TEMPLATE = "● REC 99:59:59 · 99.9 fps"
+
+
+def tabular(widget):
+    widget.ensurePolished()
+    font = widget.font()
+    if hasattr(QFont, "Tag") and hasattr(font, "setFeature"):  # Qt 6.6 only has the width fallback
+        font.setFeature(QFont.Tag("tnum"), 1)
+        widget.setFont(font)
+
+
+def reserved_width(widget, template):
+    metrics = widget.fontMetrics()
+    widest = max("0123456789", key=metrics.horizontalAdvance)
+    sample = "".join(widest if c.isdigit() else c for c in template)
+    # QLabel's layout rounds glyphs differently from a single advance.
+    return max(metrics.horizontalAdvance(sample), metrics.size(Qt.TextSingleLine, sample).width())
 
 
 def exposure_text(ms):
@@ -74,6 +91,9 @@ class Status(QLabel):
             self.setStyleSheet(f"color:{fg};background:{bg};border:1px solid {fg};"
                                "border-radius:9px;padding:1px 5px;font:bold 11px")
             self.setFixedHeight(20)
+            self.setAlignment(Qt.AlignCenter)
+            tabular(self)
+            self.setFixedWidth(reserved_width(self, STATUS_TEMPLATE) + 14)
 
 
 class Controls:
@@ -96,6 +116,7 @@ class Controls:
             button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             button.setStyleSheet("QPushButton {padding:0;min-height:24px;font:bold 11px}"
                                  "QPushButton:disabled {color:#8994a2;background:#edf1f6;border-color:#d5dce5}")
+        tabular(self.record)
         self.record_style = self.record.styleSheet()
         self.live.setStyleSheet(self.live.styleSheet() +
                                 "QPushButton:checked:enabled {background:#e5f6ea;color:#146332;border:1px solid #8ace9d}")
@@ -182,6 +203,9 @@ class Overlay(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.caption = QLabel(self)
         self.caption.setStyleSheet("background:#172432;color:white;padding:2px;font-size:10px")
+        tabular(self.caption)
+        self.age_width = max(84, reserved_width(self.caption, "Age 99999 ms") + 6)
+        self._caption_key = None
         self.caption.setAlignment(Qt.AlignCenter)
         self.caption.setWordWrap(True)
         self.progress = QProgressBar(self, textVisible=False)
@@ -200,18 +224,25 @@ class Overlay(QWidget):
         QTimer.singleShot(150, self.flash.hide)
 
     def display(self, text, fraction=None):
+        # Keep the exposure bar smooth even when tenths of a second repeat.
+        if fraction is not None:
+            self.progress.setValue(int(1000 * min(1, fraction)))
+        key = text, fraction is not None, self.parentWidget().size()
+        if self._caption_key == key:
+            return
+        self._caption_key = key
         self.setGeometry(self.parentWidget().rect())
         self.caption.setVisible(bool(text))
+        self.caption.setAlignment(Qt.AlignRight | Qt.AlignVCenter if text.startswith("Age ") else Qt.AlignCenter)
         if text.startswith(("✓", "Snapshot failed", "Recording stopped", "Video ")):
             text = self.caption.fontMetrics().elidedText(text, Qt.ElideMiddle, max(0, self.width()-9))
         self.caption.setText(text)
         h = 34 if len(text) > self.width() // 6 else 19
-        width = min(self.width()-4, 84) if text.startswith("Age ") else self.width()-4
+        width = min(self.width()-4, self.age_width) if text.startswith("Age ") else self.width()-4
         self.caption.setGeometry(2, self.height()-h-4, width, h)
         self.progress.setVisible(fraction is not None)
         if fraction is not None:
             self.progress.setGeometry(2, self.height()-4, self.width()-4, 3)
-            self.progress.setValue(int(1000 * min(1, fraction)))
         self.show()
 
 

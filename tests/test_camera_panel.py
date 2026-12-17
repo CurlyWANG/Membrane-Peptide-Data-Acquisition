@@ -291,7 +291,18 @@ def test_shutter_readback_and_measured_period(panel, monkeypatch):
         frame.arrival_ns += elapsed * 1_000_000
         panel._camera_frame()
     assert panel.period_ms == 82
-    assert "12.2 fps" in panel.fps
+    # The first valid interval was 160 ms over two frames. The internal
+    # median has already changed while the visible rate holds for a second.
+    assert panel.fps == "12.5 fps"
+    for _ in range(7):
+        frame.number += 1
+        frame.arrival_ns += 82_000_000
+        panel._camera_frame()
+        assert panel.fps == "12.5 fps"
+    frame.number += 1
+    frame.arrival_ns += 44_000_000
+    panel._camera_frame()
+    assert panel.fps == "12.2 fps"
     edits = []
     monkeypatch.setattr(panel, "_configure", lambda *args: edits.append(args))
     panel._readback(dict(exposure_ms=25, exposure_options=[("16.67 ms", 1), ("40", 2)]))
@@ -534,9 +545,14 @@ def test_controls_and_layout(panel, monkeypatch):
         p.resize(*size)
         QApplication.processEvents()
         assert p.size().toTuple() == size
-        fields = (p.exposure, p.gain, p.auto, p.pipette_button, p.note, p.photos_button)
+        fields = (p.exposure, p.gain, p.auto, p.pipette_button, p.photos_button)
         assert len({(f.mapTo(p, QPoint()).x(), f.width()) for f in fields}) == 1
-        assert p.snapshot_button.width() == 158
+        assert p.snapshot_button.width() == p.note.width() == 158
+        assert p.note.mapTo(p, QPoint()).x() == p.snapshot_button.mapTo(p, QPoint()).x()
+        assert p.note.height() == 22 and p.view.height() >= 135
+        assert p.note.placeholderText() == "Note (optional)"
+        p.note.setText("before peptide 50nM")
+        assert p.contexts[-1][4] + ".tif" in p.note.toolTip()
         assert p.view.width() == p.live.width() + 4 + p.video_button.width()
         assert p.view.width() == size[0] - 174
     for obj in [*p.findChildren(QWidget), *p.device_menu.menu().actions()]:

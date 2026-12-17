@@ -46,6 +46,7 @@ class MicroscopePanel(Card):
         self.feed.changed.connect(self._feed_changed)
         self.clock = QTimer(self, interval=250, timeout=self._refresh)
         self.camera_timer = QTimer(self, interval=30, timeout=self._camera_frame)
+        self.shutting_down = False
         self.direct_active = self.releasing = False
         self.pause_message = None
         self.full_frame = None
@@ -186,7 +187,8 @@ class MicroscopePanel(Card):
         grid.addWidget(self.view, 1, 0)
         sidebar = QWidget()
         sidebar.setFixedWidth(158)
-        sidebar.setStyleSheet("QWidget {font-size:11px} QToolButton,QLineEdit {padding:0 2px;min-height:0}")
+        sidebar.setStyleSheet("QWidget {font-size:11px} QToolButton {padding:0 2px;min-height:0}"
+                              "QLineEdit {padding:0 2px;min-height:20px}")
         grid.addWidget(sidebar, 1, 1)
         stack = QVBoxLayout(sidebar)
         stack.setContentsMargins(0, 0, 0, 0)
@@ -196,8 +198,7 @@ class MicroscopePanel(Card):
         self.camera_controls.setEnabled(False)
         for parent, rows in ((self.camera_controls, [(QLabel("Exposure"), self.exposure),
                                                        (None, self.auto), (c.gain_label, self.gain)]),
-                             (sidebar, [(self.cell_button, self.pipette_button),
-                                        (QLabel("Note"), self.note)])):
+                             (sidebar, [(self.cell_button, self.pipette_button)])):
             fields = QGridLayout()
             fields.setHorizontalSpacing(4)
             fields.setVerticalSpacing(1)
@@ -213,6 +214,11 @@ class MicroscopePanel(Card):
                     fields.addWidget(label, i, 0)
                 field.setFixedSize(102, 24 if field in (self.exposure, self.gain) else 19)
                 fields.addWidget(field, i, 1)
+        self.auto.setFixedHeight(16)
+        self.note.setPlaceholderText("Note (optional)")
+        self.note.setAccessibleName("Note")
+        self.note.setFixedHeight(22)
+        stack.addWidget(self.note)
         self.photos = RecentPhotos(self)
         stack.addWidget(self.photos, 1)
         self.photos_button = self.photos.button
@@ -236,7 +242,7 @@ class MicroscopePanel(Card):
         self.ws.cell = f"Cell{self.cell}"
         stem = microscope_stem(self.cell, str(exp.metadata["lipid"].get("type") or ""),
                                exp.pipette if self.pipette_button.isChecked() else None, self.note.text())
-        self.note.setToolTip(f"Media filename: {stem}")
+        self.note.setToolTip(f"Media filename: {stem}.tif")
         context = (exp.folder(), exp.experiment_id, exp.pipette, self.cell, stem, exp.media_index())
         if not self.contexts or self.contexts[-1] != context:
             if self.contexts and self.contexts[-1][:4] != context[:4]:
@@ -277,16 +283,25 @@ class MicroscopePanel(Card):
             return "Photo preview · Camera held by LDA", None
         if self.direct_active and self.feed.state == "live":
             ms = self.feed.info.get("exposure_ms") or 0
-            age = (time.monotonic_ns() - self.wait_ns) / 1e9
+            now = time.monotonic_ns()
+            age = (now - self.wait_ns) / 1e9
             if ms >= 1000:
                 left = ms / 1000 - age
                 return (f"Next frame in {left:.1f} s" if left > 0 else "Waiting for next frame…", age*1000/ms)
             if self.full_frame is not None:
-                return f"Age {int(age*1000)} ms", None
+                if now >= self.next_age_ns:
+                    self.age_text = f"Age {int(age*1000)} ms"
+                    self.next_age_ns = now + 250_000_000
+                return self.age_text, None
         return "", None
 
+    def set_shutting_down(self, closing):
+        # Release and disk waits process events, including queued connection requests.
+        self.shutting_down = closing
+        self._refresh()
+
     def _refresh(self):
-        busy = self.releasing or self.failed
+        busy = self.shutting_down or self.releasing or self.failed
         recording = self.movie is not None
         state = self.feed.state
         live = self.direct_active and state == "live"
@@ -344,6 +359,7 @@ class MicroscopePanel(Card):
         self.controls.readback(info)
         self.fps = "— fps"
         self.wait_ns = time.monotonic_ns()
+        self.next_age_ns = self.next_fps_ns = 0
         self.camera_controls.setEnabled(self.movie is None)
         self.period_anchor = None
         self.video_button.setEnabled(self.movie is not None or
@@ -386,7 +402,7 @@ class MicroscopePanel(Card):
         self._show_text()
 
     def _live_clicked(self, checked, owner=None):
-        if self.movie or self.releasing or self.failed:
+        if self.shutting_down or self.movie or self.releasing or self.failed:
             return
         if not checked and self.direct_active:
             self.camera_timer.stop()
@@ -404,6 +420,8 @@ class MicroscopePanel(Card):
             self.toggle_live(True)
 
     def _connect_camera(self, approved=frozenset()):
+        if self.shutting_down:
+            return
         if self.feed.state == "paused":
             self.feed.resume()
         elif not self.feed.start(self.ws.simulated, approved):
@@ -499,9 +517,12 @@ class MicroscopePanel(Card):
             if frame.number > number and frame.arrival_ns > arrival:
                 # Normalize skipped frame numbers before taking the rolling median.
                 self.intervals.append((frame.arrival_ns - arrival) / (frame.number - number) / 1e6)
+                period = median(self.intervals)
                 if len(self.intervals) >= 3 or self.period_ms is None:
-                    self.period_ms = median(self.intervals)
-                self.fps = f"{1000/median(self.intervals):.1f} fps"
+                    self.period_ms = period
+                if frame.arrival_ns >= self.next_fps_ns:
+                    self.fps = f"{1000/period:.1f} fps"
+                    self.next_fps_ns = frame.arrival_ns + 1_000_000_000
         self.period_anchor = frame.number, frame.arrival_ns
         self.sharpness = getattr(frame, "sharpness", 0.)
         self.arrival_ns = frame.arrival_ns
@@ -576,7 +597,7 @@ class MicroscopePanel(Card):
         if not checked:
             self.detach_live()
             return
-        if self.direct_active or self.preview is not None:
+        if self.shutting_down or self.direct_active or self.preview is not None:
             return
         try:
             from ...hardware.cameras.nis_window import NisPreview
@@ -708,8 +729,8 @@ class MicroscopePanel(Card):
     def shutdown(self, timeout: float = 60.0):
         """Stop the preview, wait for videos to be written and close the encoder process."""
         from PySide6.QtWidgets import QApplication
+        self.shutting_down = True
         self.detach_live()
-        self.live.setEnabled(False)
         if not self.feed.shutdown(min(timeout, 4)):
             self.notice.emit("Camera release failed or timed out. Check the camera service.")
         end = time.monotonic() + timeout

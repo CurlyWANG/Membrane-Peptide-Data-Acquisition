@@ -24,9 +24,12 @@ ABBR = {"Voltage": "V", "Current": "I", "Command": "Cmd", "Position": "Z"}
 
 def release_plot_menus(root):
     """Retire pyqtgraph 0.14's parentless menus on the GUI thread."""
-    plots = (root,) if isinstance(root, pg.PlotWidget) else root.findChildren(pg.PlotWidget)
-    for plot in plots:
-        item = plot.getPlotItem()
+    if isinstance(root, pg.PlotItem):
+        items = (root,)
+    else:
+        plots = (root,) if isinstance(root, pg.PlotWidget) else root.findChildren(pg.PlotWidget)
+        items = (plot.getPlotItem() for plot in plots)
+    for item in items:
         if item is None:
             continue
         # Hold both wrappers until the two context menu providers are

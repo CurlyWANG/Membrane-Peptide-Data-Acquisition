@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageFilter
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, Qt
-from PySide6.QtGui import QTextDocumentFragment, QWheelEvent
+from PySide6.QtGui import QFont, QTextDocumentFragment, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QScrollBar
 
@@ -262,7 +262,7 @@ def benchmark():
     return sharpness(pixels), sharpness(blurred), (time.perf_counter() - start) * 1000 / 300
 
 
-def test_focus(main):
+def test_focus(main, monkeypatch):
     with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as pool:
         sharp, blurred, ms = pool.submit(benchmark).result()
     print("focus sharp, blurred, worker ms", sharp, blurred, ms)
@@ -282,7 +282,12 @@ def test_focus(main):
     # Different frames can round to the same value. Feed a known change.
     p.full_frame = p.full_frame.copy()
     p.sharpness = .812
-    v.frame()
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "monotonic_ns", lambda: v.next_focus_ns - 1)
+        v.frame()
+        assert v.focus.value() == 812 and v.focus_value.text() == initial
+        patch.setattr(time, "monotonic_ns", lambda: v.next_focus_ns)
+        v.frame()
     assert v.focus_value.text() == v.large_focus.text() == "0.812" != initial
     start = time.perf_counter()
     for _ in range(100):
@@ -319,7 +324,7 @@ def test_shared_naming_and_controls(main, monkeypatch):
     until(lambda: v.canvas.image is not None)
     v.actual.click()
     until(lambda: "1:1" in v.canvas.overlay.text())
-    assert v.context.isHidden() and v.canvas.rect().contains(v.canvas.overlay.geometry())
+    assert v.context.isVisible() and v.canvas.rect().contains(v.canvas.overlay.geometry())
     assert v.exposure.geometry().right() < v.controls.gain_label.x()
     for obj in v.findChildren(QWidget):
         assert not re.search(r"[一-龥]", obj.toolTip() + str(getattr(obj, "text", lambda: "")()))
@@ -474,18 +479,30 @@ def test_window_popups(main, monkeypatch):
 def test_header_widths(main):
     main.open_microscope()
     v = main.large_view
-    for width in (760, 820, 909, 910, 990, 1000, 1018, 1218, 760):
-        v.resize(width, 600)
+    v.note.setText("before peptide 50nM " * 5)
+    for width in (760, 820, 909, 910, 990, 1000, 1018, 1059, 1060, 1218, 1500, 760):
+        v.resize(width, {760: 460, 1218: 778, 1500: 820}.get(width, 600))
         QApplication.processEvents()
         assert v.width() == width
         assert v.actions.rect().contains(v.snapshot.geometry())
         assert v.note.x() - v.note_label.geometry().right() <= 6
-        if width >= 910:
-            assert v.note_group.x() - v.pipette_button.geometry().right() >= 13
-        assert 120 <= v.note.width() <= 260
-        assert (v.note_group.y() > v.cell_button.geometry().bottom()) == (width < 910)
+        assert v.note_label.x() - v.pipette_button.geometry().right() >= 13
+        assert 220 <= v.note.width() <= 520
+        assert v.context.isVisible() and v.context.width() > 150
+        assert v.context.text() == main.microscope.contexts[-1][4] + ".tif"
+        assert v.note.y() > v.stop.geometry().bottom()
+        naming = (v.cell_button, v.pipette_button, v.note_label, v.note, v.context)
+        assert all(a.geometry().right() < b.x() for a, b in zip(naming, naming[1:]))
+        assert all(w.geometry().contains(w.x(), v.note.geometry().center().y()) for w in naming)
+        assert v.output.isVisible() and v.protocol.isVisible()
+        if width < 1060:
+            assert v.summary.y() > v.note.geometry().bottom(), width
+        else:
+            assert v.summary.geometry().bottom() < v.note.y()
+            assert v.controls.status.geometry().right() < v.summary.x()
+            assert v.summary.geometry().right() < v.device_menu.x()
         assert v.stop.mapTo(v, v.stop.rect().topRight()).x() == width - 18
-        row = (v.controls.status, v.cell_button, v.pipette_button, v.device_menu,
+        row = (v.controls.status, v.device_menu,
                v.pin, v.close_button, v.stop)
         assert all(a.geometry().right() < b.x() for a, b in zip(row, row[1:]))
 
@@ -634,3 +651,103 @@ def test_recent_menu_does_not_reactivate_inactive_app(main, monkeypatch):
     p.photos.popup.close()
     QApplication.processEvents()
     assert not activated
+
+
+@pytest.mark.parametrize("width", [760, 1060, 1218, 1500])
+def test_live_readout_geometry(main, width, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from PySide6.QtGui import QImage
+
+    main.resize(1536, 824)
+    main.open_microscope()
+    v, p = main.large_view, main.microscope
+    v.resize(width, 600)
+    p.note.setText("before peptide 50nM")
+    main.ui_timer.stop()
+    QApplication.processEvents()
+    with monkeypatch.context() as patch:
+        patch.setattr(p.feed, "state", "live")
+        patch.setattr(p.feed, "info", dict(exposure_ms=40))
+        patch.setattr(p, "direct_active", True)
+        p._readback(p.feed.info)
+        base = now = time.monotonic_ns()
+        patch.setattr(time, "monotonic_ns", lambda: now)
+        adjust = Mock(wraps=v.canvas.overlay.adjustSize)
+        patch.setattr(v.canvas.overlay, "adjustSize", adjust)
+        widgets = (v.controls.status, v.summary, v.output, v.protocol, v.device_menu, v.pin,
+                   v.close_button, v.stop, v.cell_button, v.pipette_button, v.note, v.context,
+                   v.focus, v.focus_value, v.canvas.overlay, p.status, p.folder_button,
+                   p.device_menu, p.note, p.live, p.video_button, p.view, p.overlay.caption,
+                   main.st["camera"], main.st["rate"], main.stage_label)
+        permanent = (main.video_label, main.st["buf"], main.st["drop"], main.st["disk"])
+        if hasattr(QFont, "Tag") and hasattr(QFont, "featureValue"):
+            # Reparenting into the final layout can reset a font set too early.
+            for label in (v.controls.status, p.status, p.video_button, v.record, main.st["camera"],
+                          main.video_label, v.output, v.protocol, v.canvas.overlay, p.overlay.caption,
+                          v.overlay.caption, v.focus_value, v.large_focus, v.readings["i"][0]):
+                assert label.font().featureValue(QFont.Tag("tnum")) == 1, label.text()
+
+        def geometry(group):
+            return [(widget.mapTo(widget.window(), QPoint()), widget.size()) for widget in group]
+
+        for i, seconds in enumerate((None, None, 1, 8, 3599, 3600, 6000, 36001)):
+            now = base + i * 250_000_000
+            p.frame_number = 10 ** i - 1
+            p.arrival_ns = p.wait_ns = now - (1, 8, 99, 111, 888, 999, 1000, 2200)[i] * 1_000_000
+            p.full_frame = QImage(32, 32, QImage.Format_Grayscale8)
+            p.full_frame.fill(40)
+            p.fps = ("9.9", "10.0", "11.1", "12.8")[i % 4] + " fps"
+            p.sharpness = i / 10
+            movie = None if seconds is None else SimpleNamespace(started=time.time() - seconds)
+            patch.setattr(p, "movie", movie)
+            p._refresh()
+            v.frame()
+            main._update_ui()
+            QApplication.processEvents()
+            QApplication.processEvents()
+            assert f"#{p.frame_number} " in v.canvas.overlay.text()
+            assert p.overlay.caption.text() in v.canvas.overlay.text()
+            assert v.focus_value.text() == f"{p.sharpness:.3f}"
+            assert p.fps in main.st["camera"].text()
+            if i == 0:
+                initial = geometry(widgets)
+            assert geometry(widgets) == initial
+            if seconds is not None:
+                assert main.video_label.isVisible()
+                if seconds == 1:
+                    recording = geometry(permanent)
+                assert geometry(permanent) == recording
+                for label in (p.status, v.controls.status, main.st["camera"], main.video_label):
+                    assert label.sizeHint().width() <= label.width(), label.text()
+        adjust.assert_not_called()
+        previous = v.canvas.overlay.text()
+        p.frame_number += 1
+        now += 249_000_000
+        p._refresh()
+        v.frame()
+        assert v.canvas.overlay.text() == previous and p.overlay.caption.text() in previous
+        now += 1_000_000
+        p._refresh()
+        v.frame()
+        assert v.canvas.overlay.text() != previous and p.overlay.caption.text() in v.canvas.overlay.text()
+        p.frame_number += 1
+        p.flash.emit()
+        assert f"#{p.frame_number} " in v.canvas.overlay.text()
+        p.frame_number += 1
+        p.feed.state = "pausing"
+        p._refresh()
+        assert f"#{p.frame_number} " in v.canvas.overlay.text()
+
+
+def test_countdown_reuses_text_but_advances_progress(main, monkeypatch):
+    from unittest.mock import Mock
+    overlay = main.microscope.overlay
+    update = Mock(wraps=overlay.caption.setText)
+    monkeypatch.setattr(overlay.caption, "setText", update)
+    overlay.display("Next frame in 1.0 s", .01)
+    overlay.display("Next frame in 1.0 s", .04)
+    update.assert_called_once()
+    assert overlay.progress.value() == 40
+    overlay.display("Next frame in 0.9 s", .10)
+    assert update.call_count == 2 and overlay.progress.value() == 100

@@ -28,6 +28,7 @@ from ..hardware.simulated_daq import SimModel
 from ..reports.experiment import generate_report
 from ..storage.file_notes import ACQUISITION_NOTE, is_legacy_file_note
 from .bridge import BusBridge
+from .camera_controls import STATUS_TEMPLATE, reserved_width, tabular
 from .dialogs.data_viewer import DataViewer
 from .dialogs.export_dialog import ExportDialog, blocked
 from .dialogs.hardware_dialog import HardwareDialog
@@ -453,7 +454,6 @@ class MainWindow(QMainWindow):
         self.measure.setMinimumWidth(230)
         self.microscope = MicroscopePanel(ws, t, self.settings)
         self.large_view = None
-        self._microscope_closing = False
         self.microscope.enlarge.connect(self.open_microscope)
         self.microscope.notice.connect(lambda text: self.statusBar().showMessage(text, 8000))
         self.events = EventLogPanel(ws, t)
@@ -699,6 +699,10 @@ class MainWindow(QMainWindow):
                 sb.addPermanentWidget(lab)
             else:
                 sb.addWidget(lab)
+        camera = self.st["camera"]
+        camera.setTextFormat(Qt.PlainText)
+        tabular(camera)
+        camera.setFixedWidth(reserved_width(camera, "Camera · " + STATUS_TEMPLATE) + 20)
         self.stage_label = QLabel()
         sb.addWidget(self.stage_label)
         self.file_version = QLabel()
@@ -709,13 +713,16 @@ class MainWindow(QMainWindow):
                                        " border-radius: 4px; padding: 1px 8px; font-weight: 600; }")
         self.video_label.setToolTip("A microscope video is recording. Stop it from the Microscope panel.")
         self.video_label.hide()
-        sb.insertPermanentWidget(0, self.video_label)
+        sb.addPermanentWidget(self.video_label)
+        tabular(self.video_label)
+        self.video_label.setAlignment(Qt.AlignCenter)
+        self.video_label.setFixedWidth(reserved_width(self.video_label, "● Video 5999:59") + 18)
         # Always visible while event-log entries are waiting for an unreachable data folder.
         self.journal_label = QLabel(objectName="journalUnsaved")
         self.journal_label.setStyleSheet(f"QLabel#journalUnsaved {{ color: white; background: {self.theme['rec']};"
                                          " border-radius: 4px; padding: 1px 8px; font-weight: 600; }")
         self.journal_label.hide()
-        sb.insertPermanentWidget(0, self.journal_label)
+        sb.addPermanentWidget(self.journal_label)
 
     def _update_video_label(self):
         elapsed = self.microscope.video_elapsed
@@ -855,7 +862,7 @@ class MainWindow(QMainWindow):
             self.open_microscope()
 
     def open_microscope(self):
-        if self._microscope_closing or not self.microscope.direct:
+        if self.microscope.shutting_down or not self.microscope.direct:
             return
         if self.large_view is None:
             from .microscope_window import MicroscopeWindow
@@ -1571,10 +1578,12 @@ class MainWindow(QMainWindow):
                     != QMessageBox.Yes:
                 e.ignore()
                 return
+        self.microscope.set_shutting_down(True)
         if self.export_dialog:
             self.export_dialog.shutdown()
         ws.shutdown()
         if ws.acquisition.worker_alive:
+            self.microscope.set_shutting_down(False)
             self._error("DAQ still stopping", "Waiting for DAQ cleanup. Check the output independently before closing.")
             e.ignore()
             return
@@ -1601,7 +1610,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Saving the microscope video…")
         # shutdown() processes events while releasing the camera and saving
         # video. Keep the owner alive but prevent F8 from reopening it.
-        self._microscope_closing = True
         if self.large_view is not None:
             self.large_view.close_view("main window closing")
         self.microscope.shutdown()

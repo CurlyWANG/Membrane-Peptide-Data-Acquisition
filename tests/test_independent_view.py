@@ -198,9 +198,16 @@ def test_view_hidden_while_camera_shuts_down(window, monkeypatch):
     camera_thread = feed.thread
     shutdown = feed.shutdown
     observed = []
+    enabled = []
+    start = Mock(return_value=False)
+    monkeypatch.setattr(feed, "start", start)
 
     def check_shutdown(timeout):
         result = shutdown(timeout)
+        enabled.append(panel.live.isEnabled())
+        panel.live.clicked[bool].emit(True)
+        panel._connect_camera()  # late reply from the DsU2 confirmation dialog
+
         # Record inside the Qt callback, assert outside so pytest sees failures.
         observed.append((shiboken6.isValid(view), view.isVisible()))
         window.toggle_microscope()  # F8 during the nested event processing
@@ -216,8 +223,22 @@ def test_view_hidden_while_camera_shuts_down(window, monkeypatch):
     confirm.assert_called_once()
     assert confirm.call_args.args[1] == "Quit"
     assert observed == [(True, False), (True, False)]
+    assert enabled == [False] and not panel.live.isEnabled()
+    start.assert_not_called()
     assert feed.state == "idle" and not camera_thread.is_alive()
     assert_disposed(window, view)
+
+
+def test_cancel_quit_allows_camera_start(window, monkeypatch):
+    window.ws.start_monitoring()
+    window.ws.start_recording()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
+    assert not window.close()
+    panel = window.microscope
+    assert panel.live.isEnabled()
+    panel.live.click()
+    wait_for(lambda: panel.full_frame is not None)
+    assert panel.feed.state == "live"
 
 
 def test_late_camera_release_after_view_deletion(window):
@@ -424,3 +445,55 @@ assert diagnostics.gc_monitor.callback not in gc.callbacks
 """
     subprocess.run([sys.executable, "-c", code, mode], cwd=Path(__file__).resolve().parents[1],
                    env=dict(os.environ, LDA_HOME=str(tmp_path)), check=True, timeout=40)
+
+
+def test_viewer_rebuild_releases_menus_on_gui_thread(window, tmp_path, monkeypatch):
+    from nptdms import ChannelObject, TdmsWriter
+    import numpy as np
+
+    viewer = window.viewer
+    files = [tmp_path / f"test{i}.tdms" for i in range(2)]
+    for path in files:
+        with TdmsWriter(path) as writer:
+            writer.write_segment([ChannelObject("Raw", name, np.arange(50.)) for name in ("a", "b")])
+    viewer.open(files[0])
+    # Stage plots are not in viewer.plots (only sampled channels are).
+    monkeypatch.setattr(viewer.file, "stage_points", lambda channel: ([0., 1.], [2., 3.]))
+    viewer.channels.item(0).setCheckState(Qt.Unchecked)
+    assert len(viewer.gw.ci.items) == 3
+    destroyed = []
+
+    def observe():
+        destroyed.append(threading.get_ident())
+
+    def watch():
+        menus = []
+        for plot in viewer.gw.ci.items:
+            menus.extend((plot.getViewBox().menu, plot.ctrlMenu))
+        for menu in menus:
+            assert menu.parent() is None and shiboken6.isValid(menu)
+            for widget in (menu, *menu.findChildren(QWidget)):
+                widget.destroyed.connect(observe, Qt.DirectConnection)
+        return menus
+
+    gc.collect()
+    for rebuild in (lambda: viewer.channels.item(0).setCheckState(Qt.Checked),
+                    lambda: viewer.open(files[1])):
+        menus = watch()
+        with monkeypatch.context() as patch:
+            collect = Mock(wraps=gc.collect)
+            patch.setattr(gc, "collect", collect)
+            rebuild()
+            collect.assert_not_called()
+        assert menus and all(not shiboken6.isValid(menu) for menu in menus)
+        assert destroyed and set(destroyed) == {threading.get_ident()}
+        destroyed.clear()
+        del menus
+        # Also catch destruction outside the menu trees during worker GC.
+        for widget in QApplication.allWidgets():
+            widget.destroyed.connect(observe, Qt.DirectConnection)
+        del widget
+        worker = threading.Thread(target=gc.collect)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive() and not destroyed

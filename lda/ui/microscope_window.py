@@ -1,7 +1,6 @@
 """Temporary second view of the panel's live image and the main DAQ display."""
 import logging
 import time
-from html import escape
 
 import numpy as np
 import pyqtgraph as pg
@@ -12,7 +11,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QGridLayout, QHBoxLayout
                                QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from .recent_photos import RecentPhotos
-from .camera_controls import Controls, Overlay, Recovery
+from .camera_controls import Controls, Overlay, Recovery, reserved_width, tabular
+from .widgets.common import ReadingLabel
 from ..analysis.decimate import minmax
 from ..hardware.cameras.folder_watch import photo_stem
 
@@ -48,6 +48,31 @@ def flexible(row):
     return label
 
 
+class MicroscopeReading(ReadingLabel):
+    def paintEvent(self, event):
+        # A disconnected stage needs the full cell, including the unit column.
+        if self.text() != "— Not connected":
+            return super().paintEvent(event)
+        painter = QPainter(self)
+        font = self.font()
+        font.setPixelSize(12)
+        font.setWeight(font.Weight.Normal)
+        painter.setFont(font)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.contentsRect(), Qt.AlignRight | Qt.AlignVCenter, self.text())
+        painter.end()
+
+
+class FilenameLabel(QLabel):
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, rect.width())
+        painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, text)
+        painter.end()
+
+
 class Canvas(QWidget):
     def __init__(self):
         super().__init__()
@@ -60,6 +85,34 @@ class Canvas(QWidget):
         # Age changes between frames. Keep those repaints off the image surface.
         self.overlay.setAttribute(Qt.WA_OpaquePaintEvent)
         self.overlay.move(8, 8)
+        tabular(self.overlay)
+        self.overlay.hide()
+        self.overlay_layout = None
+        self.next_caption_ns = 0
+
+    def show_caption(self, number, arrival_ns, now):
+        actual = self.zoom == 1
+        layout = self.width(), actual
+        if layout != self.overlay_layout:
+            self.overlay_layout = layout
+            full = "Direct camera  ·  1280×1024  ·  Frame #{}  ·  Age {} ms"
+            compact = "1280×1024 · #{} · Age {} ms"
+            if actual:
+                full += "  ·  1:1 (actual pixels)"
+                compact += " · 1:1"
+            available = max(0, self.width() - 16)
+            for template in (full, compact):
+                width = reserved_width(self.overlay, template.format(9999999, 999999)) + 10
+                if width <= available:
+                    break
+            self.caption_format = template
+            self.overlay.setFixedSize(min(width, available), self.overlay.fontMetrics().height() + 10)
+        elif now < self.next_caption_ns and not self.overlay.isHidden():
+            return
+        self.next_caption_ns = now + 250_000_000
+        age = max(0, (now - arrival_ns) // 1_000_000)
+        self.overlay.setText(self.caption_format.format(number, age))
+        self.overlay.show()
 
     def scale(self):
         return self.zoom or min(self.width() / 1280, self.height() / 1024)
@@ -130,30 +183,12 @@ class MicroscopeWindow(QWidget):
         self.live, self.record, self.snapshot = c.live, c.record, c.snapshot
         self.exposure, self.gain, self.auto = c.exposure, c.gain, c.auto
         self.cell_button, self.pipette_button, self.note = c.cell, c.pipette, c.note
-        self.note.setMinimumWidth(120)
-        self.note.setMaximumWidth(260)
-        self.note_group = QWidget()
-        note_row = QHBoxLayout(self.note_group)
-        note_row.setContentsMargins(0, 0, 0, 0)
-        note_row.setSpacing(4)
-        self.note_label = QLabel("Note")
-        self.note_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        note_row.addWidget(self.note_label)
-        note_row.addWidget(self.note)
-        self.note_group.setMaximumWidth(self.note_label.sizeHint().width() + 4 + 260)
         self.note.textChanged.connect(p.note.setText)
         self.pipette_button.clicked.connect(p.pipette_button.click)
-        top.setSpacing(4)
-        for widget in (c.status, c.cell, c.pipette):
-            top.addWidget(widget, 0, Qt.AlignLeft)
         self.top = top
-        top.addSpacing(10)
-        top.addWidget(self.note_group)
-        self.context = flexible(top)
-        top.addStretch(1)
-        self.context.setObjectName("muted")
-        self.context.setTextFormat(Qt.PlainText)
-        self.context.setToolTip("If the name already exists, the saved file will include a numeric suffix.")
+        top.setSpacing(4)
+        top.addWidget(c.status)
+        top.addStretch()
         self.device_menu = QToolButton(text="≡")
         self.device_menu.setMenu(p.window_menu(self))
         self.device_menu.setPopupMode(QToolButton.InstantPopup)
@@ -163,13 +198,33 @@ class MicroscopeWindow(QWidget):
         self.pin.setChecked(True)
         self.close_button = button(top, "Close (F8 / Esc)", lambda: self.close_view("Close button"))
         self.stop = button(top, "Stop all (F12)", main.stop_all, "stopAll")
-        self.note_line = QHBoxLayout()
-        header.addLayout(self.note_line)
-        self.note_line.addStretch()
-        state = QHBoxLayout()
-        header.addLayout(state)
+        naming = QHBoxLayout()
+        naming.setSpacing(4)
+        header.addLayout(naming)
+        naming.addWidget(c.cell)
+        naming.addWidget(c.pipette)
+        naming.addSpacing(10)
+        self.note_label = QLabel("Note")
+        self.note_label.setBuddy(c.note)
+        naming.addWidget(self.note_label)
+        c.note.setMinimumWidth(220)
+        c.note.setMaximumWidth(520)
+        c.note.setFixedHeight(26)
+        naming.addWidget(c.note, 3)
+        self.context = FilenameLabel(objectName="muted")
+        self.context.setTextFormat(Qt.PlainText)
+        self.context.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        naming.addWidget(self.context, 2)
+        self.summary_row = QHBoxLayout()
+        header.addLayout(self.summary_row)
+        self.summary = QWidget(header.parentWidget())
+        state = QHBoxLayout(self.summary)
+        state.setContentsMargins(0, 0, 0, 0)
         self.output = flexible(state)
         self.protocol = flexible(state)
+        for label in (self.output, self.protocol):
+            label.setStyleSheet("font-size:12px")
+            tabular(label)
         state.setStretch(0, 3)
         state.setStretch(1, 2)
         body = QHBoxLayout()
@@ -220,8 +275,11 @@ class MicroscopeWindow(QWidget):
         tools.addWidget(self.focus, 2)
         self.focus_value = QLabel("0.000", objectName="cardTitle")
         self.focus_value.setAccessibleName("Focus score")
-        self.focus_value.setMinimumWidth(self.focus_value.sizeHint().width())
         tools.addWidget(self.focus_value)
+        tabular(self.focus_value)
+        self.focus_value.setFixedWidth(reserved_width(self.focus_value, "0.000") + 6)
+        self.focus_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.next_focus_ns = 0
         self.build_current(body)
         footer = QHBoxLayout()
         layout.addLayout(footer)
@@ -238,6 +296,7 @@ class MicroscopeWindow(QWidget):
                               (main.plot_timer.timeout, self.plot)]
 
         p.changed.connect(self.sync_controls)
+        p.flash.connect(self.refresh_frame_details)
 
     def toggle_movie(self):
         if self.panel.video_button.isEnabled():
@@ -271,11 +330,12 @@ class MicroscopeWindow(QWidget):
             caption = QLabel(title, objectName="caption")
             caption.setToolTip(title)
             caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            line = QLabel()
+            line = MicroscopeReading()
             line.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            line.setTextFormat(Qt.RichText)
+            line.setTextFormat(Qt.PlainText)
             color = {"i": "trace_i", "cmd": "trace_v"}.get(key, "text")
-            line.setStyleSheet(f"color: {self.main.theme[color]}")
+            line.setStyleSheet(f"color: {self.main.theme[color]};font-size:17px;font-weight:600")
+            tabular(line)
             self.readings[key] = line, caption
             row, col = divmod(index, 2)
             grid.addWidget(caption, row * 2, col)
@@ -294,6 +354,7 @@ class MicroscopeWindow(QWidget):
         self.plot_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.plot_widget.setMouseEnabled(x=False, y=True)
         self.plot_widget.hideButtons()
+        self.plot_widget.getAxis("left").setWidth(46)
         self.plot_widget.setXRange(-5, 0, padding=0)
         self.plot_widget.showGrid(y=True, alpha=.12)
         for axis in ("left", "bottom"):
@@ -305,6 +366,8 @@ class MicroscopeWindow(QWidget):
         self.help.addWidget(QLabel("Manual focus", objectName="cardTitle"))
         self.large_focus = QLabel("—")
         self.large_focus.setStyleSheet("font-size: 26px; font-weight: 600")
+        tabular(self.large_focus)
+        self.large_focus.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.help.addWidget(self.large_focus)
         hint = "Turn the focus knob by hand to find the peak. LDA does not control focus."
         self.help.addWidget(QLabel(hint, wordWrap=True, objectName="muted"))
@@ -344,20 +407,12 @@ class MicroscopeWindow(QWidget):
         self.readings["cmd"][1].setText("Cmd · not Vm" if width < 360 else "Cmd · not membrane voltage")
 
     def arrange_header(self):
-        # Allow for platform fonts, a running REC timer and long Cell numbers.
-        fixed = (self.cell_button, self.pipette_button, self.device_menu,
-                 self.pin, self.close_button, self.stop)
-        required = (34 + 10 + 8 * self.top.spacing() + max(170, self.controls.status.sizeHint().width())
-                    + sum(w.sizeHint().width() for w in fixed)
-                    + self.note_group.minimumSizeHint().width())
-        wide = self.width() >= max(910, required)
-        target = self.top if wide else self.note_line
-        if target.indexOf(self.note_group) < 0:
-            target.insertWidget(4 if wide else 0, self.note_group, 2 if wide else 0)
-        # A filename is optional. Never show a truncated, misleading suffix.
-        filename = self.context.sizeHint().width()
-        self.context.setMinimumWidth(filename)
-        self.context.setVisible(wide and self.width() >= required + max(150, filename))
+        wide = self.width() >= 1060
+        target = self.top if wide else self.summary_row
+        if target.indexOf(self.summary) < 0:
+            target.insertWidget(1 if wide else 0, self.summary, 1)
+            self.summary.parentWidget().updateGeometry()
+            self.layout().activate()
 
     def collapse(self, compact):
         self.compact = compact
@@ -404,15 +459,15 @@ class MicroscopeWindow(QWidget):
         monitoring = "Monitoring" if w.monitor_b.isChecked() else "Idle"
         arm = "Armed" if w.arm_b.isChecked() else "Disarmed"
         rec = "Recording" if w.record_b.isChecked() else "Idle"
-        self.output.setText(f"{monitoring}   ·   {arm} {w.ao_value.text()}   ·   DAQ {rec}")
+        self.output.setText(f"{monitoring} · {arm} {w.ao_value.text()} · DAQ {rec}")
         self.protocol.setText(w.pill_proto.text())
+        self.output.setToolTip(self.output.text())
+        self.protocol.setToolTip(self.protocol.text())
         for key, (line, _) in self.readings.items():
             value = w.ao_value.text() if key == "cmd" else w.measure.rows[key].text()
             if key.endswith(" Z") and (value == "—" or w.ws.recording.stage_trace is None):
                 value = "— Not connected"
-            number, _, unit = value.partition(" ")
-            line.setText(f'<span style="font-size:17px; font-weight:600">{escape(number)}</span>'
-                         f' <span style="font-size:12px">{escape(unit)}</span>')
+            line.setText(value)
             line.setToolTip(value)
 
     def sync_controls(self):
@@ -426,6 +481,7 @@ class MicroscopeWindow(QWidget):
             self.context.setText(photo_stem(p.contexts[-1][4]) + ".tif")
         except ValueError as exc:
             self.context.setText(str(exc))
+        self.context.setToolTip(self.context.text() + "\nExisting names receive a numeric suffix.")
         if self.last_info is not p.feed.info:
             self.last_info = p.feed.info
             c.readback(self.last_info)
@@ -439,7 +495,6 @@ class MicroscopeWindow(QWidget):
         self.secondary.setEnabled(self.snapshot.isEnabled())
         c.status.display(p.status.value)
         self.photos.setEnabled(p.photos.isEnabled())
-        self.arrange_header()
         self.status.setText(p.feedback)
         self.recovery.display(p.lost, p.releasing, p.failed)
         self._overlay()
@@ -448,11 +503,14 @@ class MicroscopeWindow(QWidget):
             self.canvas.image = pixmap.toImage() if pixmap else None
             self.canvas.overlay.hide()
             self.canvas.update()
+        elif p.feed.state == "pausing" and self.subscribed:
+            self.refresh_frame_details()
         elif p.full_frame is None:
             self.canvas.image = None
             self.canvas.overlay.hide()
             self.focus_value.setText("—")
             self.large_focus.setText("—")
+            self.next_focus_ns = 0
             self.focus.setValue(0)
             self.canvas.update()
 
@@ -460,24 +518,26 @@ class MicroscopeWindow(QWidget):
         text, progress = self.panel.overlay_text()
         self.overlay.display("" if text.startswith("Age ") else text, progress)
 
+    def refresh_frame_details(self):
+        # The camera timer stops on pause. Show the last displayed frame's
+        # details immediately there and when the snapshot flash fires.
+        if self.subscribed:
+            self.canvas.next_caption_ns = self.next_focus_ns = 0
+            self.frame()
+
     def frame(self):
         p = self.panel
         if p.full_frame is None or p.photo_mode:
             return
-        age = max(0, (time.monotonic_ns() - p.arrival_ns) // 1_000_000)
-        overlay = self.canvas.overlay
-        mode = "  ·  1:1 (actual pixels)" if self.canvas.zoom == 1 else ""
-        overlay.setText(f"Direct camera  ·  1280×1024  ·  Frame #{p.frame_number}  ·  Age {age} ms{mode}")
-        if overlay.sizeHint().width() > self.canvas.width() - 16:
-            overlay.setText(f"1280×1024 · #{p.frame_number} · Age {age} ms" +
-                            (" · 1:1" if self.canvas.zoom == 1 else ""))
+        now = time.monotonic_ns()
+        self.canvas.show_caption(p.frame_number, p.arrival_ns, now)
         self._overlay()
-        overlay.adjustSize()
-        overlay.show()
-        if self.canvas.image is not p.full_frame:
-            self.canvas.image = p.full_frame
+        if now >= self.next_focus_ns:
+            self.next_focus_ns = now + 150_000_000
             self.focus_value.setText(f"{p.sharpness:.3f}")
             self.large_focus.setText(self.focus_value.text())
+        if self.canvas.image is not p.full_frame:
+            self.canvas.image = p.full_frame
             self.focus.setValue(round(1000 * p.sharpness))
             self.canvas.update()
 
