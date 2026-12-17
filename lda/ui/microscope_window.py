@@ -51,36 +51,61 @@ def flexible(row):
 class MicroscopeReading(QLabel):
     """Keep the value and unit together, even in a 95 px collapsed cell."""
 
+    # Include the two-decimal current display and the long forms covered by
+    # the clipping tests. Measure both columns against the same bounds.
+    SAMPLES = ("-99999.9 pA", "-999999.99 pA", "-9.999e+99 GΩ", "-9.999e-99 Ω", "— Not connected")
+    NORMAL = (17, 12)
+
     def __init__(self, color):
         super().__init__(alignment=Qt.AlignLeft | Qt.AlignVCenter)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setTextFormat(Qt.RichText)
         self.setStyleSheet(f"color: {color}")
         tabular(self)
+        self.sizes = self.NORMAL
+        self.compact = False
         self.value = None
         self.display("—")
-        # Smaller type must not move the next row.
         self.setMinimumHeight(self.sizeHint().height())
 
-    def display(self, value):
-        if self.value == value:
-            return
-        self.value = value
-        self.setToolTip(value)
-        self._fit_text()
+    @staticmethod
+    def _markup(value, sizes):
+        digits, suffix = sizes
+        number, _, unit = value.partition(" ")
+        return (f'<span style="font-size:{digits}px; font-weight:600">{escape(number)}</span>'
+                f' <span style="font-size:{suffix}px">{escape(unit)}</span>')
 
-    def _fit_text(self):
-        number, _, unit = self.value.partition(" ")
-        for digits, suffix in ((17, 12), (16, 11), (14, 10), (12, 10)):
-            self.setText(f'<span style="font-size:{digits}px; font-weight:600">{escape(number)}</span>'
-                         f' <span style="font-size:{suffix}px">{escape(unit)}</span>')
-            if self.sizeHint().width() <= self.contentsRect().width():
-                break
+    def display(self, value):
+        if self.value != value:
+            self.value = value
+            self.setToolTip(value)
+            self.setText(self._markup(value, self.sizes))
+
+    def _compact_sizes(self):
+        probe = QLabel(textFormat=Qt.RichText)
+        probe.setFont(self.font())
+        width = self.contentsRect().width()
+        for digits in range(17, 10, -1):
+            sizes = digits, max(10, digits - 5)
+            for sample in self.SAMPLES:
+                probe.setText(self._markup(sample, sizes))
+                if probe.sizeHint().width() > width:
+                    break
+            else:
+                return sizes
+        return 10, 9
+
+    def set_compact(self, compact):
+        self.compact = compact
+        sizes = self._compact_sizes() if compact else self.NORMAL
+        if sizes != self.sizes:
+            self.sizes = sizes
+            self.setText(self._markup(self.value, sizes))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if event.size().width() != event.oldSize().width():
-            self._fit_text()
+        if self.compact and event.size().width() != event.oldSize().width():
+            self.set_compact(True)
 
 
 class FilenameLabel(QLabel):
@@ -443,6 +468,8 @@ class MicroscopeWindow(QWidget):
             caption.setVisible(not compact or key in ("i", "r"))
         self.reading_title.parentWidget().layout().activate()
         self.side.layout().activate()
+        for key in ("i", "r"):
+            self.readings[key][0].set_compact(compact)
         self.sync()
 
     def plot(self):
@@ -593,6 +620,9 @@ class MicroscopeWindow(QWidget):
                  checked, bool(handle.flags() & hint) if handle else "n/a")
 
     def event(self, event):
+        if event.type() == QEvent.DevicePixelRatioChange and getattr(self, "compact", False):
+            for key in ("i", "r"):
+                self.readings[key][0].set_compact(True)
         # Activation is asynchronous. A key already routed to this window
         # during that handover belongs here even if Qt still reports the
         # previous active window. Normally the application action handles F8.

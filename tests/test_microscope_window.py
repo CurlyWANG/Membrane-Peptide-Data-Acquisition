@@ -229,6 +229,52 @@ def test_readings_fit_without_moving_neighbours(main, compact):
         assert "font-size:17px" in line.text()
 
 
+def test_compact_reading_size_is_independent_of_value(main, monkeypatch):
+    import re
+    from unittest.mock import Mock
+    from PySide6.QtWidgets import QLabel
+
+    main.ui_timer.stop()
+    main.open_microscope()
+    view = main.large_view
+    view.resize(1218, 778)
+    current, resistance = (view.readings[key][0] for key in ("i", "r"))
+
+    measure = Mock(wraps=current._compact_sizes)
+    monkeypatch.setattr(current, "_compact_sizes", measure)
+
+    def sizes(line):
+        return tuple(map(int, re.findall(r"font-size:(\d+)px", line.text())))
+
+    for compact in (True, False, True):
+        view.collapse(compact)
+        QApplication.processEvents()
+        initial = sizes(current)
+        assert len(initial) == 2
+        measure.reset_mock()
+        if not compact:
+            assert initial == (17, 12)
+        cells = [item for key in ("i", "r") for item in view.readings[key]]
+        geometry = [item.geometry() for item in cells]
+        values = ("999.9", "-1000.0", "99999.9", "-99999.9", "-1000.00", "-99999.99", "-123456.78")
+        for value in (*values, *reversed(values)):
+            main.measure.rows["i"].setText(f"{value} pA")
+            main.measure.rows["r"].setText("-1.23e+05 GΩ" if value.startswith("-") else "1.23e+05 Ω")
+            view.sync()
+            QApplication.processEvents()
+            assert [item.geometry() for item in cells] == geometry
+            for line in (current, resistance):
+                assert sizes(line) == initial, line.text()
+                probe = QLabel(line.text(), textFormat=Qt.RichText)
+                probe.setFont(line.font())
+                assert probe.sizeHint().width() <= line.contentsRect().width(), line.text()
+                assert probe.sizeHint().height() <= line.contentsRect().height(), line.text()
+        measure.assert_not_called()
+        if compact:
+            QApplication.sendEvent(view, QEvent(QEvent.DevicePixelRatioChange))
+            assert measure.called and sizes(current) == initial
+
+
 def test_keys_and_readings(main, monkeypatch):
     main.open_microscope()
     v = main.large_view
