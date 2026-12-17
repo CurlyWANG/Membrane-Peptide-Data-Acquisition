@@ -2,7 +2,7 @@
 
 ## 当前状态（2026-12-17）
 
-`main` 为 `4.2.0-alpha.12`，已推送，未打标签。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
+`main` 为 `4.2.0-alpha.13`，已推送，未打标签。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
 
 `4.2.0-alpha.10` 加入显微镜独立窗口、F8 叫回和诊断日志，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，待实验室按 [HARDWARE_VALIDATION](HARDWARE_VALIDATION.md) 的 alpha.10 一节验收。采集循环只增加第二次 AO 补写计时和日志字段，未更改数据格式。
 
@@ -14,7 +14,7 @@
 
 `4.2.0-alpha.12` 实现显微镜分层顶栏、满宽 Note、实时数字定宽和分频刷新，并修复退出等待期间相机重连、数据查看器切换文件或通道时遗留菜单的问题。经 Gemini 4 Hydrogen 与 Claude 三轮审查后合并，只做 macOS 仿真，待实验室验收。收起状态读数字号固定为能放下最长读数的大小（Mac 上 12 像素），较小；如需更大，可改为收起时 Current 和 Resistance 上下排列，待用户决定。未改依赖、数据或配置格式。
 
-`4.2.0-alpha.13` 开发分支新增 [报告条件块](EXPERIMENT_REPORT_1.0.md#recording-conditions)和 [Notebook 合成夹具](../tests/fixtures/report-conditions-v1/README.md)。报告识别值仍为 1.0，新块修订号 1.1。未改采集和 TDMS，待独立审查。请主管同步 Notebook 维护方，录制会话坐标使用 session_start_sample、session_end_sample，跨会话用 start_time。
+`4.2.0-alpha.13` 新增 [报告条件块](EXPERIMENT_REPORT_1.0.md#recording-conditions)和 [Notebook 合成夹具](../tests/fixtures/report-conditions-v1/README.md)。报告识别值仍为 1.0，新块修订号 1.1。未改采集和 TDMS。经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 仿真与合成数据，待实验室验收；Notebook 在“数据分栏”阶段把夹具复制到其 contracts/fixtures/lda-report-conditions-v1/ 并运行 report_notebook.mjs。已知限制：段数无上限（密集脉冲串可使报告达数 MB），无协议标记的长慢斜坡导出可能需数十秒。
 
 ## 等实验室验收
 
@@ -32,11 +32,12 @@
 
 - alpha.11 导出已知小问题（不影响数据安全）：Windows 长路径可能停掉整个目标而不是只失败单个文件，待真机确认后再决定是否按长度预检；数据根里任何无法归属的损坏文件夹会让所有扁平布局实验记为 partial；源文件在中断后被删除时，pending.json 和本程序的 .lda-part 会残留在目标上。
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
+- 既有问题（alpha.13 审查发现，未处理）：`RecordingFile` 按会话偏移定位 calibration_json 切换点时未扣除写入缺口，有缺口且中途换增益的文件，切换行号会错位。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。
 
 ## 待用户决定
 
-- 实验总表（跨项目）：A 已于 12-17 批准并开工（alpha.13，含 events 数组；data-lda-report 保持 1.0，块内 report_revision 1.1）。其余待定：A 报告嵌入 `lda-report-conditions/1`（逐录制条件和 Command 切出的 `segments`，只读 TDMS，拟作 alpha.13）；B 元数据结构（membrane.method、lipid.solutions、Size 隐藏、“无”的约定）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind）。录制主键定为“Pipette 文件夹 + 文件名编号”，后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，建议等 alpha.10 诊断日志回来。
+- 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（membrane.method、lipid.solutions、Size 隐藏、“无”的约定）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“Pipette 文件夹 + 文件名编号”，后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，建议等 alpha.10 诊断日志回来。
 
 - RD-S-605 后续建议：写入前检查 Command 的 NaN，提供只读 TDMS 完整性检查工具，在 [DATA_FORMAT](DATA_FORMAT.md) 补充如何核查 NaN 与已标记缺失区间是否一致。
 - 4.1.0-alpha.16 候选：`RecordingEngine.create` 在锁外建文件后发布会话前复查采集是否仍正常，避免 `main.py` 启动时总是覆盖 `current.json`，退役浏览器端 LDA Report 连接器。
