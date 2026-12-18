@@ -20,7 +20,7 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 等实验室验收
 
-- alpha.15 按[日志队列](HARDWARE_VALIDATION.md#alpha15-logging)在 Windows 仿真模式下点黑色控制台进入“选择”，确认界面和采集继续、日志增长，Esc 恢复，正常退出末行为 exited normally；不需要硬件。用户安排在下次实验做完后（实验仍用 alpha.14），不在实验当天开工前换版本。
+- alpha.15 按[日志队列](HARDWARE_VALIDATION.md#alpha15-logging)在 Windows 仿真模式下点黑色控制台进入“选择”，确认界面和采集继续、日志增长，Esc 恢复，正常退出末行为 exited normally；不需要硬件。实验电脑 12-18 实验已用 alpha.15（用户更正）；控制台“选择”检查仍按此节补做。
 - alpha.14 按[缺口后增益换算](HARDWARE_VALIDATION.md#alpha14-calibration-gaps)筛查 018–020 及后续实验，与 NPA 对照切换点电流。
 - alpha.13 按[报告条件](HARDWARE_VALIDATION.md#alpha13-report-conditions)核验 018–020、NPA 与旧版 Notebook 导入。
 
@@ -38,12 +38,12 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
 - 定于并入 B 一起修（Director 12-17，CSV 时间列优先，沿用 alpha.14 扣缺口规则和同一份对照实现）：有写入缺口的文件中，数据查看器的标记列表、协议线和双击跳转把 `file_sample` 当作曲线行号，缺口后位置偏后；CSV 时间列按 start_sample 加存储行计算，缺口后时间偏早；报告 `iv_estimate` 协议区间和标记 telemetry 同样未扣缺口，但 data_lost 文件在报告中跳过这些估计。只影响位置和时间显示，不影响电流值。
 - 已知限制：崩溃未写完（incomplete）的文件没有 `gaps_json`，崩溃前若有缺口且之后换过增益，LDA 与 NPA 都无法正确定位切换点，无法补救。
-- 相机直连只出一帧就被帧看门狗断开（12-18，alpha.14；12-16 alpha.9 已有 3 次），开关一次 NIS 后正常。只读调查已报 Director：SDK 首帧后不再送帧，非进程崩溃或旧 DsU2 残留；连接前控制器分辨率为 640x480（断开时恢复原设置打印）。推测 A 控制器残留状态、B 自动曝光过长而看门狗按连接时曝光计时。用户补充 12-18 失败时画面正常且亮，之后自行断开，是 B 的反证（亮场下自动曝光不会拉到秒级）；方向按 A 准备。Director 12-18 定：第一步诊断单独出 alpha.16（只加这三项日志，不改行为），Codex 在分支 CurlyWANG/alpha16-相机诊断 开发，Claude 新会话审；Hydrogen 额度 12-20 02:23 UTC 恢复后补审通过才推 main 并报 Director。第二步按 A 准备（连接时显式设已知状态，或首次超时在后台停开一次连续出图），等诊断日志确认后再开工。
+- 相机直连只出一帧就被帧看门狗断开（12-18，alpha.15；12-16 alpha.9 已有 3 次），开关一次 NIS 后正常。只读调查已报 Director：SDK 首帧后不再送帧，非进程崩溃或旧 DsU2 残留；连接前控制器分辨率为 640x480（断开时恢复原设置打印）。推测 A 控制器残留状态、B 自动曝光过长而看门狗按连接时曝光计时。用户补充 12-18 失败时画面正常且亮，之后自行断开，是 B 的反证（亮场下自动曝光不会拉到秒级）；方向按 A 准备。Director 12-18 定：第一步诊断单独出 alpha.16（只加这三项日志，不改行为），Codex 在分支 CurlyWANG/alpha16-相机诊断 开发，Claude 新会话审；Hydrogen 额度 12-20 02:23 UTC 恢复后补审通过才推 main 并报 Director。第二步按 A 准备（连接时显式设已知状态，或首次超时在后台停开一次连续出图），等诊断日志确认后再开工。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。
 
 ## 待用户决定
 
-- 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（membrane.method、lipid.solutions、Size 隐藏、“无”的约定；Metadata changed 事件另加完整字段数组 fields，不截断，description 保持原样，Notebook 12-17 要求；一键导出（12-18 真机反馈，评估见给 Director 的回复）：目标改为每个备份位置填“数据目的地 + 照片目的地”两个最终路径并迁移旧目标（lda-export/2），检查、复制、生成报告三阶段都有进度，报告类文件冲突时旧文件改名保留，其余冲突提示改成大白话，Targets 为空时写明“先勾选上面的实验”，“Report missing — generate or continue”改直白；不改用 Windows 系统复制；合计约 5–7 人日；动手前先出设置页和导出进度的示意图给 Director 看，一眼能懂、不带术语）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“Pipette 文件夹 + 文件名编号”，后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，建议等 alpha.10 诊断日志回来。
+- 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（membrane.method、lipid.solutions、Size 隐藏、“无”的约定；Metadata changed 事件另加完整字段数组 fields，不截断，description 保持原样，Notebook 12-17 要求；一键导出（12-18 真机反馈，评估见给 Director 的回复）：目标改为每个备份位置填“数据目的地 + 照片目的地”两个最终路径并迁移旧目标（lda-export/2），检查、复制、生成报告三阶段都有进度，报告类文件冲突时旧文件改名保留，其余冲突提示改成大白话，Targets 为空时写明“先勾选上面的实验”，“Report missing — generate or continue”改直白；不改用 Windows 系统复制；合计约 5–7 人日；动手前先出设置页和导出进度的示意图给 Director 看，一眼能懂、不带术语）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“Pipette 文件夹 + 文件名编号”，后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，等 12-18 实验日志（alpha.15，含 alpha.10 诊断）回来确认无新问题后开工。
 - Axopatch telegraph：用户已定 Gain、Frequency 两路各自可选，13–19 人日，方案见 [AXOPATCH_TELEGRAPH_PLAN](AXOPATCH_TELEGRAPH_PLAN.md) 开头的最小改动版；1 秒内跳档超过 5 次按断线处理；下拉电阻待现场开路测试后由用户定。第一步已完成（分支 CurlyWANG/telegraph-第一步，5e61cec，两家两轮审查通过，未合进 main，已报 Director），第二步暂不开工，条件是第一步在实验室按方案 D.5 接线验证过（Director 通知）；分支保留不动，不合并、不推送；合并前要跟上 main 并重做逐字节对照基线。顺序：日志引出的修补 → B、C → telegraph 合并；实验室验收等 alpha.6–14 通过且 alpha.10 日志有结论。
 - 日志可能挡住采集（12-18 卡顿日志）：控制台 StreamHandler 写入被挡（推断为控制台快速编辑选择状态）时，主线程持有日志锁，采集线程写日志会被卡住。建议用 QueueHandler/QueueListener 修补，约 1.5–2 人日，已作为 alpha.15 合并推送。
 
