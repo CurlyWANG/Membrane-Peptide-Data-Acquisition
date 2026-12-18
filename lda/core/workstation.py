@@ -66,6 +66,9 @@ class Workstation:
         self.acquisition.add_sink(self.protocols.on_block)
 
         self.profile = profile or default_profile()
+        self._manual = None
+        self.loopback_candidate = None
+        self.settings_sync = ""
         root = Path(data_root) if data_root else Path.home() / "LDA-Data" / "Simulated"
         self.experiment = ExperimentManager(
             root, simulated=self.profile.simulated, amplifier_snapshot=lambda: asdict(self.profile.amplifier))
@@ -106,6 +109,16 @@ class Workstation:
     def simulated(self) -> bool:
         return self.profile.simulated
 
+    @property
+    def manual_profile(self):
+        return self._manual or self.profile
+
+    def _restore_manual(self):
+        if self._manual is not None:
+            self.profile, self._manual = self._manual, None
+            self.acquisition.settings_monitor = None
+            self.settings_sync = ""
+
     def set_profile(self, profile: HardwareProfile) -> None:
         if self.monitoring or self.acquisition.worker_alive:
             raise WorkstationError("Stop monitoring before changing the hardware configuration.")
@@ -124,10 +137,23 @@ class Workstation:
         unaffected, so earlier and later samples can each be rescaled correctly.
         """
         amp = self.profile.amplifier
+        manual = self._manual
+        if manual is not None:
+            locked = {"current_channel", "vmon_channel", "command_channel", "auto_scale"}
+            if any(c.id == "tg_gain" for c in self.profile.setting_inputs()):
+                locked.update(("alpha", "beta"))
+            if changes.keys() & locked:
+                raise WorkstationError("Stop monitoring to change manual gain or wiring.")
+            for k, v in changes.items():
+                setattr(manual.amplifier, k, v)
+            manual.amplifier.apply_to(manual.channels)
         old = {k: getattr(amp, k) for k in changes}
         for k, v in changes.items():
             setattr(amp, k, v)
         changed = amp.apply_to(self.profile.channels)
+        if self._manual is not None and self.simulated:
+            # The simulator generates signal volts using the manual channel scales.
+            amp.apply_to(self.backend.profile.channels)
         diff = ", ".join(f"{k} {old[k]:g} → {changes[k]:g}" for k in changes if old[k] != changes[k])
         if diff:
             scales = {c.id: c.scale for c in self.profile.channels}
@@ -136,6 +162,8 @@ class Workstation:
                                            asdict(amp))
             self.recording.add_marker(sample, "amplifier_change", diff, {"scales": scales})
             self.add_event("Amplifier changed", diff, sample, internal=True)
+        if self._manual is not None:
+            self.recording.extra_root["hardware_json"] = self._hardware_json()
         return changed
 
     def discover(self):
@@ -177,19 +205,41 @@ class Workstation:
         self.device_simulated = bool(p.simulated or (dev is not None and dev.simulated))
         self.experiment.simulated = self.device_simulated
         cls = backend_class(p.backend)
-        self.backend = cls(p, model=self.sim_model) if p.simulated else cls(p)
-        self.output.configure(p)
-        self.recording.configure(p, self.acquisition, self._root_props())
-        self.protocols.configure(p)
-        self.last_error = ""
-        self.monitoring = True
+        expanded = p.acquisition_profile()
+        self.backend = cls(expanded, model=self.sim_model) if p.simulated else cls(expanded)
         try:
-            self.acquisition.start(self.backend, p, self.output)
+            if expanded is not p:
+                from .telegraph import SettingsMonitor
+                self.loopback_candidate = None
+                self._manual = p
+                self.profile = p = p.copy()
+                self.acquisition.settings_monitor = SettingsMonitor(p, expanded)
+                self.backend.device_info = dev
+                self.settings_sync = "simulated" if self.device_simulated else "unverified"
+            self.output.configure(p)
+            self.recording.configure(p, self.acquisition, self._root_props())
+            self.protocols.configure(p)
+            self.last_error = ""
+            self.monitoring = True
+            if self._manual is not None and not self.device_simulated:
+                self.acquisition.start(self.backend, p, self.output, on_ready=self._check_loopback)
+            else:
+                self.acquisition.start(self.backend, p, self.output)
         except Exception as exc:
+            self._restore_manual()
             self.monitoring = False
             raise WorkstationError(str(exc)) from exc
         if self.monitoring:
             self.bus.publish("monitoring", True)
+
+    def _check_loopback(self):
+        """After NI readback, before the first acquisition block or started notification."""
+        self.loopback_candidate = dict(request=self.profile.wiring(), actual=self.backend.readback)
+        if self.loopback_candidate == self.profile.telegraph.verified:
+            self.settings_sync = "verified (loopback test confirmed by user)"
+        else:
+            self.settings_sync = "unverified"
+        self.recording.extra_root["sync_status"] = self.settings_sync
 
     def stop_monitoring(self, reason: str = "monitoring stopped") -> None:
         if not self.monitoring:
@@ -204,6 +254,7 @@ class Workstation:
         stopped = self.acquisition.stop()
         self.recording.force_finish(reason)
         self.protocols.monitoring_stopped(reason)
+        self._restore_manual()
         self.monitoring = False
         self.bus.publish("monitoring", False)
         if not stopped:
@@ -287,10 +338,24 @@ class Workstation:
     # ==================================================================
     # Recording
     # ==================================================================
+    def _hardware_json(self):
+        p = self.manual_profile
+        data = p.to_dict()
+        if p.telegraph:
+            active = {c.id for c in p.setting_inputs()}
+            if active:
+                data["telegraph"] = {key: value for key, value in data["telegraph"].items()
+                                     if "tg_" + key in active}
+            else:
+                del data["telegraph"]
+        return json.dumps(data, ensure_ascii=False)
+
     def _root_props(self) -> dict:
         p = self.profile
         if p.simulated or getattr(self, "device_simulated", False):
             sync = "simulated"
+        elif p.setting_inputs():
+            sync = self.settings_sync or "unverified"
         else:
             sync = "verified (loopback test confirmed by user)" if p.sync_verified else "unverified"
         sync_method = getattr(self.backend, "sync_method", "") or f"AO clocked by /{p.device}/ai/SampleClock"
@@ -304,7 +369,7 @@ class Workstation:
                 "simulated": bool(p.simulated or getattr(self, "device_simulated", False)),
                 "device_simulated": bool(getattr(self, "device_simulated", False)),
                 "backend": p.backend, "device": p.device, "hardware_profile": p.name,
-                "hardware_json": json.dumps(p.to_dict(), ensure_ascii=False),
+                "hardware_json": self._hardware_json(),
                 "sync_method": sync_method, "sync_status": sync}
 
     def _metadata_snapshot(self, mode: str, protocol: Optional[Protocol] = None) -> dict:
@@ -472,6 +537,7 @@ class Workstation:
         self.output.fault()
         self.protocols.fail(msg, payload["sample"])
         self.recording.force_finish("hardware error")
+        self._restore_manual()
         self.monitoring = False
         self._deferred.append(("event", "Hardware error", msg, payload.get("sample")))
         self.bus.publish("monitoring", False)

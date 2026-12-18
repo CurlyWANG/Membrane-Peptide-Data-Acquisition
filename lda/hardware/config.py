@@ -142,6 +142,20 @@ class AmplifierProfile:
 
 
 @dataclass
+class TelegraphLine:
+    enabled: bool = False
+    physical: str = ""
+    terminal: str = "Differential"
+
+
+@dataclass
+class TelegraphConfig:
+    gain: TelegraphLine = field(default_factory=TelegraphLine)
+    frequency: TelegraphLine = field(default_factory=TelegraphLine)
+    verified: Optional[dict] = None  # expanded loopback fingerprint, independent of sync_verified
+
+
+@dataclass
 class HardwareProfile:
     name: str = "Simulation"
     backend: str = "simulated"              # "simulated" | "nidaqmx"
@@ -153,6 +167,35 @@ class HardwareProfile:
     sync_verified: bool = False             # set only after the loopback test has passed
     channels: list[ChannelConfig] = field(default_factory=list)
     amplifier: AmplifierProfile = field(default_factory=AmplifierProfile)
+    telegraph: Optional[TelegraphConfig] = None
+
+    def setting_inputs(self) -> list[ChannelConfig]:
+        if self.telegraph is None:
+            return []
+        result = []
+        for key in ("gain", "frequency"):
+            line = getattr(self.telegraph, key)
+            if line.enabled is True and (key != "gain" or self.amplifier.auto_scale is True):
+                result.append(ChannelConfig("tg_" + key, "Telegraph " + key, "input", line.physical,
+                                            terminal=line.terminal, display=False, record=False))
+        return result
+
+    def acquisition_profile(self) -> "HardwareProfile":
+        extra = self.setting_inputs()
+        if not extra:
+            return self
+        p = self.copy()
+        p.channels.extend(extra)
+        return p
+
+    def wiring(self) -> dict:
+        """Requested expanded wiring. Include the purpose of each physical channel."""
+        channels = self.inputs() + self.setting_inputs() + self.outputs()
+        a = self.amplifier
+        return dict(device=self.device, backend=self.backend, rate=self.sample_rate,
+                    links=[a.current_channel, a.vmon_channel, a.command_channel],
+                    channels=[[c.id, c.direction, c.role, c.physical, c.hw_range, c.terminal]
+                              for c in channels])
 
     # ---- access ---------------------------------------------------------
     def inputs(self) -> list[ChannelConfig]:
@@ -177,6 +220,8 @@ class HardwareProfile:
     # ---- persistence ----------------------------------------------------
     def to_dict(self) -> dict:
         d = asdict(self)
+        if self.telegraph is None:
+            del d["telegraph"]
         d["schema"] = "lda-hardware-profile/1"
         return d
 
@@ -185,7 +230,12 @@ class HardwareProfile:
         d = dict(d)
         chans = [ChannelConfig.from_dict(c) for c in d.pop("channels", [])]
         amp = AmplifierProfile.from_dict(d.pop("amplifier", {}) or {})
+        tg = d.pop("telegraph", None)
         p = cls(**_filter_kwargs(cls, d))
+        if tg:
+            p.telegraph = TelegraphConfig(
+                **{key: TelegraphLine(**_filter_kwargs(TelegraphLine, tg.get(key, {})))
+                   for key in ("gain", "frequency")}, verified=tg.get("verified"))
         p.channels, p.amplifier = chans, amp
         return p
 
@@ -207,15 +257,25 @@ class HardwareProfile:
         ins, outs = self.inputs(), self.outputs()
         if not ins:
             errs.append("At least one enabled input channel is required.")
+        channels = self.channels
+        extra = self.setting_inputs()
+        if extra:
+            channels = channels + extra
+            ins.extend(extra)
+            for c in extra:
+                if not re.fullmatch(r"ai[0-9]+", c.physical, re.I):
+                    errs.append(f"{c.name}: select an AI mapping (e.g. ai2).")
+                if c.terminal not in TERMINALS:
+                    errs.append(f"{c.name}: invalid terminal.")
         if not (self.sample_rate > 0 and math.isfinite(self.sample_rate)):
             errs.append("Sampling rate must be a positive number.")
         if not (10 <= self.ao_lead_ms <= 5000):
             errs.append("Output lead time must be between 10 and 5000 ms.")
 
-        ids = [c.id for c in self.channels]
+        ids = [c.id for c in channels]
         if len(ids) != len(set(ids)):
             errs.append("Channel IDs are not unique.")
-        names = [c.name.strip() for c in self.channels if c.enabled]
+        names = [c.name.strip() for c in channels if c.enabled]
         if any(not n for n in names):
             errs.append("Every channel needs a name.")
         dup = {n for n in names if names.count(n) > 1}
@@ -228,7 +288,7 @@ class HardwareProfile:
             if dupp:
                 errs.append(f"Physical {kind} channel used more than once: {', '.join(sorted(dupp))}.")
 
-        for c in self.channels:
+        for c in channels:
             if not c.enabled:
                 continue
             if not (isinstance(c.scale, (int, float)) and math.isfinite(c.scale) and c.scale != 0):

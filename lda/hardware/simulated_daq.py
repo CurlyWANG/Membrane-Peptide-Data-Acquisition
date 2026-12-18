@@ -50,7 +50,10 @@ class SimulatedDAQ(DAQBackend):
     def __init__(self, profile, model: SimModel | None = None, seed: int | None = None):
         super().__init__(profile)
         self.model = model or SimModel()
-        self.rng = np.random.default_rng(seed)
+        # Absolute sample -> voltage. None represents an open line (0 V).
+        self.settings_schedule = {c.id: [(0, 2.5 if c.id == "tg_gain" else 8.)]
+                                  for c in profile.setting_inputs()}
+        self.rng = np.random.default_rng(200 if seed is None and self.settings_schedule else seed)
         self._lock = threading.Lock()
         self._running = False
         self._pending_error: str | None = None
@@ -184,7 +187,13 @@ class SimulatedDAQ(DAQBackend):
         t = (k0 + np.arange(n)) / self.rate
         out = np.empty((len(self.inputs), n))
         for i, c in enumerate(self.inputs):
-            if c is cur_ch:
+            if c.id in self.settings_schedule:
+                raw = np.zeros(n)
+                for sample, volts in self.settings_schedule[c.id]:
+                    if sample >= k0 + n:
+                        break
+                    raw[max(0, sample - k0):] = volts or 0.
+            elif c is cur_ch:
                 raw = c.to_raw(i_pa)
             elif c is vm_ch:
                 raw = c.to_raw(v_mv + self.rng.normal(0.0, m.vmon_noise_mv, n))

@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 class AcquisitionEngine:
     def __init__(self, bus: EventBus):
         self.bus = bus
+        self.settings_monitor = None
         self.backend = None
         self.output = None
         self.ring: RingBuffer | None = None
@@ -49,7 +50,7 @@ class AcquisitionEngine:
     def add_sink(self, fn: Callable[[DataBlock], None]) -> None:
         self.sinks.append(fn)
 
-    def start(self, backend, profile, output) -> None:
+    def start(self, backend, profile, output, *, on_ready=None) -> None:
         if self.worker_alive:
             raise RuntimeError("Acquisition is already running.")
         self.backend, self.profile, self.output = backend, profile, output
@@ -71,6 +72,8 @@ class AcquisitionEngine:
                 output.initial_block(backend)
             else:
                 backend.start(np.empty((0, 0)))
+            if on_ready is not None:
+                on_ready()
         except Exception:
             # Preload acceptance does not imply the sample clock started.
             self.stats["ao_submitted"] = output.write_index
@@ -107,6 +110,7 @@ class AcquisitionEngine:
 
     def _loop(self) -> None:
         b = self.backend
+        monitor = self.settings_monitor
         last_data = time.perf_counter()
         stall_limit = max(5.0, 3.0 / self.rate)
         fault_sample = None
@@ -176,6 +180,8 @@ class AcquisitionEngine:
                     continue
                 last_data = time.perf_counter()
                 start = self.next_index
+                if monitor is not None:
+                    ai = monitor.split(ai)
                 ao = self.output.written(start, n)
                 if self.output.outputs and start + n > st["ao_submitted"]:
                     fault_sample = st["ao_submitted"]

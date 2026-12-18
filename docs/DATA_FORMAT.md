@@ -39,6 +39,24 @@ For a `calibration_json` switch at session sample *s*, subtract from *s* − `st
 
 报告导出时将 metadata_json、由 markers_json 和 Command 得出的分段及现场事件写入 [recording-conditions](EXPERIMENT_REPORT_1.0.md#recording-conditions)。这是 **1.0 格式的增补修订**，HTML 的 `data-lda-report="1.0"` 保持不变，块内 `report_revision` 为 "1.1"。同一次监测会话中可按 session_start_sample、session_end_sample 与事件 sample_index 排序。跨会话坐标会从 0 重新开始，只能按 start_time 和 wall_time 排序。段内下标为存储行号。
 
+### Optional Axopatch telegraph wiring (internal step 1)
+
+With one or both lines active, `hardware_json.telegraph` contains only the active
+`gain` and/or `frequency` entries. Each entry stores `enabled: true`, the
+device-relative `physical` input and requested `terminal`. The range is fixed
+at ±10 V. These inputs follow the signal inputs in Gain, Frequency order in the
+DAQ scan. They have no stored samples or channel descriptors. The writable
+profile can also retain inactive mappings and an expanded loopback fingerprint.
+Neither is exported. With neither line active the entire block is absent.
+
+`hardware_json.sync_verified` remains the base profile checkbox. For an expanded
+scan use the root `sync_status`. Simulation keeps `simulated`. A real expanded
+scan starts as `unverified` and can report `verified (loopback test confirmed by user)`
+only when the current wiring and NI readback match a user-confirmed loopback.
+No new TDMS root properties, metadata, calibration changes, markers or report
+fields come from these readings. Current conversion and recorded amplifier
+and filter values remain manual even when the UI shows a stable reading.
+
 ### Interpreting AO markers and Command
 
 From 4.2.0-alpha.9, the engine publishes output changes and protocol boundaries after the driver accepts the entire block. A short write can confirm a prefix without producing these markers. For multiple manual requests on one channel before the block is generated, only the last request that takes effect has an `output_change`. A protocol can supersede a pending manual request.

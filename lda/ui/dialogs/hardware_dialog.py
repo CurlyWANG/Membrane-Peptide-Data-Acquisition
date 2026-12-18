@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDia
 
 from ...hardware import BACKEND_LABELS, discover
 from ...hardware.config import (AXOPATCH_ALPHAS, AXOPATCH_BETAS, AXOPATCH_FILTERS_KHZ, ROLES, TERMINALS,
-                                TRACE_COLORS, ChannelConfig, HardwareProfile, default_profile, new_id)
+                                TRACE_COLORS, ChannelConfig, HardwareProfile, TelegraphConfig, TelegraphLine,
+                                default_profile, new_id)
 from ...hardware.ni_daq import driver_status
 from ... import paths
 from ..widgets.common import ispin, label, spin
@@ -131,6 +132,7 @@ class ChannelTable(QWidget):
         if r >= 0:
             self.table.removeRow(r)
             del self.rows[r]
+            self.dialog._refresh_confirmation()
 
     def _add_row(self, c: ChannelConfig):
         r = self.table.rowCount()
@@ -163,6 +165,10 @@ class ChannelTable(QWidget):
         for col, key in enumerate(order):
             self.table.setCellWidget(r, col, w[key])
         self.rows.append(w)
+        for key in ("phys", "role", "range", "term"):
+            if key in w:
+                w[key].currentTextChanged.connect(self.dialog._refresh_confirmation)
+        self.dialog._refresh_confirmation()
 
     def channels(self) -> list[ChannelConfig]:
         out = []
@@ -187,7 +193,7 @@ class HardwareDialog(QDialog):
         self.setWindowTitle("Hardware configuration")
         self.resize(1060, 620)
         self.ws = ws
-        self.profile = ws.profile.copy()
+        self.profile = ws.manual_profile.copy()
         self._devices = []
 
         tabs = QTabWidget()
@@ -216,6 +222,9 @@ class HardwareDialog(QDialog):
         lay.addWidget(tabs, 1)
         lay.addWidget(self.errors)
         lay.addWidget(bb)
+        for combo in (self.cur_ch, self.vm_ch, self.cmd_ch, self.device):
+            combo.currentTextChanged.connect(self._refresh_confirmation)
+        self.rate.valueChanged.connect(self._refresh_confirmation)
         self._load_profile(self.profile)
         if ws.monitoring:
             self.errors.setText("Monitoring is running. Stop it before applying changes.")
@@ -260,7 +269,57 @@ class HardwareDialog(QDialog):
         f.addRow("Display history", self.ring)
         f.addRow("", self.calib)
         f.addRow("", self.sync)
+        self.lines = {}
+        for key in ("gain", "frequency"):
+            switch = QCheckBox(key.title() + " telegraph")
+            mapping = QWidget()
+            row = QHBoxLayout(mapping)
+            row.setContentsMargins(0, 0, 0, 0)
+            ai = QLineEdit()
+            ai.setPlaceholderText("Required AI (e.g. ai2)")
+            terminal = _combo(TERMINALS, "Differential")
+            row.addWidget(ai)
+            row.addWidget(terminal)
+            row.addWidget(QLabel("±10 V"))
+            f.addRow(switch, mapping)
+            self.lines[key] = switch, ai, terminal
+            ai.textChanged.connect(self._refresh_confirmation)
+            terminal.currentTextChanged.connect(self._refresh_confirmation)
+            switch.toggled.connect(mapping.setVisible)
+            switch.toggled.connect(self._show_settings)
+            mapping.hide()
+        self.tg_note = label("Display only. Confirm V-CLAMP, SCALED OUTPUT and input limits. "
+                             "Gain requires derived scaling. Conversion and saved values remain manual.",
+                             "muted", wrap=True)
+        f.addRow("", self.tg_note)
+        self.confirm = QCheckBox("Expanded loopback confirmed on last monitored wiring (rechecked at start)")
+        self.confirm.clicked.connect(self._confirm_loopback)
+        f.addRow("", self.confirm)
         return w
+
+    def _refresh_confirmation(self):
+        if not self._loading and self._verified and not self.confirm.isHidden():
+            p = self._collect()
+            self.confirm.setChecked(bool(p.telegraph and p.telegraph.verified))
+
+    def _show_settings(self):
+        shown = any(s.isChecked() for s, _, _ in self.lines.values())
+        self.tg_note.setVisible(shown)
+        active = self.lines["frequency"][0].isChecked() or (
+            self.lines["gain"][0].isChecked() and self.auto.isChecked())
+        self.confirm.setVisible(active and self.backend.currentData() != "simulated")
+        self.sync.setEnabled(not active)
+        self._refresh_confirmation()
+
+    def _confirm_loopback(self, checked):
+        p = self._collect()
+        candidate = self.ws.loopback_candidate
+        if checked and not (p.setting_inputs() and candidate and candidate["request"] == p.wiring()):
+            self.errors.setText("Unverified. Run and stop monitoring with this wiring before confirming loopback.")
+            self.confirm.setChecked(False)
+            return
+        self._verified = candidate if checked else None
+        self.errors.clear()
 
     def _amp_tab(self):
         w = QWidget()
@@ -278,6 +337,7 @@ class HardwareDialog(QDialog):
         self.polarity.addItem("Inverted", -1)
         self.cur_ch, self.vm_ch, self.cmd_ch = QComboBox(), QComboBox(), QComboBox()
         self.auto = QCheckBox("Derive linked channel scales from these settings")
+        self.auto.toggled.connect(self._show_settings)
         apply = QPushButton("Apply scaling to channels now")
         apply.clicked.connect(self._apply_amp)
         f.addRow("Model", self.model)
@@ -306,6 +366,7 @@ class HardwareDialog(QDialog):
 
     # ---- load / store ----------------------------------------------------------
     def _load_profile(self, p: HardwareProfile):
+        self._loading = True
         self.profile = p
         self.name.setText(p.name)
         self.backend.blockSignals(True)
@@ -317,6 +378,14 @@ class HardwareDialog(QDialog):
         self.ring.setValue(p.ring_seconds)
         self.calib.setChecked(p.store_calibrated)
         self.sync.setChecked(p.sync_verified)
+        tg = p.telegraph or TelegraphConfig()
+        self._verified = tg.verified
+        for key, (switch, ai, terminal) in self.lines.items():
+            line = getattr(tg, key)
+            switch.setChecked(line.enabled)
+            ai.setText(line.physical)
+            terminal.setCurrentText(line.terminal)
+        self.confirm.setChecked(False)
         self.inputs.load(p.channels)
         self.outputs.load(p.channels)
         a = p.amplifier
@@ -332,6 +401,8 @@ class HardwareDialog(QDialog):
         self.polarity.setCurrentIndex(0 if a.polarity >= 0 else 1)
         self.auto.setChecked(a.auto_scale)
         self._fill_links(p.channels, a)
+        self._loading = False
+        self._show_settings()
 
     def _fill_links(self, channels, a):
         for combo, direction, cur in ((self.cur_ch, "input", a.current_channel), (self.vm_ch, "input", a.vmon_channel),
@@ -360,6 +431,7 @@ class HardwareDialog(QDialog):
         self.device.setCurrentText(cur if cur else (self._devices[0].name if self._devices else ""))
         self.device.blockSignals(False)
         self.sync.setVisible(backend != "simulated")
+        self._show_settings()
         self._device_selected()
 
     def _device_selected(self, *_):
@@ -390,6 +462,17 @@ class HardwareDialog(QDialog):
         a.current_channel, a.vmon_channel = self.cur_ch.currentData() or "", self.vm_ch.currentData() or ""
         a.command_channel = self.cmd_ch.currentData() or ""
         a.auto_scale = self.auto.isChecked()
+        tg = TelegraphConfig(verified=self._verified)
+        for key, (switch, ai, terminal) in self.lines.items():
+            setattr(tg, key, TelegraphLine(switch.isChecked(), ai.text().strip(), terminal.currentText()))
+        if tg != TelegraphConfig():
+            p.telegraph = tg
+            if p.setting_inputs():
+                p.sync_verified = self.profile.sync_verified
+                candidate = self.ws.loopback_candidate
+                if tg.verified and (tg.verified.get("request") != p.wiring() or
+                                    (candidate and candidate["request"] == p.wiring() and candidate != tg.verified)):
+                    tg.verified = None
         if apply_scaling:
             a.apply_to(p.channels)
         return p
@@ -409,6 +492,11 @@ class HardwareDialog(QDialog):
     def _validate(self, show_ok=False) -> bool:
         p = self._collect()
         errs = p.validate(self.device_info())
+        if p.setting_inputs() and not p.simulated:
+            self.confirm.setChecked(bool(p.telegraph.verified))
+            if not p.telegraph.verified and not errs:
+                self.errors.setText("Expanded sync unverified. Confirm loopback after monitoring this configuration.")
+                return True
         self.errors.setObjectName("errorText" if errs else "muted")
         self.errors.setText("\n".join(errs) if errs else ("Configuration is valid." if show_ok else ""))
         self._repolish()

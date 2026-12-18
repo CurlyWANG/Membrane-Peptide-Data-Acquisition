@@ -14,6 +14,7 @@ Synchronization scheme:
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import logging
 import time
 
@@ -118,6 +119,57 @@ class NIDAQBackend(DAQBackend):
         return out
 
     # ------------------------------------------------------------------
+    def _readback(self):
+        """Fail closed before any task starts. Read resolved terminals, including Default."""
+        dev, p = self.device_info, self.profile
+        timing = self.ai_task.timing
+        if not timing.ai_conv_src:
+            raise HardwareError("Unknown conversion clock source.")
+        rate, convert = timing.samp_clk_rate, timing.ai_conv_rate
+        aggregate = rate * len(self.inputs)
+        if not dev.max_multi_rate or not (aggregate <= dev.max_multi_rate and
+                                         aggregate <= convert <= timing.ai_conv_max_rate < np.inf):
+            raise HardwareError(f"Invalid AI rates: aggregate {aggregate}, conversion {convert}.")
+        if not dev.serial:
+            raise HardwareError("Unknown device serial number.")
+        result = dict(serial=dev.serial, product=dev.product, convert=convert,
+                      convert_source=timing.ai_conv_src, terminals=[])
+        resolved = []
+        for task, expected, kind in ((self.ai_task, self.inputs, "ai"), (self.ao_task, self.outputs, "ao")):
+            if not expected:
+                continue
+            clock = task.timing
+            source = clock.samp_clk_src
+            if clock.samp_clk_rate != p.sample_rate or not source:
+                raise HardwareError(f"{kind} clock or sample rate mismatch.")
+            if kind == "ai" and source.lower() != "onboardclock":
+                raise HardwareError(f"Unexpected AI sample clock: {source}.")
+            if kind == "ao" and source.lstrip("/").lower() != f"{p.device}/ai/SampleClock".lower():
+                raise HardwareError("AO clock is not AI SampleClock.")
+            result[kind] = source
+            names = [c.id for c in expected]
+            if task.channel_names != names or (kind == "ai" and task.in_stream.channels_to_read.channel_names != names):
+                raise HardwareError(f"{kind} scan order mismatch.")
+            for c in expected:
+                ch = getattr(task, kind + "_channels")[c.id]
+                physical = ch.physical_channel.name.lstrip("/")
+                low, high = (ch.ai_rng_low, ch.ai_rng_high) if c.is_input else (
+                    ch.ao_dac_rng_low, ch.ao_dac_rng_high)
+                if (physical.lower() != f"{p.device}/{c.physical}".lower()
+                        or (low, high) != (-c.hw_range, c.hw_range)):
+                    raise HardwareError(f"{c.name}: physical channel or range mismatch.")
+                if c.is_input:
+                    term = {"DIFF": "Differential", "DIFFERENTIAL": "Differential",
+                            "NRSE": "NRSE", "RSE": "RSE"}.get(ch.ai_term_cfg.name)
+                    if not term or c.terminal not in ("Default", term):
+                        raise HardwareError(f"{c.name}: unknown or mismatched terminal.")
+                    result["terminals"].append(term)
+                    resolved.append(replace(c, terminal=term))
+        conflicts = p._diff_conflicts(resolved)
+        if conflicts:
+            raise HardwareError(" ".join(conflicts))
+        return result
+
     def start(self, initial_ao: np.ndarray) -> None:
         self._ao_written = 0
         if nidaqmx is None:
@@ -149,6 +201,9 @@ class NIDAQBackend(DAQBackend):
                 self.ao_task.out_stream.regen_mode = RegenerationMode.DONT_ALLOW_REGENERATION
                 self.ao_task.out_stream.output_buf_size = max(lead * 4, 4096)
                 self.writer = AnalogMultiChannelWriter(self.ao_task.out_stream, auto_start=False)
+            if p.setting_inputs():
+                self.readback = self._readback()
+            if self.outputs:
                 self.write_ao(initial_ao)
                 self.ao_task.start()          # armed, waits for the AI sample clock
             self.ai_task.start()

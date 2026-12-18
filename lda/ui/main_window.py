@@ -599,7 +599,9 @@ class MainWindow(QMainWindow):
                     strip_lay.setContentsMargins(8, 5, 8, 6)
                     strip_lay.setSpacing(3)
                     head = QHBoxLayout()
-                    head.addWidget(caption(f"{self.ws.profile.amplifier.model} · gain and filter"))
+                    self.strip_caption = caption(f"{self.ws.profile.amplifier.model} · gain and filter")
+                    self.strip_default = self.strip_caption.text()
+                    head.addWidget(self.strip_caption)
                     head.addStretch()
                     strip_lay.addLayout(head)
                     compact = QHBoxLayout()
@@ -685,7 +687,7 @@ class MainWindow(QMainWindow):
         self.plots.rebuild(self.ws.profile)
         self.psd_tab.last_key = None
         self.measure.update_values()
-        self.ws.profile.save(paths.hardware_dir() / "current.json")
+        self.ws.manual_profile.save(paths.hardware_dir() / "current.json")
 
     def _build_statusbar(self):
         sb = self.statusBar()
@@ -1062,7 +1064,8 @@ class MainWindow(QMainWindow):
         try:
             if on:
                 self.ws.start_monitoring()
-                self.plots.rebuild(self.ws.profile)
+                if self.ws.acquisition.settings_monitor is None:
+                    self.plots.rebuild(self.ws.profile)
             else:
                 details = self._active_acquisition_details()
                 if details:
@@ -1195,7 +1198,7 @@ class MainWindow(QMainWindow):
             except WorkstationError as exc:
                 self._error("Hardware configuration", str(exc))
                 return
-            self.ws.profile.save(paths.hardware_dir() / "current.json")
+            self.ws.manual_profile.save(paths.hardware_dir() / "current.json")
             if old_sim != self.ws.profile.simulated:
                 self.microscope.detach_live()
                 self.settings.setValue(f"data/root_{'sim' if old_sim else 'real'}", str(self.ws.experiment.data_root))
@@ -1233,6 +1236,9 @@ class MainWindow(QMainWindow):
 
     def _apply_profile_to_ui(self):
         p = self.ws.profile
+        self._bound_profile = p
+        self._seen_alarms = {}
+        self._alarm_message = None
         self.amp_summary.setText(f"{p.amplifier.model}  ·  External command {p.amplifier.command_mv_per_v:g} mV/V")
         self.daq_summary.setText(f"{p.device}  ·  {len(p.inputs())} inputs  ·  {len(p.outputs())} outputs  ·  {p.ao_lead_ms:g} ms output lead")
         self.plots.rebuild(p)
@@ -1388,6 +1394,59 @@ class MainWindow(QMainWindow):
         self.report_button.setEnabled(self.report_future is None and not self._export_busy())
         self.monitor_b.setEnabled(self.ws.monitoring or not self._export_busy())
 
+    def _settings_text(self, readings):
+        a = self.ws.profile.amplifier
+        parts = []
+        for key, state in readings.items():
+            gain = key == "tg_gain"
+            name = "Gain" if gain else "Filter"
+            if state.value is None:
+                reason = f"disconnected? {state.reason}" if state.reason else "waiting"
+                source = "manual estimate" if gain else "actual unknown"
+                parts.append(f"{name} {reason} ({source})")
+                continue
+            v = state.value
+            if gain:
+                text = f"G {v:g} mV/pA read · α {v/a.beta:g} derived"
+                if (v <= .2 and a.beta != .1) or (v >= 100 and a.beta != 1):
+                    text += " (off dial) · β mismatch! Check CONFIG. and V-CLAMP"
+            else:
+                text = f"{v:g} kHz " + ("inferred" if v == 100 else "read")
+            parts.append(text + (" (transition)" if state.status == "transition" else ""))
+        parts.append(f"Manual α {a.alpha:g} β {a.beta:g} · {a.filter_khz:g} kHz")
+        return " · ".join(parts)
+
+    def _refresh_settings(self):
+        if self._bound_profile is not self.ws.profile:
+            if self._alarm_message and self.statusBar().currentMessage() == self._alarm_message:
+                self.statusBar().clearMessage()
+            self._apply_profile_to_ui()
+        monitor = self.ws.acquisition.settings_monitor
+        if monitor is None and not getattr(self, "_showing_settings", False):
+            return ""
+        self._showing_settings = monitor is not None
+        readings = monitor.snapshot if monitor else {}
+        text = self._settings_text(readings) if monitor else ""
+        if monitor and self._seen_alarms != monitor.alarms:
+            alarms = monitor.alarms
+            recent = [f"{key[3:].title()} {reason} at sample {sample}"
+                      for key, (sample, reason) in alarms.items() if self._seen_alarms.get(key) != (sample, reason)]
+            self._seen_alarms = alarms
+            self._alarm_message = "Possible disconnection · " + " · ".join(recent)
+            self.statusBar().showMessage(self._alarm_message, 3000)
+        for controls in (self.amp_controls, self.quick_amp):
+            for key in ("alpha", "beta"):
+                if key in controls:
+                    controls[key].setEnabled("tg_gain" not in readings)
+        self.strip_caption.setWordWrap(bool(text))
+        self.strip_caption.setText(text or self.strip_default)
+        self.amp_summary.setWordWrap(bool(text))
+        if text:
+            self.amp_summary.setText(text + " · Sync " + self.ws.settings_sync)
+        self.metadata_tab.amp_card.title.setWordWrap(bool(text))
+        self.metadata_tab.amp_card.title.setText(text or "Amplifier")
+        return text
+
     def _update_ui(self):
         self._finish_report()
         self._update_export_controls()
@@ -1438,6 +1497,7 @@ class MainWindow(QMainWindow):
             value = values.get(name)
             self.measure.rows[name].setText(f"{value:g} µm" if value is not None else "—")
         ws, t = self.ws, self.theme
+        settings_text = self._refresh_settings()
         st = ws.status()
         mon, rec, armed, run = st["monitoring"], st["recording"], st["armed"], st["protocol"]
         active = bool(run and run.state.active)
@@ -1510,7 +1570,8 @@ class MainWindow(QMainWindow):
         col = t["rec"] if st["error"] else t["ok"] if mon else t["faint"]
         self.st["hw"].setText("DAQ " + _dot(col, dev))
         amp = p.amplifier
-        self.st["amp"].setText(f"Amp · {amp.model} · α {amp.alpha:g} · {amp.filter_khz:g} kHz")
+        self.st["amp"].setWordWrap(bool(settings_text))
+        self.st["amp"].setText(settings_text or f"Amp · {amp.model} · α {amp.alpha:g} · {amp.filter_khz:g} kHz")
         file = self.viewer.file if self.stack.currentWidget() is self.data_page else None
         self.file_version.setVisible(bool(file))
         if file:
