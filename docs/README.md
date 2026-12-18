@@ -11,6 +11,7 @@ LDA 4.0.0 是 Python / Qt 第四代首个正式版。报告、现场备注和日
 | 读取 TDMS、日志、双机位置或媒体索引 | [数据格式](DATA_FORMAT.md) |
 | 导出、阅读或验收实验报告 | [实验报告 1.0](EXPERIMENT_REPORT_1.0.md) |
 | 新接线或变更硬件后验收 | [硬件验收清单](HARDWARE_VALIDATION.md) |
+| 核对放大器档位编码、接线与自动标定设计（待实施） | [Axopatch 200B telegraph 接入方案](AXOPATCH_TELEGRAPH_PLAN.md) |
 | 单独诊断 Nikon DS-U2 相机直连 | [相机直连](DIRECT_CAMERA.md) |
 | 安装指定版本、升级、发布和回退 | [版本管理](VERSIONING.md) |
 | 了解后续归档、跨实验检索与论文追溯方案（待实施） | [数据追溯设计](DATA_TRACEABILITY_DESIGN.md) |
