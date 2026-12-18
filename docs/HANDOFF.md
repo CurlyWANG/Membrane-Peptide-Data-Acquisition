@@ -40,6 +40,7 @@
 ## 待用户决定
 
 - 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（membrane.method、lipid.solutions、Size 隐藏、“无”的约定）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“Pipette 文件夹 + 文件名编号”，后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，建议等 alpha.10 诊断日志回来。
+- Axopatch telegraph：用户已定 Gain、Frequency 两路各自可选，13–19 人日，方案见 [AXOPATCH_TELEGRAPH_PLAN](AXOPATCH_TELEGRAPH_PLAN.md) 开头的最小改动版；1 秒内跳档超过 5 次按断线处理；下拉电阻待现场开路测试后由用户定。未开工，开工时机已向 Director 提建议，等回复。
 
 - RD-S-605 后续建议：写入前检查 Command 的 NaN，提供只读 TDMS 完整性检查工具，在 [DATA_FORMAT](DATA_FORMAT.md) 补充如何核查 NaN 与已标记缺失区间是否一致。
 - 4.1.0-alpha.16 候选：`RecordingEngine.create` 在锁外建文件后发布会话前复查采集是否仍正常，避免 `main.py` 启动时总是覆盖 `current.json`，退役浏览器端 LDA Report 连接器。
