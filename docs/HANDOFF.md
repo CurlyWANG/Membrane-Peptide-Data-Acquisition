@@ -39,6 +39,7 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 - 定于并入 B 一起修（Director 12-17，CSV 时间列优先，沿用 alpha.14 扣缺口规则和同一份对照实现）：有写入缺口的文件中，数据查看器的标记列表、协议线和双击跳转把 `file_sample` 当作曲线行号，缺口后位置偏后；CSV 时间列按 start_sample 加存储行计算，缺口后时间偏早；报告 `iv_estimate` 协议区间和标记 telemetry 同样未扣缺口，但 data_lost 文件在报告中跳过这些估计。只影响位置和时间显示，不影响电流值。
 - 已知限制：崩溃未写完（incomplete）的文件没有 `gaps_json`，崩溃前若有缺口且之后换过增益，LDA 与 NPA 都无法正确定位切换点，无法补救。
 - 相机直连只出一帧就被帧看门狗断开（12-18，alpha.15；12-16 alpha.9 已有 3 次），开关一次 NIS 后正常。只读调查已报 Director：SDK 首帧后不再送帧，非进程崩溃或旧 DsU2 残留；连接前控制器分辨率为 640x480（断开时恢复原设置打印）。推测 A 控制器残留状态、B 自动曝光过长而看门狗按连接时曝光计时。用户补充 12-18 失败时画面正常且亮，之后自行断开，是 B 的反证（亮场下自动曝光不会拉到秒级）；方向按 A 准备。Director 12-18 定：第一步诊断单独出 alpha.16（只加这三项日志，不改行为），Codex 在分支 CurlyWANG/alpha16-相机诊断 开发，Claude 新会话审；Hydrogen 额度 12-20 02:23 UTC 恢复后补审通过才推 main 并报 Director。第二步按 A 准备（连接时显式设已知状态，或首次超时在后台停开一次连续出图），等诊断日志确认后再开工。
+- 文档菜单路径错误：USER_GUIDE.md、VERSIONING.md 和 HARDWARE_VALIDATION alpha.15 节写“Help → Open log folder”，实际是“Side panels → Open log folder”；下次动文档时一并改（同批把给用户的 git log/diff/show 改成 git --no-pager）。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。
 
 ## 待用户决定
