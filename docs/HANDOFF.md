@@ -1,8 +1,10 @@
 # 项目状态与交接
 
-## 当前状态（2026-12-17）
+## 当前状态（2026-12-18）
 
-`main` 为 `4.2.0-alpha.14`，已推送，未打标签。alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydrogen 与 Claude 审查后合并，只做 macOS 合成数据验证；采集、TDMS 和报告结构不变。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
+`main` 为 `4.2.0-alpha.15`，已推送，未打标签。alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 仍直接写 stderr，选择状态下仍可能卡住所在线程，是否另行处理待定；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
+
+alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydrogen 与 Claude 审查后合并，只做 macOS 合成数据验证；采集、TDMS 和报告结构不变。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
 
 `4.2.0-alpha.10` 加入显微镜独立窗口、F8 叫回和诊断日志，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，待实验室按 [HARDWARE_VALIDATION](HARDWARE_VALIDATION.md) 的 alpha.10 一节验收。采集循环只增加第二次 AO 补写计时和日志字段，未更改数据格式。
 
@@ -18,6 +20,7 @@
 
 ## 等实验室验收
 
+- alpha.15 按[日志队列](HARDWARE_VALIDATION.md#alpha15-logging)在 Windows 仿真模式下点黑色控制台进入“选择”，确认界面和采集继续、日志增长，Esc 恢复，正常退出末行为 exited normally；不需要硬件。
 - alpha.14 按[缺口后增益换算](HARDWARE_VALIDATION.md#alpha14-calibration-gaps)筛查 018–020 及后续实验，与 NPA 对照切换点电流。
 - alpha.13 按[报告条件](HARDWARE_VALIDATION.md#alpha13-report-conditions)核验 018–020、NPA 与旧版 Notebook 导入。
 
@@ -41,7 +44,7 @@
 
 - 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（membrane.method、lipid.solutions、Size 隐藏、“无”的约定；Metadata changed 事件另加完整字段数组 fields，不截断，description 保持原样，Notebook 12-17 要求；一键导出（12-18 真机反馈，评估见给 Director 的回复）：目标改为每个备份位置填“数据目的地 + 照片目的地”两个最终路径并迁移旧目标（lda-export/2），检查、复制、生成报告三阶段都有进度，报告类文件冲突时旧文件改名保留，其余冲突提示改成大白话，Targets 为空时写明“先勾选上面的实验”，“Report missing — generate or continue”改直白；不改用 Windows 系统复制；合计约 5–7 人日；动手前先出设置页和导出进度的示意图给 Director 看，一眼能懂、不带术语）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“Pipette 文件夹 + 文件名编号”，后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，建议等 alpha.10 诊断日志回来。
 - Axopatch telegraph：用户已定 Gain、Frequency 两路各自可选，13–19 人日，方案见 [AXOPATCH_TELEGRAPH_PLAN](AXOPATCH_TELEGRAPH_PLAN.md) 开头的最小改动版；1 秒内跳档超过 5 次按断线处理；下拉电阻待现场开路测试后由用户定。第一步已完成（分支 CurlyWANG/telegraph-第一步，5e61cec，两家两轮审查通过，未合进 main，已报 Director），第二步暂不开工，条件是第一步在实验室按方案 D.5 接线验证过（Director 通知）；分支保留不动，不合并、不推送；合并前要跟上 main 并重做逐字节对照基线。顺序：日志引出的修补 → B、C → telegraph 合并；实验室验收等 alpha.6–14 通过且 alpha.10 日志有结论。
-- 日志可能挡住采集（12-18 卡顿日志）：控制台 StreamHandler 写入被挡（推断为控制台快速编辑选择状态）时，主线程持有日志锁，采集线程写日志会被卡住。建议用 QueueHandler/QueueListener 修补，约 1.5–2 人日，Director 已定作为 alpha.15 先出，已开工（分支 CurlyWANG/alpha15-日志队列）。
+- 日志可能挡住采集（12-18 卡顿日志）：控制台 StreamHandler 写入被挡（推断为控制台快速编辑选择状态）时，主线程持有日志锁，采集线程写日志会被卡住。建议用 QueueHandler/QueueListener 修补，约 1.5–2 人日，已作为 alpha.15 合并推送。
 
 - RD-S-605 后续建议：写入前检查 Command 的 NaN，提供只读 TDMS 完整性检查工具，在 [DATA_FORMAT](DATA_FORMAT.md) 补充如何核查 NaN 与已标记缺失区间是否一致。
 - 4.1.0-alpha.16 候选：`RecordingEngine.create` 在锁外建文件后发布会话前复查采集是否仍正常，避免 `main.py` 启动时总是覆盖 `current.json`，退役浏览器端 LDA Report 连接器。
