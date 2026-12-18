@@ -2,7 +2,7 @@
 
 ## 当前状态（2026-12-17）
 
-开发分支 `4.2.0-alpha.14` 已修复写入缺口后的增益换算，待审查。采集、TDMS 和报告结构不变。`main` 为 `4.2.0-alpha.13`，已推送，未打标签。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
+`main` 为 `4.2.0-alpha.14`，已推送，未打标签。alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydrogen 与 Claude 审查后合并，只做 macOS 合成数据验证；采集、TDMS 和报告结构不变。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
 
 `4.2.0-alpha.10` 加入显微镜独立窗口、F8 叫回和诊断日志，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，待实验室按 [HARDWARE_VALIDATION](HARDWARE_VALIDATION.md) 的 alpha.10 一节验收。采集循环只增加第二次 AO 补写计时和日志字段，未更改数据格式。
 
@@ -33,7 +33,8 @@
 
 - alpha.11 导出已知小问题（不影响数据安全）：Windows 长路径可能停掉整个目标而不是只失败单个文件，待真机确认后再决定是否按长度预检；数据根里任何无法归属的损坏文件夹会让所有扁平布局实验记为 partial；源文件在中断后被删除时，pending.json 和本程序的 .lda-part 会残留在目标上。
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
-- 已在 alpha.14 处理（alpha.13 审查发现）：`RecordingFile` 定位 `calibration_json` 切换点时扣除写入缺口，缺口内的切换从下一条存储行生效。
+- 已知、未处理（alpha.14 排查）：有写入缺口的文件中，数据查看器的标记列表、协议线和双击跳转把 `file_sample` 当作曲线行号，缺口后位置偏后；CSV 时间列按 start_sample 加存储行计算，缺口后时间偏早；报告 `iv_estimate` 协议区间和标记 telemetry 同样未扣缺口，但 data_lost 文件在报告中跳过这些估计。只影响位置和时间显示，不影响电流值。
+- 已知限制：崩溃未写完（incomplete）的文件没有 `gaps_json`，崩溃前若有缺口且之后换过增益，LDA 与 NPA 都无法正确定位切换点，无法补救。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。
 
 ## 待用户决定
