@@ -2,7 +2,7 @@
 
 ## 当前状态（2026-12-18）
 
-`main` 为 `4.2.0-alpha.15`，已推送，未打标签。alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 仍直接写 stderr，选择状态下仍可能卡住所在线程，Director 定为并进 B 一起做（qInstallMessageHandler + logging.captureWarnings），若用户在 alpha.15 上点黑窗口仍卡住并发回 hang 日志再提前；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
+`main` 为 `4.2.0-alpha.16`（相机断帧诊断日志，见开发待办相机一条），已推送，未打标签，待 Hydrogen 补审。alpha.15：alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 仍直接写 stderr，选择状态下仍可能卡住所在线程，Director 定为并进 B 一起做（qInstallMessageHandler + logging.captureWarnings），若用户在 alpha.15 上点黑窗口仍卡住并发回 hang 日志再提前；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
 
 alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydrogen 与 Claude 审查后合并，只做 macOS 合成数据验证；采集、TDMS 和报告结构不变。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
 
@@ -38,8 +38,7 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
 - 定于并入 B 一起修（Director 12-17，CSV 时间列优先，沿用 alpha.14 扣缺口规则和同一份对照实现）：有写入缺口的文件中，数据查看器的标记列表、协议线和双击跳转把 `file_sample` 当作曲线行号，缺口后位置偏后；CSV 时间列按 start_sample 加存储行计算，缺口后时间偏早；报告 `iv_estimate` 协议区间和标记 telemetry 同样未扣缺口，但 data_lost 文件在报告中跳过这些估计。只影响位置和时间显示，不影响电流值。
 - 已知限制：崩溃未写完（incomplete）的文件没有 `gaps_json`，崩溃前若有缺口且之后换过增益，LDA 与 NPA 都无法正确定位切换点，无法补救。
-- 相机直连只出一帧就被帧看门狗断开（12-18，alpha.15；12-16 alpha.9 已有 3 次），开关一次 NIS 后正常。只读调查已报 Director：SDK 首帧后不再送帧，非进程崩溃或旧 DsU2 残留；连接前控制器分辨率为 640x480（断开时恢复原设置打印）。推测 A 控制器残留状态、B 自动曝光过长而看门狗按连接时曝光计时。用户补充 12-18 失败时画面正常且亮，之后自行断开，是 B 的反证（亮场下自动曝光不会拉到秒级）；方向按 A 准备。Director 12-18 定：第一步诊断单独出 alpha.16（只加这三项日志，不改行为），Codex 在分支 CurlyWANG/alpha16-相机诊断 开发，Claude 新会话审；用户 12-18 改定：Claude 审查通过即推 main 并报 Director，不等 Hydrogen；Hydrogen 额度（12-20 02:23 UTC）恢复后补审。第二步按 A 准备（连接时显式设已知状态，或首次超时在后台停开一次连续出图），等诊断日志确认后再开工。
-- 文档菜单路径错误：USER_GUIDE.md、VERSIONING.md 和 HARDWARE_VALIDATION alpha.15 节写“Help → Open log folder”，实际是“Side panels → Open log folder”；下次动文档时一并改（同批把给用户的 git log/diff/show 改成 git --no-pager）。
+- 相机直连只出一帧就被帧看门狗断开（12-18，alpha.15；12-16 alpha.9 已有 3 次），开关一次 NIS 后正常。只读调查已报 Director：SDK 首帧后不再送帧，非进程崩溃或旧 DsU2 残留；连接前控制器分辨率为 640x480（断开时恢复原设置打印）。推测 A 控制器残留状态、B 自动曝光过长而看门狗按连接时曝光计时。用户补充 12-18 失败时画面正常且亮，之后自行断开，是 B 的反证（亮场下自动曝光不会拉到秒级）；方向按 A 准备。第一步诊断已作为 4.2.0-alpha.16 合并（只加日志不改行为：连接时原设置、断帧统计、后台日志经有界共享内存进主日志），Claude 两轮审查通过；按用户 12-18 决定未等 Hydrogen，**待 Hydrogen 补审**（额度 12-20 02:23 UTC 恢复）。待实验室按 [alpha.16 验收](HARDWARE_VALIDATION.md#alpha16-camera) 下次连相机后发回主日志；Windows 共享内存转发及其回退未在真机验证。第二步按 A 准备（连接时显式设已知状态，或首次超时在后台停开一次连续出图），等诊断日志确认后再开工。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。
 
 ## 待用户决定

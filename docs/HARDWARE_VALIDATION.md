@@ -191,7 +191,7 @@ Simulation mode never counts as validation of steps 3–10.
 
 只用仿真模式，不需要连接硬件。在 Windows 的传统命令提示符中进行，保留原控制台设置。
 
-1. 在程序目录运行 `.venv\Scripts\python.exe main.py --simulation`，确认版本为 4.2.0-alpha.15，显示 Simulation。开启 Monitor，确认曲线和采集计数持续更新。通过 Help → Open log folder 找到当天的 `lda-YYYYMMDD.log`，记下文件大小。
+1. 在程序目录运行 `.venv\Scripts\python.exe main.py --simulation`，确认版本为 4.2.0-alpha.15，显示 Simulation。开启 Monitor，确认曲线和采集计数持续更新。通过 Side panels → Open log folder 找到当天的 `lda-YYYYMMDD.log`，记下文件大小。
 2. 点击黑色控制台窗口并拖选文字，确认标题出现“选择”。若没有进入选择状态，记录终端类型，本次无法确认阻塞场景。
 3. 保持选择状态，最小化再恢复 LDA 窗口数次。确认界面可操作、曲线和采集计数继续更新，重新打开日志确认文件增长且出现新的 `Main window minimized` / `restored` 记录。
 4. 回到控制台按 Esc，确认标题恢复、控制台继续输出。停止 Monitor 并正常退出 LDA，确认回到命令提示符，日志文件末尾有 `LDA exited normally (code 0)`。若后台线程在收尾期间还有日志，这些记录应排在退出标记之后。
@@ -202,7 +202,7 @@ Simulation mode never counts as validation of steps 3–10.
 
 ## 4.2.0-alpha.16 相机直连断帧诊断（实验室 Windows）
 
-下次照常连接 Nikon 相机。先确认连接成功并持续出图，再从 Side panels → Open log folder 打开当天的 `lda-YYYYMMDD.log`，确认有同时包含 `CameraWorker` 和 `nikon_backend` 的行。无论正常出图还是中途断开，等相机释放后发回当天主日志即可。**如果连接立即失败，请一并记下控制台和主日志中的报错发回。**
+下次照常连接 Nikon 相机。先确认连接成功并持续出图，再从 Side panels → Open log folder 打开当天的 `lda-YYYYMMDD.log`，确认有同时包含 `CameraWorker` 和 `nikon_backend` 的行。若没有这类行，看黑色控制台里有没有 `Camera worker log channel unavailable`：有则表示日志转发没建立，相机仍照常工作，Nikon 消息只在控制台，请截图控制台发回。无论正常出图还是中途断开，等相机释放后发回当天主日志即可。**如果连接立即失败，请一并记下控制台和主日志中的报错发回。**
 
 以下为示意值。可按连接时间查找这些行。
 

@@ -52,7 +52,7 @@ LDA 的前三代由 LabVIEW 开发。第四代采用 Python 和 Qt，首个正�
 根据 `app_commit` 找回当时的代码：
 
 ```
-git show --stat 1a2b3c4d5e6f          # 看这次提交改了什么
+git --no-pager show --stat 1a2b3c4d5e6f          # 看这次提交改了什么
 git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git switch main 回来）
 ```
 
@@ -84,10 +84,10 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 | 想做的事 | 命令 |
 |---|---|
 | 看当前状态（有没有未提交的修改） | `git status` |
-| 看版本历史 | `git log --oneline --decorate -20` |
+| 看版本历史 | `git --no-pager log --oneline --decorate -20` |
 | 看所有发布版本 | `git tag -l` |
-| 比较两个版本改了哪些文件 | `git diff --stat v1.0.0-alpha.4 v1.0.0-alpha.5` |
-| 看某个版本的详细修改 | `git show v1.0.0-alpha.5` |
+| 比较两个版本改了哪些文件 | `git --no-pager diff --stat v1.0.0-alpha.4 v1.0.0-alpha.5` |
+| 看某个版本的详细修改 | `git --no-pager show v1.0.0-alpha.5` |
 | 临时切换到旧版本运行 | `git switch --detach v1.0.0-alpha.4` |
 | 回到最新版本 | `git switch main` |
 | 放弃某个文件尚未提交的修改（会丢失这些修改） | `git restore 文件路径` |
@@ -110,7 +110,7 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 
    ```
    git add -- <已审核的文件路径>
-   git diff --cached --stat
+   git --no-pager diff --cached --stat
    git commit -m "4.0.0：一句话说明这一版做了什么"
    git tag -a v4.0.0 -m "LDA 4.0.0"
    ```
@@ -158,7 +158,7 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
 出现问题时，请记录以下内容：
 - 版本号和提交号（Help → About）；
 - 操作步骤和错误提示原文；
-- 日志文件（Help → Open log folder）；
+- 日志文件（Side panels → Open log folder）；
 - 相关的 TDMS 文件（文件里已写有版本信息）。
 
 修复后会发布新版本，并在 CHANGELOG 中说明修复了哪个问题、怎样验证的。
