@@ -202,12 +202,12 @@ Simulation mode never counts as validation of steps 3–10.
 
 ## 4.2.0-alpha.16 相机直连断帧诊断（实验室 Windows）
 
-下次照常连接 Nikon 相机。**无论成功还是失败，只需发回当天主日志**。从 Help → Open log folder 找到 `lda-YYYYMMDD.log`，等相机释放完再复制。无需截取控制台或另跑诊断程序。
+下次照常连接 Nikon 相机。先确认连接成功并持续出图，再从 Side panels → Open log folder 打开当天的 `lda-YYYYMMDD.log`，确认有同时包含 `CameraWorker` 和 `nikon_backend` 的行。无论正常出图还是中途断开，等相机释放后发回当天主日志即可。**如果连接立即失败，请一并记下控制台和主日志中的报错发回。**
 
 以下为示意值。可按连接时间查找这些行。
 
 - `Camera original Format=7 (Y16) Resolution=8 (640 x 480) mode=Auto exposure=4 s (raw=17) gain=0 (1.00x)`。Format 和 Resolution 是 LDA 写入前的值，曝光和增益取自连接回读。可读文字无法取得时写 `unavailable`。连接未完成时可能没有这一行。
 - `CameraWorker ...nikon_backend: OnNewImage event 1 frame_number=0`。相机后台进程的 Nikon 和 comtypes 消息带 `CameraWorker`。逐帧消息只记每次 Live 的前五个事件。若出现 `Camera worker dropped N log records`，表示转发时丢弃了 N 条日志，不能据此计算丢帧。
-- `Camera connection lost: frame watchdog timeout` 后查找 `Camera lost Live OnNewImage=1 published=1 invalid_reasons={...} last_frame=0 age=4.520s`。前两个数分别是本次 Live 的回调数和成功发布数。最后两项是最后一帧的帧号和写摘要时距其到达的秒数，包含释放耗时。没有有效帧时两项均为 `none`，后台未返回统计时写 `stats unavailable`。
+- `Camera connection lost: frame watchdog timeout` 后查找 `Camera lost Live OnNewImage=1 published=1 invalid_reasons={...} last_frame=0 age=4.520s`。前两个数分别是本次 Live 的回调数和成功发布数。最后两项是最后一帧的帧号和写摘要时距其到达的秒数，包含释放耗时。没有有效帧时两项均为 `none`，后台未返回统计或暂停后丢失连接时写 `stats unavailable`。
 
 若回调多但发布少，查看 `invalid_reasons` 中的无效帧号、读取失败和短缓冲区计数。缺少整数帧号时会用计数器代替，仍可能成功发布。若两项都为 1，说明只收到且发布了一帧。对比正常连接时的原分辨率、曝光模式和曝光时间。自动曝光可能在连接后变化，单次回读或原分辨率为 640 × 480 均不足以确定原因。

@@ -187,6 +187,7 @@ class CameraFeed(QObject):
                 if not self.stop.is_set():
                     if method == "pause":
                         client.stop_live()
+                        client.live_summary = None  # A later loss while paused has no active Live.
                         self._result.emit("paused", info)
                     elif method == "resume":
                         self.live_since = time.monotonic_ns()
@@ -224,7 +225,10 @@ class CameraFeed(QObject):
             else:
                 result = ("failed", str(exc) or repr(exc))
         if not retry and self._lost:
-            _log_lost_live(client.live_summary)
+            try:
+                _log_lost_live(client.live_summary)
+            except Exception:
+                log.warning("Camera lost Live stats unavailable", exc_info=True)
         log.info("Camera release: %s %s, cleanup=%s", *result, client.cleanup_report)
         self._result.emit(*result)
 

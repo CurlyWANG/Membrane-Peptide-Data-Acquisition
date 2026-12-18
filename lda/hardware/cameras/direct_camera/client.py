@@ -46,6 +46,7 @@ class DirectCameraClient:
         self._memory = threading.Lock()
         self._ids = itertools.count()
         self._ring = self._process = self._pipe = None
+        self._finish_logs = None
 
     def _mark(self, key):
         now = time.monotonic_ns()
@@ -90,7 +91,7 @@ class DirectCameraClient:
                 locks = [context.Lock() for _ in range(SLOTS)]
                 self._ring = Ring(locks)
                 self._pipe, child = context.Pipe()
-                logs = channel(self.backend)
+                logs, self._finish_logs = channel(self.backend, context)
                 process = context.Process(target=run, daemon=True, args=(
                     child, self._ring.memory.name, locks, self.backend, self.fault, self.diagnostics, logs))
                 try:
@@ -110,8 +111,6 @@ class DirectCameraClient:
                                 os.environ["PYTHONUTF8"] = previous
                 finally:
                     child.close()
-                    if logs is not None:
-                        logs.close()
                 self._mark("process_start")
                 info = self._call("connect")
                 self._mark("ready_to_connected")
@@ -215,6 +214,9 @@ class DirectCameraClient:
             if process.is_alive():
                 process.kill()
             process.join()
+        if self._finish_logs is not None:
+            self._finish_logs()
+            self._finish_logs = None
         if self._pipe:
             self._pipe.close()
             self._pipe = None

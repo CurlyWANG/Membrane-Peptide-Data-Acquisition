@@ -527,6 +527,7 @@ def test_connect_preserves_reply_error(monkeypatch):
     context.Pipe.return_value = (Mock(), Mock())
     monkeypatch.setattr(client.mp, "get_context", Mock(return_value=context))
     monkeypatch.setattr(client, "Ring", Mock())
+    monkeypatch.setattr(client, "channel", Mock(return_value=(None, None)))
     error = client._ReplyError("bad result")
     camera._call = Mock(side_effect=error)
     camera.release = Mock(side_effect=RuntimeError("disconnect failed"))
@@ -1043,34 +1044,39 @@ def test_frame_watchdog_summary(fault, caplog):
 
 def test_camera_log_overflow_and_recovery(caplog):
     import logging
-    import socket
+    import multiprocessing as mp
     import threading
-    from lda.hardware.cameras.direct_camera.worker_log import Forward, _receive
+    from lda.hardware.cameras.direct_camera.worker_log import Forward, _receive, _LIMIT, _SLOTS
 
     caplog.set_level("INFO")
-    reader, sender = socket.socketpair()
-    with sender, reader:
-        sender.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
-        handler = Forward(sender)
-        assert not sender.getblocking()
-        record = logging.LogRecord("comtypes.client", logging.INFO, "", 0, "x" * 3000, (), None)
-        for _ in range(100):
+    context = mp.get_context("spawn")
+    memory = SharedMemory(create=True, size=_LIMIT * _SLOTS)
+    free, ready = context.Semaphore(_SLOTS), context.Semaphore(0)
+    stopped = threading.Event()
+    handler = Forward((memory.name, free, ready))
+    thread = threading.Thread(target=_receive, args=(memory, free, ready, stopped, None), daemon=True)
+    record = logging.LogRecord("comtypes.client", logging.INFO, "", 0, "message", (), None)
+    try:
+        for _ in range(_SLOTS + 10):
             handler.handle(record)
-        dropped = handler.dropped
-        assert 0 < dropped < 100
-        thread = threading.Thread(target=_receive, args=(reader, None), daemon=True)
+        assert handler.dropped == 10
         thread.start()
-        wait_for(lambda: caplog.messages.count(record.msg) == 100 - dropped)
+        wait_for(lambda: caplog.messages.count(record.msg) == _SLOTS)
         handler.report_drops()
-        wait_for(lambda: f"Camera worker dropped {dropped} log records" in caplog.messages)
+        wait_for(lambda: "Camera worker dropped 10 log records" in caplog.messages)
         assert handler.dropped == 0
         record.msg = "恢复 %s"
         record.args = ("OK",)
         handler.handle(record)
-        sender.close()
+    finally:
+        handler.memory.close()
+        memory.unlink()
+        stopped.set()
+        if thread.ident is None:
+            thread.start()
         thread.join(2)
-        assert not thread.is_alive()
-        assert caplog.messages[-1] == "恢复 OK" and caplog.records[-1].name == "comtypes.client"
+    assert not thread.is_alive()
+    assert caplog.messages[-1] == "恢复 OK" and caplog.records[-1].name == "comtypes.client"
 
 
 def test_lost_on_read_error_without_diagnostics(caplog, monkeypatch):
@@ -1088,3 +1094,91 @@ def test_lost_on_read_error_without_diagnostics(caplog, monkeypatch):
         assert "last_frame=none age=none" in line
     finally:
         feed.shutdown()
+
+
+def _exit_before_log_setup(*args):
+    import os
+    os._exit(42)
+
+
+@pytest.mark.parametrize("early_exit", [False, True])
+def test_worker_log_setup_failure(monkeypatch, capfd, early_exit):
+    import threading
+    from lda.hardware.cameras.direct_camera import client
+
+    original = client.channel
+    readers = []
+    names = []
+
+    def channel(*args):
+        before = set(threading.enumerate())
+        (name, free, ready), finish = original(*args)
+        readers.extend(t for t in threading.enumerate() if t not in before and t.name == "CameraWorker")
+        names.append(name)
+        # Force the spawned worker to fail while opening only the logging segment.
+        return (name if early_exit else name + "_missing", free, ready), finish
+
+    monkeypatch.setattr(client, "channel", channel)
+    if early_exit:
+        monkeypatch.setattr(client, "run", _exit_before_log_setup)
+    camera = DirectCameraClient("simulated")
+    try:
+        if early_exit:
+            with pytest.raises((EOFError, OSError)):
+                camera.connect()
+        else:
+            assert camera.connect()["model"] == "Simulated"
+            camera.start_live()
+            wait_for(camera.latest_frame)
+    finally:
+        camera.release()
+    reader, = readers
+    reader.join(2)
+    assert not reader.is_alive()
+    with pytest.raises(FileNotFoundError):
+        SharedMemory(names[0]).close()
+    if not early_exit:
+        stderr = capfd.readouterr().err
+        assert "Camera worker log channel unavailable" in stderr
+        assert "OnNewImage event 1" in stderr
+
+
+@pytest.mark.parametrize("summary", [{}, {"last_frame": ()}])
+def test_release_result_survives_bad_live_summary(summary, caplog):
+    from lda.ui.camera_feed import CameraFeed
+
+    feed = CameraFeed()
+    feed._lost = True
+    feed.client = Mock(live_summary=summary, cleanup_report={})
+    feed.client.release.return_value = {}
+    result = Mock()
+    feed._result.connect(result)
+    feed._cleanup()
+    result.assert_called_once_with("released", None)
+    assert caplog.messages.count("Camera lost Live stats unavailable") == 1
+
+
+def test_lost_while_paused_does_not_report_previous_live(caplog):
+    import queue
+    import threading
+    from lda.ui.camera_feed import CameraFeed
+
+    feed = CameraFeed()
+    feed.state = "live"
+    feed.stop = threading.Event()
+    feed.last_ns = time.monotonic_ns()
+    feed.commands = queue.Queue()
+    client = feed.client = Mock(guard=None, event_errors=0, state="live", cleanup_report={})
+    client.release.return_value = {}
+
+    def pause():
+        client.live_summary = dict(events=5, published=5, last_frame=(4, feed.last_ns), invalid_reasons={})
+        client.state = "error"
+        client.last_error = "lost while paused"
+
+    client.stop_live.side_effect = pause
+    feed.pause()
+    feed._run()
+    client.stop_live.assert_called_once()
+    assert "Camera lost Live stats unavailable" in caplog.messages
+    assert "OnNewImage=5" not in caplog.text

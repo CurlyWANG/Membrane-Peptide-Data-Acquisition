@@ -101,8 +101,12 @@ def run(pipe, name, locks, backend, fault, diagnostics, logs=None):
         if sys.maxsize <= 2**32 or sys.flags.utf8_mode != 1:
             raise RuntimeError("64-bit Python with UTF-8 mode required")
         if logs is not None:
-            forward = Forward(logs)
-            logging.basicConfig(level=logging.INFO, handlers=[forward], force=True)
+            try:
+                forward = Forward(logs)
+                logging.basicConfig(level=logging.INFO, handlers=[forward], force=True)
+            except Exception:
+                logging.basicConfig(level=logging.INFO, force=True)
+                logging.warning("Camera worker log channel unavailable, using stderr", exc_info=True)
         elif backend == "nikon":
             logging.basicConfig(level=logging.INFO)
         if backend == "nikon":
@@ -191,7 +195,6 @@ def run(pipe, name, locks, backend, fault, diagnostics, logs=None):
             gc.collect()
             ring.close()
             pipe.close()
-            if logs is not None:
-                if forward is not None:
-                    forward.report_drops()
-                logs.close()
+            if forward is not None:
+                forward.report_drops()
+                forward.memory.close()
