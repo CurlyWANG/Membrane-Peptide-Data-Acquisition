@@ -2,7 +2,7 @@
 
 ## 当前状态（2026-12-18）
 
-`main` 为 `4.2.0-alpha.15`，已推送，未打标签。alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 仍直接写 stderr，选择状态下仍可能卡住所在线程，是否另行处理待定；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
+`main` 为 `4.2.0-alpha.15`，已推送，未打标签。alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 仍直接写 stderr，选择状态下仍可能卡住所在线程，Director 定为并进 B 一起做（qInstallMessageHandler + logging.captureWarnings），若用户在 alpha.15 上点黑窗口仍卡住并发回 hang 日志再提前；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
 
 alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydrogen 与 Claude 审查后合并，只做 macOS 合成数据验证；采集、TDMS 和报告结构不变。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
 
@@ -20,7 +20,7 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 等实验室验收
 
-- alpha.15 按[日志队列](HARDWARE_VALIDATION.md#alpha15-logging)在 Windows 仿真模式下点黑色控制台进入“选择”，确认界面和采集继续、日志增长，Esc 恢复，正常退出末行为 exited normally；不需要硬件。
+- alpha.15 按[日志队列](HARDWARE_VALIDATION.md#alpha15-logging)在 Windows 仿真模式下点黑色控制台进入“选择”，确认界面和采集继续、日志增长，Esc 恢复，正常退出末行为 exited normally；不需要硬件。用户安排在下次实验做完后（实验仍用 alpha.14），不在实验当天开工前换版本。
 - alpha.14 按[缺口后增益换算](HARDWARE_VALIDATION.md#alpha14-calibration-gaps)筛查 018–020 及后续实验，与 NPA 对照切换点电流。
 - alpha.13 按[报告条件](HARDWARE_VALIDATION.md#alpha13-report-conditions)核验 018–020、NPA 与旧版 Notebook 导入。
 
