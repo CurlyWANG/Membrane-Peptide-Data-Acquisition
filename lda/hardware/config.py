@@ -234,7 +234,7 @@ class HardwareProfile:
         p = cls(**_filter_kwargs(cls, d))
         if tg:
             p.telegraph = TelegraphConfig(
-                **{key: TelegraphLine(**_filter_kwargs(TelegraphLine, tg.get(key, {})))
+                **{key: TelegraphLine(**_filter_kwargs(TelegraphLine, tg.get(key) or {}))
                    for key in ("gain", "frequency")}, verified=tg.get("verified"))
         p.channels, p.amplifier = chans, amp
         return p

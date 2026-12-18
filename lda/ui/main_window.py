@@ -679,6 +679,8 @@ class MainWindow(QMainWindow):
         return page
 
     def _set_amp(self, name, value):
+        if self.ws.restore_pending:
+            return
         self.ws.set_amplifier(**{name: value})
         self.amp_controls[name].setCurrentIndex(self.amp_controls[name].findData(value))
         if name in self.quick_amp:
@@ -1157,7 +1159,7 @@ class MainWindow(QMainWindow):
 
     def _rate_changed(self, _i):
         rate = self.rate_combo.currentData()
-        if self.ws.monitoring or rate == self.ws.profile.sample_rate:
+        if self.ws.monitoring or self.ws.restore_pending or rate == self.ws.profile.sample_rate:
             return
         p = self.ws.profile.copy()
         p.sample_rate = float(rate)
@@ -1234,7 +1236,7 @@ class MainWindow(QMainWindow):
                 self.settings.setValue("ui/theme", dlg.theme_name)
                 QMessageBox.information(self, "Theme", f"The new theme is applied the next time {APP_NAME} starts.")
 
-    def _apply_profile_to_ui(self):
+    def _apply_profile_to_ui(self, *, monitoring_switch=False):
         p = self.ws.profile
         self._bound_profile = p
         self._seen_alarms = {}
@@ -1247,6 +1249,9 @@ class MainWindow(QMainWindow):
             combo.setCurrentIndex(combo.findData(getattr(p.amplifier, key)))
         self.metadata_tab.configure_amplifier(p.amplifier)
         self.psd_tab.configure(p)
+        if monitoring_switch:
+            # Quick panels look up IDs on demand. Reconfiguring would reset the selected AO.
+            return
         self.quick.configure(p)
         self.builder.configure(p)
         self.recording_tab.refresh_files()
@@ -1408,6 +1413,8 @@ class MainWindow(QMainWindow):
             v = state.value
             if gain:
                 text = f"G {v:g} mV/pA read · α {v/a.beta:g} derived"
+                if .5 <= v <= 50:
+                    text += " · Total gain from telegraph, β from settings"
                 if (v <= .2 and a.beta != .1) or (v >= 100 and a.beta != 1):
                     text += " (off dial) · β mismatch! Check CONFIG. and V-CLAMP"
             else:
@@ -1420,7 +1427,7 @@ class MainWindow(QMainWindow):
         if self._bound_profile is not self.ws.profile:
             if self._alarm_message and self.statusBar().currentMessage() == self._alarm_message:
                 self.statusBar().clearMessage()
-            self._apply_profile_to_ui()
+            self._apply_profile_to_ui(monitoring_switch=True)
         monitor = self.ws.acquisition.settings_monitor
         if monitor is None and not getattr(self, "_showing_settings", False):
             return ""
@@ -1434,10 +1441,6 @@ class MainWindow(QMainWindow):
             self._seen_alarms = alarms
             self._alarm_message = "Possible disconnection · " + " · ".join(recent)
             self.statusBar().showMessage(self._alarm_message, 3000)
-        for controls in (self.amp_controls, self.quick_amp):
-            for key in ("alpha", "beta"):
-                if key in controls:
-                    controls[key].setEnabled("tg_gain" not in readings)
         self.strip_caption.setWordWrap(bool(text))
         self.strip_caption.setText(text or self.strip_default)
         self.amp_summary.setWordWrap(bool(text))
@@ -1510,8 +1513,8 @@ class MainWindow(QMainWindow):
         self.zero_b.setEnabled(armed)
         self.run_b.setEnabled(armed and not active)
         self.stopp_b.setEnabled(active or ws.sweep_auto_running)
-        self.rate_combo.setEnabled(not mon)
-        self.hardware_button.setEnabled(not mon)
+        self.rate_combo.setEnabled(not mon and not ws.restore_pending)
+        self.hardware_button.setEnabled(not mon and not ws.restore_pending)
         self.protocol_actions.setCurrentWidget(self.stopp_b if active or ws.sweep_auto_running else self.run_b)
         p = ws.profile
         cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)

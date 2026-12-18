@@ -1,4 +1,5 @@
 """Step 1 is display only. Never open a hardware device."""
+from dataclasses import replace
 import json
 from types import SimpleNamespace as NS
 
@@ -121,12 +122,9 @@ def test_series_and_manual_snapshot(stepped_ws, gain, frequency, auto, tmp_path)
     s = w.recording.last_session
     gate.resume.set()
     assert gate.held.wait(5)
-    if gain and auto:
-        with pytest.raises(WorkstationError):
-            w.set_amplifier(alpha=2.)
-        w.set_amplifier(filter_khz=2.)
-    else:
-        w.set_amplifier(alpha=2.)
+    w.set_amplifier(alpha=2., beta=.1, filter_khz=2.)
+    assert w.profile.amplifier == p.amplifier
+    assert w.profile.channel("ai_im").scale == p.channel("ai_im").scale
     if not auto:
         assert w.profile.channel("ai_im").scale == 73.
     gate.begin.set()
@@ -149,8 +147,9 @@ def test_series_and_manual_snapshot(stepped_ws, gain, frequency, auto, tmp_path)
             np.testing.assert_array_equal(f.read(cmd, physical=False), w.output.written(first, cmd.length)[0])
             if i:
                 for key in ("acquisition", "amplifier"):
-                    assert md[key]["filter_khz"] == (2 if gain and auto else 5)
-                    assert md[key]["alpha"] == (1 if gain and auto else 2)
+                    assert md[key]["filter_khz"] == 2
+                    assert md[key]["alpha"] == 2
+                    assert md[key]["beta"] == .1
             assert [m["kind"] for m in f.markers].count("amplifier_change") == (0 if i else 1)
             assert "telegraph" not in json.dumps(f.markers).lower()
     w.poll()
@@ -162,7 +161,7 @@ def test_series_and_manual_snapshot(stepped_ws, gain, frequency, auto, tmp_path)
     p.save(tmp_path/"p.json")
     loaded = HardwareProfile.load(tmp_path/"p.json")
     assert loaded == p and len(loaded.channels) == 3
-    assert loaded.amplifier.alpha == (1 if gain and auto else 2)
+    assert loaded.amplifier.alpha == 2 and loaded.amplifier.beta == .1
 
 
 def test_failure_and_late_snapshot(tmp_path, monkeypatch):
@@ -177,6 +176,14 @@ def test_failure_and_late_snapshot(tmp_path, monkeypatch):
     stale = w.acquisition.settings_monitor
     w.backend.inject_error()
     wait(lambda: not w.acquisition.worker_alive)
+    assert w.restore_pending and w.profile is not p
+    with pytest.raises(WorkstationError):
+        w.set_amplifier(alpha=20)
+    with pytest.raises(WorkstationError):
+        w.set_profile(default_profile())
+    with pytest.raises(WorkstationError):
+        w.start_monitoring()
+    assert p.amplifier.alpha == w.profile.amplifier.alpha == 1
     stale.split(np.zeros((4, 5000)))
     w.poll()
     assert w.profile is p and w.acquisition.settings_monitor is None
@@ -193,7 +200,7 @@ def driver(monkeypatch):
             calls.append((physical, name_to_assign_to_channel, min_val, max_val, terminal_config))
             self[name_to_assign_to_channel] = NS(
                 physical_channel=NS(name=physical), ai_rng_low=min_val, ai_rng_high=max_val,
-                ao_dac_rng_low=min_val, ao_dac_rng_high=max_val,
+                ao_min=min_val, ao_max=max_val, ao_dac_rng_low=-99, ao_dac_rng_high=99,
                 ai_term_cfg=NS(name="DIFF" if terminal_config in ("Default", "Differential") else terminal_config))
 
         add_ai_voltage_chan = add_ao_voltage_chan = add
@@ -211,6 +218,9 @@ def driver(monkeypatch):
             self.timing.samp_clk_rate = rate
             self.timing.samp_clk_src = kw.get("source", "OnboardClock")
 
+        def control(self, mode):
+            calls.append((self.name, mode))
+
         @property
         def channel_names(self):
             calls.append("scan")
@@ -219,7 +229,8 @@ def driver(monkeypatch):
         def start(self):
             calls.append(self.name)
 
-    for k, v in dict(nidaqmx=NS(Task=Task), AcquisitionType=NS(CONTINUOUS="continuous"),
+    for k, v in dict(nidaqmx=NS(Task=Task), TaskMode=NS(TASK_COMMIT="commit"),
+                     AcquisitionType=NS(CONTINUOUS="continuous"),
                      RegenerationMode=NS(DONT_ALLOW_REGENERATION=False), AnalogMultiChannelReader=lambda x: x,
                      AnalogMultiChannelWriter=lambda *a, **kw: NS(write_many_sample=lambda a, timeout: a.shape[1]),
                      _terminal=lambda name: name).items():
@@ -270,7 +281,8 @@ def test_disabled(case, driver, tmp_path, monkeypatch):
                                 samps_per_chan=50000)), "LDA_AO", "LDA_AI"]
 
 
-@pytest.mark.parametrize("bad", ["rate", "range", "scan", "terminal", "convert", "unknown", "partner", None])
+@pytest.mark.parametrize("bad", ["rate", "range", "scan", "terminal", "convert", "unknown", "partner",
+                                 "ao_range", "ao_clock", "ai_clock", "serial", None])
 def test_extended_preflight(driver, bad, monkeypatch):
     p = profile()
     p.backend = "nidaqmx"
@@ -287,6 +299,15 @@ def test_extended_preflight(driver, bad, monkeypatch):
             ai.timing.samp_clk_rate -= 1
         elif bad == "range":
             ai.ai_channels["ai_vm"].ai_rng_high = 5
+        elif bad == "ao_range":
+            b.ao_task.ao_channels["ao_cmd"].ao_min = -5
+        elif bad == "ao_clock":
+            b.ao_task.timing.samp_clk_src = "/Other/ai/SampleClock"
+        elif bad == "ai_clock":
+            ai.timing.samp_clk_src = "/Other/OnboardClock"
+        elif bad == "serial":
+            b.device_info.simulated = False
+            b.device_info.serial = "0"
         elif bad == "scan":
             ai.ai_channels["ai_vm"] = ai.ai_channels.pop("ai_vm")
         elif bad == "terminal":
@@ -304,7 +325,7 @@ def test_extended_preflight(driver, bad, monkeypatch):
         assert "LDA_AI" not in driver and "LDA_AO" not in driver
     else:
         b.start(np.zeros((1, 12500)))
-        assert driver[-2:] == ["LDA_AO", "LDA_AI"]
+        assert driver[-6:] == [("LDA_AI", "commit"), ("LDA_AO", "commit"), "scan", "scan", "LDA_AO", "LDA_AI"]
         assert b.readback["terminals"] == ["Differential"]*4
 
 
@@ -327,26 +348,32 @@ def test_ui_and_ao_rows(stepped_ws, tmp_path):
     dlg._accept()
     p = dlg.result_profile
     p.outputs()[0].display = True
+    p.channels.append(replace(p.outputs()[0], id="aux", name="Aux", physical="ao1", display=False))
     w.set_profile(p)
     win = MainWindow(w, QSettings(str(tmp_path/"s.ini"), QSettings.IniFormat))
+    win.quick.iv.channel.setCurrentIndex(1)
+    assert win.quick.iv.channel_id == "aux"
     win.toggle_monitoring(True)
     assert gate.ready.wait(5)
     monitor = w.acquisition.settings_monitor
     try:
         assert win.measure.cur is w.profile.channel("ai_im")
         assert win.psd_tab.channel.count() == 2 and win.psd_tab.channel.currentIndex() == 1
-        assert len(win.measure.raw_values) == 3 and win.plots.curves[1][1] == 2
-        assert not win.quick_amp["alpha"].isEnabled()
+        assert len(win.measure.raw_values) == 4 and win.plots.curves[1][1] == 2
+        assert win.quick.iv.channel_id == "aux"
+        assert win.quick_amp["alpha"].isEnabled() and win.amp_controls["beta"].isEnabled()
+        win._update_ui()
+        assert "Total gain from telegraph, β from settings" in win.strip_caption.text()
         # Distinct current, command and telegraph rows, 40 mV / 20 pA = 2 GΩ.
         raw = np.repeat([[0., 0.], [0., .02], [.5, .5], [10., 10.]], 10000, axis=1)
         ai = monitor.split(raw)
-        w.acquisition.ring.append(1000, np.vstack([ai, np.repeat([0., .4], 10000)]))
+        w.acquisition.ring.append(1000, np.vstack([ai, np.repeat([0., .4], 10000), np.zeros(20000)]))
         win._update_ui()
         win.measure.update_values()
         win.psd_tab.refresh()
         assert win.psd_tab.last_key[-1] == 1
         assert win.psd_tab.filter_line.value() == pytest.approx(np.log10(5000))
-        assert win.measure.raw_values[-1].text() == "0.4000 V"
+        assert win.measure.raw_values[2].text() == "0.4000 V"
         assert "ΔV 40 mV, ΔI 20 pA" in win.measure.rows["r"].toolTip()
         assert "2" in win.measure.rows["r"].text() and "GΩ" in win.measure.rows["r"].text()
         for widget in (win.strip_caption, win.amp_summary, win.metadata_tab.amp_card.title, win.st["amp"]):
@@ -362,6 +389,7 @@ def test_ui_and_ao_rows(stepped_ws, tmp_path):
         win.close()
     assert win.measure.cur is p.channel("ai_im") and win.quick_amp["alpha"].isEnabled()
     assert "timeout" not in win.strip_caption.text()
+    assert win.quick.iv.channel_id == "aux"
 
 
 def test_verification_bound_to_expanded_wiring_and_readback(tmp_path):
@@ -439,7 +467,9 @@ def test_dialog_confirmation_requires_this_wiring(tmp_path, monkeypatch):
     w = Workstation(p, tmp_path, tmp_path/"lib")
     dlg = hardware_dialog.HardwareDialog(w)
     assert dlg.sync.isChecked() and not dlg.sync.isEnabled()
+    assert dlg._validate(show_ok=True) and dlg.errors.objectName() == "muted"
     dlg.confirm.click()
+    assert dlg.errors.objectName() == "errorText"
     assert not dlg.confirm.isChecked()
     w.loopback_candidate = dict(request=p.wiring(), actual=dict(serial="123"))
     dlg.confirm.click()
@@ -450,3 +480,159 @@ def test_dialog_confirmation_requires_this_wiring(tmp_path, monkeypatch):
         switch.setChecked(False)
     assert dlg.sync.isEnabled() and dlg._collect().sync_verified
     dlg.close()
+
+
+@pytest.mark.parametrize("tg", [{"gain": None}, {"frequency": None}, {"gain": None, "frequency": None}])
+def test_null_line_is_disabled(tg):
+    loaded = HardwareProfile.from_dict(dict(default_profile().to_dict(), telegraph=tg))
+    assert loaded.telegraph == TelegraphConfig()
+    assert loaded.setting_inputs() == []
+
+
+def test_chatter_return_does_not_consume_a_slot():
+    d = Decoder(profile().setting_inputs()[0], 1000)
+    with np.errstate(all="raise"):
+        d.feed(np.array([np.finfo(float).max, np.nan, np.inf]))
+    d.feed(np.repeat(np.arange(.5, 4, .5), 20))
+    assert d.reading.reason == "chatter"
+    changes = list(d.changes)
+    alarm = d.last_alarm
+    for _ in range(3):
+        d.feed(np.full(19, 2.5))
+        d.feed(np.full(20, 3.5))
+        assert list(d.changes) == changes and d.last_alarm == alarm
+    # One expired entry leaves exactly five in the window. A recovery
+    # needs another slot, even when the input is back at the same level.
+    d.feed(np.full(changes[0] + 1000 - d.cursor, 3.5))
+    d.feed(np.array([0.]))
+    d.feed(np.full(19, 3.5))
+    assert d.reading.reason == "chatter"
+    d.feed(np.array([3.5]))
+    assert d.reading.value == 5 and list(d.changes) == changes[2:] + [changes[1] + 1000]
+    d.feed(np.zeros(1100))
+    assert d.reading.reason == "timeout"
+    d.feed(np.full(20, 3.5))
+    assert d.reading.value == 5 and list(d.changes) == [d.cursor - 1]
+
+
+def test_configuration_failure_preserves_original_exception(tmp_path, monkeypatch):
+    error = ValueError("rejected by output.configure")
+
+    def reject(p):
+        raise error
+
+    for p in (default_profile(), profile(False, False), profile(True, False, False), profile()):
+        w = Workstation(p, tmp_path, tmp_path/"lib")
+        monkeypatch.setattr(w.output, "configure", reject)
+        with pytest.raises(WorkstationError if p.setting_inputs() else ValueError) as exc:
+            w.start_monitoring()
+        if not p.setting_inputs():
+            assert exc.value is error
+        assert w.profile is p and not w.monitoring and w.acquisition.settings_monitor is None
+
+
+def test_fault_between_amplifier_profile_reads(tmp_path):
+    class FaultDuringEdit(Workstation):
+        inject = False
+
+        def __getattribute__(self, name):
+            value = super().__getattribute__(name)
+            if name == "profile" and self.inject:
+                self.inject = False
+                self.backend.inject_error()
+                wait(lambda: not self.acquisition.worker_alive)
+            return value
+
+    p = profile()
+    w = FaultDuringEdit(p, tmp_path, tmp_path/"lib")
+    w.start_monitoring()
+    runtime = w.profile
+    w.inject = True
+    w.set_amplifier(alpha=5.)
+    assert not w.monitoring and w.restore_pending and w.profile is runtime
+    assert runtime.amplifier.alpha == p.amplifier.alpha == 5
+    assert runtime.channel("ai_im").scale == p.channel("ai_im").scale == 200.
+    w.poll()
+    assert not w.restore_pending and w.profile is p and w.acquisition.settings_monitor is None
+
+
+def test_next_recording_keeps_configuration_snapshot(tmp_path):
+    snapshots = []
+    for n, (gain, frequency) in enumerate(((False, False), (True, False), (False, True), (True, True))):
+        p = profile(gain, frequency)
+        w = Workstation(p, tmp_path/str(n), tmp_path/"lib")
+        w.experiment.metadata["experiment"]["id"] = "TestExp"
+        w.start_monitoring()
+        try:
+            w.set_amplifier(alpha=5.)
+            w.record_options.mode = "timed"
+            w.record_options.duration_s = .04
+            w.start_recording()
+            session = w.recording.last_session
+            wait(lambda: session.status == "completed")
+            with RecordingFile(session.path) as f:
+                snapshots.append(f.json_prop("hardware_json")["amplifier"])
+                assert f.json_prop("metadata_json")["amplifier"]["alpha"] == 5.
+        finally:
+            w.shutdown()
+    assert snapshots == [default_profile().to_dict()["amplifier"]] * 4
+
+
+def test_missing_device_info_is_a_hardware_error():
+    b = ni_daq.NIDAQBackend(profile().acquisition_profile())
+    assert b.device_info is b.readback is None
+    with pytest.raises(ni_daq.HardwareError, match="Device information"):
+        b._readback()
+
+
+@pytest.mark.parametrize("has_ao", [True, False])
+def test_committed_readback_variants(driver, monkeypatch, has_ao):
+    p = profile()
+    p.backend = "nidaqmx"
+    if not has_ao:
+        p.outputs()[0].enabled = False
+    b = ni_daq.NIDAQBackend(p.acquisition_profile())
+    b.device_info = SimulatedDAQ.discover()[0]
+    b.device_info.serial = ""
+    check = b._readback
+
+    def preflight():
+        ai = b.ai_task
+        ai.timing.samp_clk_rate *= 1 + 1e-12
+        ai.timing.samp_clk_src = "/SimDev1/OnboardClock"
+        ai.timing.ai_conv_src = "/SimDev1/Internal"
+        ai.ai_channels["ai_vm"].ai_term_cfg.name = "PSEUDO_DIFF"
+        ai.ai_channels["ai_im"].ai_term_cfg.name = "NRSE"
+        ai.ai_channels["tg_gain"].ai_rng_low += 1e-12
+        if has_ao:
+            b.ao_task.timing.samp_clk_src = "ai/SampleClock"
+            b.ao_task.ao_channels["ao_cmd"].ao_max -= 1e-12
+        return check()
+
+    monkeypatch.setattr(b, "_readback", preflight)
+    b.start(np.zeros((int(has_ao), 12500)))
+    assert b.readback["terminals"][:2] == ["PseudoDifferential", "NRSE"]
+    assert b.readback["ai"] == "onboardclock" and b.readback["convert_source"] == "internal"
+    assert driver.count(("LDA_AI", "commit")) == 1
+    assert driver.count(("LDA_AO", "commit")) == int(has_ao)
+
+
+def test_max_simulated_never_confirms_loopback(tmp_path, driver, monkeypatch):
+    p = profile()
+    p.backend = "nidaqmx"
+    p.sync_verified = True
+    w = Workstation(p, tmp_path, tmp_path/"lib")
+    dev = SimulatedDAQ.discover()[0]
+    dev.serial = ""
+    monkeypatch.setattr(w, "discover", lambda: [dev])
+
+    def start(backend, profile, output, *, on_ready=None):
+        backend.start(np.zeros((1, 12500)))
+        assert on_ready is None
+        assert backend.readback["serial"] == ""
+
+    monkeypatch.setattr(w.acquisition, "start", start)
+    w.start_monitoring()
+    assert w.loopback_candidate is None
+    assert w.recording.extra_root["sync_status"] == w.settings_sync == "simulated"
+    w.stop_monitoring()

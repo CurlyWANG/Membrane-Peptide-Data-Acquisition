@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import logging
+from math import isclose
 import time
 
 import numpy as np
@@ -26,7 +27,7 @@ log = logging.getLogger(__name__)
 
 try:  # the driver is optional so the program also runs on machines without NI software
     import nidaqmx
-    from nidaqmx.constants import AcquisitionType, RegenerationMode, TerminalConfiguration
+    from nidaqmx.constants import AcquisitionType, RegenerationMode, TaskMode, TerminalConfiguration
     from nidaqmx.stream_readers import AnalogMultiChannelReader
     from nidaqmx.stream_writers import AnalogMultiChannelWriter
     _IMPORT_ERROR = None
@@ -68,6 +69,8 @@ class NIDAQBackend(DAQBackend):
         super().__init__(profile)
         self.ai_task = None
         self.ao_task = None
+        self.device_info = None
+        self.readback = None
         self._ao_written = 0
         dev = profile.device
         self.sync_method = (f"AO sample clock = /{dev}/ai/SampleClock; AO armed before AI start; "
@@ -122,29 +125,44 @@ class NIDAQBackend(DAQBackend):
     def _readback(self):
         """Fail closed before any task starts. Read resolved terminals, including Default."""
         dev, p = self.device_info, self.profile
+        if dev is None:
+            raise HardwareError("Device information required for expanded AI readback.")
+        self.ai_task.control(TaskMode.TASK_COMMIT)
+        if self.ao_task is not None:
+            self.ao_task.control(TaskMode.TASK_COMMIT)
+
+        def clock_source(source):
+            # Drivers may qualify local terminals with the device name.
+            return (source or "").lstrip("/").lower().removeprefix(p.device.lower() + "/")
+
+        def within_limit(value, limit):
+            return value <= limit or isclose(value, limit)
+
         timing = self.ai_task.timing
-        if not timing.ai_conv_src:
+        convert_source = clock_source(timing.ai_conv_src)
+        if not convert_source:
             raise HardwareError("Unknown conversion clock source.")
         rate, convert = timing.samp_clk_rate, timing.ai_conv_rate
         aggregate = rate * len(self.inputs)
-        if not dev.max_multi_rate or not (aggregate <= dev.max_multi_rate and
-                                         aggregate <= convert <= timing.ai_conv_max_rate < np.inf):
+        maximum = timing.ai_conv_max_rate
+        if not (dev.max_multi_rate and within_limit(aggregate, dev.max_multi_rate)
+                and within_limit(aggregate, convert) and within_limit(convert, maximum) and maximum < np.inf):
             raise HardwareError(f"Invalid AI rates: aggregate {aggregate}, conversion {convert}.")
-        if not dev.serial:
+        if not dev.simulated and (not dev.serial or dev.serial == "0"):
             raise HardwareError("Unknown device serial number.")
         result = dict(serial=dev.serial, product=dev.product, convert=convert,
-                      convert_source=timing.ai_conv_src, terminals=[])
+                      convert_source=convert_source, terminals=[])
         resolved = []
         for task, expected, kind in ((self.ai_task, self.inputs, "ai"), (self.ao_task, self.outputs, "ao")):
             if not expected:
                 continue
             clock = task.timing
-            source = clock.samp_clk_src
-            if clock.samp_clk_rate != p.sample_rate or not source:
+            source = clock_source(clock.samp_clk_src)
+            if not isclose(clock.samp_clk_rate, p.sample_rate) or not source:
                 raise HardwareError(f"{kind} clock or sample rate mismatch.")
-            if kind == "ai" and source.lower() != "onboardclock":
+            if kind == "ai" and source != "onboardclock":
                 raise HardwareError(f"Unexpected AI sample clock: {source}.")
-            if kind == "ao" and source.lstrip("/").lower() != f"{p.device}/ai/SampleClock".lower():
+            if kind == "ao" and source != "ai/sampleclock":
                 raise HardwareError("AO clock is not AI SampleClock.")
             result[kind] = source
             names = [c.id for c in expected]
@@ -154,13 +172,14 @@ class NIDAQBackend(DAQBackend):
                 ch = getattr(task, kind + "_channels")[c.id]
                 physical = ch.physical_channel.name.lstrip("/")
                 low, high = (ch.ai_rng_low, ch.ai_rng_high) if c.is_input else (
-                    ch.ao_dac_rng_low, ch.ao_dac_rng_high)
+                    ch.ao_min, ch.ao_max)
                 if (physical.lower() != f"{p.device}/{c.physical}".lower()
-                        or (low, high) != (-c.hw_range, c.hw_range)):
+                        or not isclose(low, -c.hw_range) or not isclose(high, c.hw_range)):
                     raise HardwareError(f"{c.name}: physical channel or range mismatch.")
                 if c.is_input:
                     term = {"DIFF": "Differential", "DIFFERENTIAL": "Differential",
-                            "NRSE": "NRSE", "RSE": "RSE"}.get(ch.ai_term_cfg.name)
+                            "PSEUDO_DIFF": "PseudoDifferential", "NRSE": "NRSE",
+                            "RSE": "RSE"}.get(ch.ai_term_cfg.name)
                     if not term or c.terminal not in ("Default", term):
                         raise HardwareError(f"{c.name}: unknown or mismatched terminal.")
                     result["terminals"].append(term)

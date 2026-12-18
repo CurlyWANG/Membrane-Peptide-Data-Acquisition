@@ -67,6 +67,7 @@ class Workstation:
 
         self.profile = profile or default_profile()
         self._manual = None
+        self.restore_pending = False
         self.loopback_candidate = None
         self.settings_sync = ""
         root = Path(data_root) if data_root else Path.home() / "LDA-Data" / "Simulated"
@@ -118,9 +119,10 @@ class Workstation:
             self.profile, self._manual = self._manual, None
             self.acquisition.settings_monitor = None
             self.settings_sync = ""
+        self.restore_pending = False
 
     def set_profile(self, profile: HardwareProfile) -> None:
-        if self.monitoring or self.acquisition.worker_alive:
+        if self.monitoring or self.acquisition.worker_alive or self.restore_pending:
             raise WorkstationError("Stop monitoring before changing the hardware configuration.")
         errs = profile.validate()
         if errs:
@@ -136,34 +138,32 @@ class Workstation:
         marker (with the new scales) in the active recording; raw DAQ volts in the file are
         unaffected, so earlier and later samples can each be rescaled correctly.
         """
-        amp = self.profile.amplifier
-        manual = self._manual
+        if self.restore_pending:
+            raise WorkstationError("Wait for monitoring cleanup before editing the amplifier.")
+        profile, manual = self.profile, self._manual
+        amp = profile.amplifier
         if manual is not None:
             locked = {"current_channel", "vmon_channel", "command_channel", "auto_scale"}
-            if any(c.id == "tg_gain" for c in self.profile.setting_inputs()):
-                locked.update(("alpha", "beta"))
             if changes.keys() & locked:
-                raise WorkstationError("Stop monitoring to change manual gain or wiring.")
+                raise WorkstationError("Stop monitoring to change amplifier wiring.")
             for k, v in changes.items():
                 setattr(manual.amplifier, k, v)
             manual.amplifier.apply_to(manual.channels)
         old = {k: getattr(amp, k) for k in changes}
         for k, v in changes.items():
             setattr(amp, k, v)
-        changed = amp.apply_to(self.profile.channels)
-        if self._manual is not None and self.simulated:
+        changed = amp.apply_to(profile.channels)
+        if manual is not None and profile.simulated:
             # The simulator generates signal volts using the manual channel scales.
             amp.apply_to(self.backend.profile.channels)
         diff = ", ".join(f"{k} {old[k]:g} → {changes[k]:g}" for k in changes if old[k] != changes[k])
         if diff:
-            scales = {c.id: c.scale for c in self.profile.channels}
+            scales = {c.id: c.scale for c in profile.channels}
             sample = self.acquisition.next_index if self.monitoring else None
-            self.recording.add_calibration(sample, {c.id: (c.scale, c.offset) for c in self.profile.channels},
+            self.recording.add_calibration(sample, {c.id: (c.scale, c.offset) for c in profile.channels},
                                            asdict(amp))
             self.recording.add_marker(sample, "amplifier_change", diff, {"scales": scales})
             self.add_event("Amplifier changed", diff, sample, internal=True)
-        if self._manual is not None:
-            self.recording.extra_root["hardware_json"] = self._hardware_json()
         return changed
 
     def discover(self):
@@ -175,7 +175,7 @@ class Workstation:
     def start_monitoring(self) -> None:
         if self.monitoring:
             return
-        if self.acquisition.worker_alive:
+        if self.acquisition.worker_alive or self.restore_pending:
             raise WorkstationError("Previous DAQ session is still stopping. Wait for hardware cleanup.")
         if self.acquisition.release_error:
             # Retry releasing the old task before touching the new session's configuration.
@@ -207,8 +207,11 @@ class Workstation:
         cls = backend_class(p.backend)
         expanded = p.acquisition_profile()
         self.backend = cls(expanded, model=self.sim_model) if p.simulated else cls(expanded)
-        try:
-            if expanded is not p:
+        if expanded is p:
+            # Preserve the base configuration path, including its original exceptions.
+            self._configure_monitoring(p)
+        else:
+            try:
                 from .telegraph import SettingsMonitor
                 self.loopback_candidate = None
                 self._manual = p
@@ -216,11 +219,13 @@ class Workstation:
                 self.acquisition.settings_monitor = SettingsMonitor(p, expanded)
                 self.backend.device_info = dev
                 self.settings_sync = "simulated" if self.device_simulated else "unverified"
-            self.output.configure(p)
-            self.recording.configure(p, self.acquisition, self._root_props())
-            self.protocols.configure(p)
-            self.last_error = ""
-            self.monitoring = True
+                self._configure_monitoring(p)
+            except Exception as exc:
+                self._restore_manual()
+                raise WorkstationError(str(exc)) from exc
+        self.last_error = ""
+        self.monitoring = True
+        try:
             if self._manual is not None and not self.device_simulated:
                 self.acquisition.start(self.backend, p, self.output, on_ready=self._check_loopback)
             else:
@@ -231,6 +236,11 @@ class Workstation:
             raise WorkstationError(str(exc)) from exc
         if self.monitoring:
             self.bus.publish("monitoring", True)
+
+    def _configure_monitoring(self, profile):
+        self.output.configure(profile)
+        self.recording.configure(profile, self.acquisition, self._root_props())
+        self.protocols.configure(profile)
 
     def _check_loopback(self):
         """After NI readback, before the first acquisition block or started notification."""
@@ -537,7 +547,10 @@ class Workstation:
         self.output.fault()
         self.protocols.fail(msg, payload["sample"])
         self.recording.force_finish("hardware error")
-        self._restore_manual()
+        # Only the UI thread may switch profiles. An in-flight manual edit
+        # must finish against the same pair of profiles it started with.
+        if self._manual is not None:
+            self.restore_pending = True
         self.monitoring = False
         self._deferred.append(("event", "Hardware error", msg, payload.get("sample")))
         self.bus.publish("monitoring", False)
@@ -663,6 +676,8 @@ class Workstation:
 
     def poll(self) -> None:
         """Housekeeping on the UI thread (~10 Hz). Nothing time-critical happens here."""
+        if self.restore_pending:
+            self._restore_manual()
         if self.last_error == STOP_PENDING and not self.acquisition.worker_alive:
             self.last_error = self.acquisition.cleanup_warning or self.acquisition.error or ""
             self.add_event("DAQ cleanup finished", self.last_error or "DAQ tasks released", internal=True)

@@ -315,7 +315,9 @@ class HardwareDialog(QDialog):
         p = self._collect()
         candidate = self.ws.loopback_candidate
         if checked and not (p.setting_inputs() and candidate and candidate["request"] == p.wiring()):
+            self.errors.setObjectName("errorText")
             self.errors.setText("Unverified. Run and stop monitoring with this wiring before confirming loopback.")
+            self._repolish()
             self.confirm.setChecked(False)
             return
         self._verified = candidate if checked else None
@@ -495,7 +497,9 @@ class HardwareDialog(QDialog):
         if p.setting_inputs() and not p.simulated:
             self.confirm.setChecked(bool(p.telegraph.verified))
             if not p.telegraph.verified and not errs:
+                self.errors.setObjectName("muted")
                 self.errors.setText("Expanded sync unverified. Confirm loopback after monitoring this configuration.")
+                self._repolish()
                 return True
         self.errors.setObjectName("errorText" if errs else "muted")
         self.errors.setText("\n".join(errs) if errs else ("Configuration is valid." if show_ok else ""))

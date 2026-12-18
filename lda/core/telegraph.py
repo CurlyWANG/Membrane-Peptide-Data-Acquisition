@@ -35,9 +35,9 @@ class Decoder:
         """Process constant candidate runs so ordinary blocks cost one state update."""
         if not len(volts):
             return
-        codes = np.rint(volts / self.step)
-        valid = (codes >= 1) & (codes <= len(self.values)) & np.isfinite(volts)
-        with np.errstate(invalid="ignore"):
+        with np.errstate(invalid="ignore", over="ignore"):
+            codes = np.rint(volts / self.step)
+            valid = (codes >= 1) & (codes <= len(self.values)) & np.isfinite(volts)
             valid &= np.abs(volts - codes * self.step) <= .10 + 1e-12
         valid &= (np.abs(volts) < self.limit) | (self.frequency & (codes == 5))
         codes[~valid] = 0
@@ -60,9 +60,12 @@ class Decoder:
             self.last_alarm = (deadline, "timeout")
             self.reading = Reading("fallback", reason="timeout")
         if value is not None and end >= confirm:
-            if self.cursor <= confirm:
+            # While rate-limited, returning to the same confirmed level
+            # must not postpone recovery. A timeout recovery still counts.
+            same_chatter = self.reading.reason == "chatter" and value == self.previous
+            if self.cursor <= confirm and not same_chatter:
                 self._expire(confirm)
-                if self.previous is not None and (value != self.previous or self.reading.status == "fallback"):
+                if self.previous is not None and (value != self.previous or self.reading.reason == "timeout"):
                     self.changes.append(confirm)
                 self.previous = value
                 if len(self.changes) > 5:
@@ -73,7 +76,7 @@ class Decoder:
                     self.reading = Reading("stable", value)
             if self.reading.reason == "chatter":
                 # Recover at the first free slot, even inside a long constant run.
-                free = self.changes[-5] + self.window
+                free = max(confirm, self.changes[-5] + self.window)
                 if free <= end:
                     self._expire(free)
                     self.changes.append(free)

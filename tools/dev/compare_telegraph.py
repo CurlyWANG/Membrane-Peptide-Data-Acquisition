@@ -16,6 +16,7 @@ import time
 import uuid
 
 BASE = "2f8f80b"
+CASES = ("legacy", "mapped", "reclosed", "same_ws", "auto_off")
 SCRIPT = Path(__file__).resolve()
 ROOT = SCRIPT.parents[2]
 
@@ -63,7 +64,7 @@ def generate(candidate, frozen):
         return read(self, timeout)
 
     SimulatedDAQ.read = tick
-    for case in ("legacy", "mapped", "reclosed"):
+    for case in CASES:
         for mode in ("paired", "uncalibrated", "async"):
             folder = Path(case, mode)
             folder.mkdir(parents=True)
@@ -72,10 +73,12 @@ def generate(candidate, frozen):
             p.save(folder/"resaved.json")
             p.backend, p.device = "simulated", "SimDev1"
             p.store_calibrated = mode == "paired"
+            if case == "auto_off":
+                p.amplifier.auto_scale = False
             p.save(folder/"profile.json")
             if candidate and case != "legacy":
                 from lda.hardware.config import TelegraphConfig, TelegraphLine
-                p.telegraph = TelegraphConfig(TelegraphLine(False, "ai2"), TelegraphLine(False, "ai3"))
+                p.telegraph = TelegraphConfig(TelegraphLine(case == "auto_off", "ai2"), TelegraphLine(False, "ai3"))
                 if case == "reclosed":
                     p.telegraph.frequency.enabled = True
                     clock = 0
@@ -91,6 +94,26 @@ def generate(candidate, frozen):
             clock = 0
             w = Workstation(p, folder/"data", Path("lib"))
             w.experiment.metadata["experiment"].update(id="TestExp", date="2027-01-15")
+            if case == "same_ws":
+                # Both sides monitor once. Only the candidate adds setting rows.
+                if candidate:
+                    p.telegraph.gain.enabled = p.telegraph.frequency.enabled = True
+                SimulatedDAQ._synthesize = synthesize
+
+                def first_block(block):
+                    assert block.end == 1000
+                    w.acquisition._stop.set()
+
+                w.acquisition.add_sink(first_block)
+                w.start_monitoring()
+                w.acquisition._thread.join(10)
+                assert w.sample_index == 1000 and len(w.backend.inputs) == (4 if candidate else 2)
+                w.stop_monitoring()
+                assert not w.acquisition.error and w.profile is p
+                w.acquisition.sinks.remove(first_block)
+                if candidate:
+                    p.telegraph.gain.enabled = p.telegraph.frequency.enabled = False
+                clock = 0
             w.recording.flush_seconds = 10 if mode == "paired" else .5
             ready, resume = threading.Event(), threading.Event()
             blocks = []
@@ -123,6 +146,7 @@ def generate(candidate, frozen):
 
             w.acquisition.add_sink(barrier)
             w.start_monitoring()
+            assert len(w.backend.inputs) == 2
             while True:
                 assert ready.wait(10), w.acquisition.error
                 ready.clear()
@@ -235,15 +259,20 @@ def compare():
         def outputs(label):
             return {p.relative_to(root/label): p for p in (root/label).glob("*/*/**/*")
                     if p.is_file() and p.suffix in {".npy", ".tdms", ".reads", ".tree", ".jsonl", ".html", ".json"}
-                    and p.parts[len(root.parts)+1] in ("legacy", "mapped", "reclosed")}
+                    and p.parts[len(root.parts)+1] in CASES}
 
         expected = outputs("old")
         for label in ("new", "replay"):
             actual = outputs(label)
             assert actual.keys() == expected.keys(), actual.keys() ^ expected.keys()
-            count = 0
+            count = controlled = asynchronous = 0
             for k, a in expected.items():
                 b = actual[k]
+                if k.suffix == ".tdms":
+                    if k.parts[1] == "async":
+                        asynchronous += 1
+                    else:
+                        controlled += 1
                 if a.read_bytes() == b.read_bytes():
                     count += k.suffix == ".tdms"
                     continue
@@ -270,7 +299,8 @@ def compare():
                     assert report(a) == report(b), k
                 else:
                     raise AssertionError(k)
-            print(BASE, label, count, "byte-identical TDMS (30 controlled, 15 asynchronous total);",
+            assert (controlled, asynchronous) == (len(CASES)*10, len(CASES)*5)
+            print(BASE, label, count, f"byte-identical TDMS ({controlled} controlled, {asynchronous} asynchronous total);",
                   len(expected), "artifacts checked")
 
 
