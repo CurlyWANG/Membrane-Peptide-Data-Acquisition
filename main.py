@@ -149,7 +149,7 @@ def main(argv=None) -> int:
             # exec() has now delivered deferred deletions from closeEvent.
             gc.collect()
     # A "started" line without this line means LDA was killed or crashed (see the hang log for stacks).
-    log.info("%s exited normally (code %s)", APP_NAME, code)
+    paths.shutdown_logging(exit_code=code)
     return code
 
 

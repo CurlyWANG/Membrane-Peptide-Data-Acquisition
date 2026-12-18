@@ -1,0 +1,197 @@
+"""Exercise the real root logging setup, isolated from pytest's capture handlers."""
+import io
+import logging
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from lda import paths
+from lda.hang_watchdog import HangWatchdog
+
+
+@pytest.fixture
+def console(tmp_path, monkeypatch):
+    root = logging.getLogger()
+    level = root.level
+    stream = io.StringIO()
+    monkeypatch.setenv("LDA_HOME", str(tmp_path))
+    try:
+        yield stream
+    finally:
+        paths.shutdown_logging()
+        root.setLevel(level)
+
+
+def test_matches_synchronous_logging_and_does_not_duplicate(tmp_path, console, monkeypatch):
+    root = logging.getLogger()
+    log = logging.getLogger("lda.test")
+    # Hold the timestamps fixed to compare the complete files byte for byte.
+    def fixed_record(*args, **kwargs):
+        record = logging.LogRecord(*args, **kwargs)
+        record.created, record.msecs = 1700000000.125, 125
+        return record
+
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    monkeypatch.setattr(logging, "_logRecordFactory", fixed_record)
+
+    def worker():
+        log.warning("Low AO buffer margin %.1f ms", 1.25)
+        try:
+            raise ValueError("中文错误")
+        except ValueError:
+            log.exception("采集 %s", "失败")
+            log.critical("Uncaught exception in thread %s", threading.current_thread().name,
+                         exc_info=sys.exc_info(), stack_info=True)
+
+    reference = tmp_path / "before.log"
+    for queued in (False, True):
+        if queued:
+            path = paths.setup_logging()
+            handlers = root.handlers[:]
+            threads = threading.enumerate()
+            assert paths.setup_logging(logging.DEBUG) == path
+            assert root.handlers == handlers and root.level == logging.DEBUG
+            assert threading.enumerate() == threads
+        else:
+            old = logging.FileHandler(reference, encoding="utf-8")
+            old.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(threadName)-12s %(name)s: %(message)s"))
+            root.addHandler(old)
+            root.setLevel(logging.DEBUG)
+        log.debug("开始 %d", 1)
+        thread = threading.Thread(target=worker, name="DAQ")
+        thread.start()
+        thread.join()
+        log.info("结束", stack_info=True)
+        if queued:
+            paths.shutdown_logging()
+        else:
+            root.removeHandler(old)
+            old.close()
+    assert path.read_bytes() == reference.read_bytes()
+    assert console.getvalue() == reference.read_text(encoding="utf-8")
+    assert console.getvalue().count("Traceback (most recent call last)") == 2
+
+
+def wait_for(read, text):
+    deadline = time.monotonic() + 2
+    while text not in read():
+        assert time.monotonic() < deadline, text
+        time.sleep(.01)
+
+
+def test_blocked_console_keeps_ui_acquisition_file_and_watchdog_live(tmp_path, console, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    write = console.write
+
+    def blocked(text):
+        entered.set()
+        release.wait(8)
+        return write(text)
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    monkeypatch.setattr(console, "write", blocked)
+    monkeypatch.setattr(paths, "_CONSOLE_LIMIT", 2)
+    path = paths.setup_logging()
+    log = logging.getLogger("lda")
+    try:
+        log.info("first")
+        assert entered.wait(1)
+        assert threading.current_thread() is threading.main_thread()
+        start = time.monotonic()
+        log.info("UI")
+        thread = threading.Thread(target=log.warning, args=("Low AO buffer margin",), name="DAQ")
+        thread.start()
+        thread.join(.5)
+        assert not thread.is_alive() and time.monotonic() - start < .5
+        for i in range(100):
+            log.info("overflow %d", i)
+        wait_for(lambda: path.read_text(encoding="utf-8"), "overflow 99")
+        hang = tmp_path / "hang.log"
+        with HangWatchdog(hang, lambda: "AI=501", timeout=.1):
+            wait_for(lambda: hang.read_text(encoding="utf-8"), "test_blocked_console_keeps_ui")
+            assert "AI=501" in hang.read_text()
+    finally:
+        release.set()
+    wait_for(console.getvalue, "Low AO buffer margin")
+    log.info("recovered")
+    paths.shutdown_logging(exit_code=0)
+    text = path.read_text(encoding="utf-8")
+    assert "UI" in text and "Low AO buffer margin" in text
+    assert text.count("overflow ") == 100
+    assert "Console dropped 100 log records (queue full), 0 unconfirmed" in text
+    assert text.endswith("LDA exited normally (code 0)\n")
+    assert "overflow" not in console.getvalue() and "recovered" in console.getvalue()
+
+
+def test_blocked_file_does_not_delay_console_and_drains_on_exit(console, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    emit = logging.FileHandler.emit
+
+    def blocked(handler, record):
+        entered.set()
+        release.wait(8)
+        emit(handler, record)
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    monkeypatch.setattr(logging.FileHandler, "emit", blocked)
+    path = paths.setup_logging()
+    log = logging.getLogger("lda")
+    try:
+        log.info("first")
+        assert entered.wait(1)
+        for i in range(500):
+            log.info("queued %d", i)
+        wait_for(console.getvalue, "queued 499")
+        assert path.stat().st_size == 0
+    finally:
+        release.set()
+    paths.shutdown_logging(exit_code=0)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert [line.split("lda: ")[1] for line in lines[1:-1]] == [f"queued {i}" for i in range(500)]
+    assert lines[-1].endswith("LDA exited normally (code 0)")
+
+
+@pytest.mark.parametrize("normal", [False, True])
+def test_process_exits_and_drains_file_with_unread_stderr_pipe(tmp_path, normal):
+    # Leave the pipe full through logging.shutdown and interpreter finalization.
+    script = """
+import logging, sys
+from lda import paths
+paths.setup_logging()
+log = logging.getLogger("lda")
+log.info("x" * 2000000)
+for i in range(2000):
+    log.info("message %d", i)
+if sys.argv[1] == "True":
+    paths.shutdown_logging(exit_code=0)
+else:
+    def uncaught(kind, exc, tb):
+        log.critical("Uncaught exception", exc_info=(kind, exc, tb))
+    sys.excepthook = uncaught
+    raise RuntimeError("boom")
+"""
+    with subprocess.Popen([sys.executable, "-c", script, str(normal)], stderr=subprocess.PIPE,
+                          cwd=Path(__file__).resolve().parents[1], env=dict(os.environ, LDA_HOME=str(tmp_path))) as proc:
+        try:
+            assert proc.wait(timeout=5) == (0 if normal else 1)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    path, = (tmp_path / "logs").glob("*.log")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert [line.split("lda: ")[1] for line in lines[1:2001]] == [f"message {i}" for i in range(2000)]
+    summary = lines[-1 - int(normal)].split("Console dropped ")[1]
+    assert int(summary.split()[0]) + int(summary.split(", ")[1].split()[0]) == 2002
+    if normal:
+        assert lines[-2][:23] <= lines[-1][:23]
+        assert lines[-1].endswith("LDA exited normally (code 0)")
+    else:
+        assert lines[-2] == "RuntimeError: boom"

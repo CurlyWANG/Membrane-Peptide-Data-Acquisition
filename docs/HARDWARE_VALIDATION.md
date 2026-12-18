@@ -184,3 +184,14 @@ Simulation mode never counts as validation of steps 3–10.
 1. 在 Windows 上确认 LDA 版本为 4.2.0-alpha.14。用 Data → Export experiment report 重新导出 018–020 及之后实验的报告，在“待核实”里搜索 `data_lost`，记录候选文件名。
 2. 逐个确认候选文件不是定时分段录制，并对照 `gaps_json` 和 `calibration_json`，确认写入缺口之后同一文件内还有增益变化。若没有候选文件或筛查后没有符合条件的文件，记录“无受影响文件”。另外留意“待核实”里状态为 `incomplete`（程序崩溃或断电未写完）且中途换过增益的文件：这类文件没有写入 `gaps_json`，若崩溃前发生过写入缺口，LDA 和 NPA 都无法扣除，切换点同样会偏后，且无法从文件补救；记录文件名即可。
 3. 对每个受影响文件，在 LDA 数据查看器与 NPA 中按相同通道和存储行号核对切换点前后的电流，预期两边一致。记录文件名、切换行和差异。以前用 LDA 数据查看器导出的相关 CSV 重新导出。
+
+<a id="alpha15-logging"></a>
+
+## 4.2.0-alpha.15 Windows 控制台阻塞验收
+
+只用仿真模式，不需要连接硬件。在 Windows 的传统命令提示符中进行，保留原控制台设置。
+
+1. 在程序目录运行 `.venv\Scripts\python.exe main.py --simulation`，确认显示 Simulation。开启 Monitor，确认曲线和采集计数持续更新。通过 Help → Open log folder 找到当天的 `lda-YYYYMMDD.log`，记下文件大小。
+2. 点击黑色控制台窗口并拖选文字，确认标题出现“选择”。若没有进入选择状态，记录终端类型，本次无法确认阻塞场景。
+3. 保持选择状态，最小化再恢复 LDA 窗口数次。确认界面可操作、曲线和采集计数继续更新，重新打开日志确认文件增长且出现新的 `Main window minimized` / `restored` 记录。
+4. 回到控制台按 Esc，确认标题恢复、控制台继续输出。停止 Monitor 并正常退出 LDA，确认回到命令提示符，日志文件最后一行包含 `LDA exited normally (code 0)`。
