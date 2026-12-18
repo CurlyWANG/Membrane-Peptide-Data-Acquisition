@@ -1,4 +1,5 @@
 """Step 1 is display only. Never open a hardware device."""
+from ast import literal_eval
 from dataclasses import replace
 import json
 from types import SimpleNamespace as NS
@@ -327,6 +328,80 @@ def test_extended_preflight(driver, bad, monkeypatch):
         b.start(np.zeros((1, 12500)))
         assert driver[-6:] == [("LDA_AI", "commit"), ("LDA_AO", "commit"), "scan", "scan", "LDA_AO", "LDA_AI"]
         assert b.readback["terminals"] == ["Differential"]*4
+
+
+@pytest.mark.parametrize("source, accepted", [
+    ("ai/SampleClockTimebase", True), ("/dEv1/AI/sampleCLOCKtimeBASE", True),
+    ("/Dev1/PFI0", False), ("/Dev1/ao/SampleClock", False), ("/Other/ai/SampleClockTimebase", False),
+])
+def test_sample_clock_readback(driver, monkeypatch, caplog, source, accepted):
+    p = profile()
+    p.device = "Dev1"
+    b = ni_daq.NIDAQBackend(p.acquisition_profile())
+    b.device_info = SimulatedDAQ.discover()[0]
+    check = b._readback
+    caplog.set_level("INFO", logger=ni_daq.__name__)
+
+    def preflight():
+        b.ai_task.timing.samp_clk_src = source
+        return check()
+
+    monkeypatch.setattr(b, "_readback", preflight)
+    if not accepted:
+        with pytest.raises(ni_daq.HardwareError, match="Unexpected AI sample clock"):
+            b.start(np.zeros((1, 12500)))
+        assert "LDA_AI" not in driver and "LDA_AO" not in driver
+    else:
+        b.start(np.zeros((1, 12500)))
+        assert driver[-2:] == ["LDA_AO", "LDA_AI"]
+        assert b.readback["ai"] == "ai/sampleclocktimebase"
+    prefix = "NI-DAQmx readback: "
+    line, = [m for m in caplog.messages if m.startswith(prefix)]
+    assert len(line.splitlines()) == 1
+    data = literal_eval(line.removeprefix(prefix))
+    assert (data["convert_source"], data["convert"], data["max_convert"]) == ("Internal", 400000, 500000)
+    ai, ao = data["ai"], data["ao"]
+    assert (ai["source"], ao["source"]) == (source, "/Dev1/ai/SampleClock")
+    assert ai["rate"] == ao["rate"] == 50000
+    assert ai["scan"] == ai["read_order"] == ["ai_vm", "ai_im", "tg_gain", "tg_frequency"]
+    for i, key in enumerate(ai["scan"]):
+        assert ai["channels"][key] == dict(physical=f"Dev1/ai{i}", low=-10, high=10, terminal="DIFF")
+    assert ao["scan"] == ["ao_cmd"]
+    assert ao["channels"]["ao_cmd"] == dict(physical="Dev1/ao0", low=-10, high=10)
+
+
+def test_combined_readback_errors(driver, monkeypatch):
+    p = profile()
+    p.telegraph.gain = TelegraphLine(True, "ai8", "RSE")
+    b = ni_daq.NIDAQBackend(p.acquisition_profile())
+    b.device_info = SimulatedDAQ.discover()[0]
+    b.device_info.simulated = False
+    b.device_info.serial = "0"
+    check = b._readback
+
+    def preflight():
+        ai = b.ai_task
+        ai.timing.ai_conv_src = ""
+        del ai.timing.ai_conv_rate
+        ai.timing.samp_clk_src = "/SimDev1/PFI0"
+        ai.in_stream.channels_to_read.channel_names.reverse()
+        ai.ai_channels["ai_vm"].physical_channel.name = "SimDev1/ai7"
+        ai.ai_channels["ai_vm"].ai_rng_high = 5
+        ai.ai_channels["tg_frequency"].ai_term_cfg.name = "NRSE"
+        b.ao_task.timing.samp_clk_rate -= 1
+        b.ao_task.timing.samp_clk_src = "PFI1"
+        b.ao_task.ao_channels["ao_cmd"].ao_min = -5
+        return check()
+
+    monkeypatch.setattr(b, "_readback", preflight)
+    with pytest.raises(ni_daq.HardwareError) as exc:
+        b.start(np.zeros((1, 12500)))
+    for issue in ("conversion clock source", "ai_conv_rate", "Invalid AI rates", "serial number",
+                  "Unexpected AI sample clock", "scan order", "physical channel", "range mismatch (",
+                  "mismatched terminal", "ao sample rate", "AO clock", "differential ai0 uses ai8"):
+        assert issue in str(exc.value)
+    assert str(exc.value).count("range mismatch") == 2
+    assert "LDA_AI" not in driver and "LDA_AO" not in driver
 
 
 def test_ui_and_ao_rows(stepped_ws, tmp_path):

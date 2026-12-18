@@ -126,6 +126,7 @@ class NIDAQBackend(DAQBackend):
         """Fail closed before any task starts. Read resolved terminals, including Default."""
         dev, p = self.device_info, self.profile
         if dev is None:
+            log.warning("NI-DAQmx readback unavailable: missing device information.")
             raise HardwareError("Device information required for expanded AI readback.")
         self.ai_task.control(TaskMode.TASK_COMMIT)
         if self.ao_task is not None:
@@ -138,55 +139,89 @@ class NIDAQBackend(DAQBackend):
         def within_limit(value, limit):
             return value <= limit or isclose(value, limit)
 
+        errors = []
+
+        def read(label, getter):
+            # A missing DAQmx property must block startup without hiding the rest.
+            try:
+                return getter()
+            except Exception as exc:
+                errors.append(f"{label} read failed: {exc}")
+                return None
+
         timing = self.ai_task.timing
-        convert_source = clock_source(timing.ai_conv_src)
+        raw_convert_source = read("ai_conv_src", lambda: timing.ai_conv_src)
+        convert_source = clock_source(raw_convert_source)
         if not convert_source:
-            raise HardwareError("Unknown conversion clock source.")
-        rate, convert = timing.samp_clk_rate, timing.ai_conv_rate
-        aggregate = rate * len(self.inputs)
-        maximum = timing.ai_conv_max_rate
-        if not (dev.max_multi_rate and within_limit(aggregate, dev.max_multi_rate)
+            errors.append("Unknown conversion clock source.")
+        rate = read("AI sample rate", lambda: timing.samp_clk_rate)
+        convert = read("ai_conv_rate", lambda: timing.ai_conv_rate)
+        maximum = read("ai_conv_max_rate", lambda: timing.ai_conv_max_rate)
+        aggregate = rate * len(self.inputs) if rate is not None else None
+        rates_known = None not in (aggregate, convert, maximum)
+        if not (rates_known and dev.max_multi_rate and within_limit(aggregate, dev.max_multi_rate)
                 and within_limit(aggregate, convert) and within_limit(convert, maximum) and maximum < np.inf):
-            raise HardwareError(f"Invalid AI rates: aggregate {aggregate}, conversion {convert}.")
+            errors.append(f"Invalid AI rates: aggregate {aggregate}, conversion {convert}, "
+                          f"max conversion {maximum}, max multi {dev.max_multi_rate}.")
         if not dev.simulated and (not dev.serial or dev.serial == "0"):
-            raise HardwareError("Unknown device serial number.")
+            errors.append("Unknown device serial number.")
         result = dict(serial=dev.serial, product=dev.product, convert=convert,
                       convert_source=convert_source, terminals=[])
+        diagnostic = dict(serial=dev.serial, product=dev.product, convert_source=raw_convert_source,
+                          convert=convert, max_convert=maximum, aggregate=aggregate, max_multi=dev.max_multi_rate)
         resolved = []
         for task, expected, kind in ((self.ai_task, self.inputs, "ai"), (self.ao_task, self.outputs, "ao")):
             if not expected:
                 continue
-            clock = task.timing
-            source = clock_source(clock.samp_clk_src)
-            if not isclose(clock.samp_clk_rate, p.sample_rate) or not source:
-                raise HardwareError(f"{kind} clock or sample rate mismatch.")
-            if kind == "ai" and source != "onboardclock":
-                raise HardwareError(f"Unexpected AI sample clock: {source}.")
+            raw_source = read(f"{kind} clock", lambda: task.timing.samp_clk_src)
+            source = clock_source(raw_source)
+            sample_rate = rate if kind == "ai" else read("AO sample rate", lambda: task.timing.samp_clk_rate)
+            if sample_rate is None or not isclose(sample_rate, p.sample_rate):
+                errors.append(f"{kind} sample rate mismatch: {sample_rate}.")
+            # 12-18 PCI-6281: TASK_COMMIT returned ai/SampleClockTimebase for the default AI clock.
+            if kind == "ai" and source not in ("onboardclock", "ai/sampleclocktimebase"):
+                errors.append(f"Unexpected AI sample clock: {source}.")
             if kind == "ao" and source != "ai/sampleclock":
-                raise HardwareError("AO clock is not AI SampleClock.")
+                errors.append(f"AO clock is not AI SampleClock: {source}.")
             result[kind] = source
             names = [c.id for c in expected]
-            if task.channel_names != names or (kind == "ai" and task.in_stream.channels_to_read.channel_names != names):
-                raise HardwareError(f"{kind} scan order mismatch.")
+            scan = read(f"{kind} scan", lambda: task.channel_names)
+            details = dict(source=raw_source, rate=sample_rate, scan=scan, channels={})
+            diagnostic[kind] = details
+            if scan != names:
+                errors.append(f"{kind} scan order mismatch.")
+            if kind == "ai":
+                details["read_order"] = read("AI read order", lambda: task.in_stream.channels_to_read.channel_names)
+                if details["read_order"] != names:
+                    errors.append("ai stream scan order mismatch.")
             for c in expected:
-                ch = getattr(task, kind + "_channels")[c.id]
-                physical = ch.physical_channel.name.lstrip("/")
-                low, high = (ch.ai_rng_low, ch.ai_rng_high) if c.is_input else (
-                    ch.ao_min, ch.ao_max)
-                if (physical.lower() != f"{p.device}/{c.physical}".lower()
-                        or not isclose(low, -c.hw_range) or not isclose(high, c.hw_range)):
-                    raise HardwareError(f"{c.name}: physical channel or range mismatch.")
+                ch = read(c.id, lambda: getattr(task, kind + "_channels")[c.id])
+                if ch is None:
+                    errors.append(f"{c.name}: missing channel.")
+                    details["channels"][c.id] = None
+                    continue
+                physical = read(f"{c.id} physical", lambda: ch.physical_channel.name)
+                low = read(f"{c.id} low", lambda: ch.ai_rng_low if c.is_input else ch.ao_min)
+                high = read(f"{c.id} high", lambda: ch.ai_rng_high if c.is_input else ch.ao_max)
+                values = dict(physical=physical, low=low, high=high)
+                details["channels"][c.id] = values
+                if (physical or "").lstrip("/").lower() != f"{p.device}/{c.physical}".lower():
+                    errors.append(f"{c.name}: physical channel mismatch ({physical}).")
+                if low is None or high is None or not isclose(low, -c.hw_range) or not isclose(high, c.hw_range):
+                    errors.append(f"{c.name}: range mismatch ({low}, {high}).")
                 if c.is_input:
+                    values["terminal"] = read(f"{c.id} terminal", lambda: ch.ai_term_cfg.name)
                     term = {"DIFF": "Differential", "DIFFERENTIAL": "Differential",
                             "PSEUDO_DIFF": "PseudoDifferential", "NRSE": "NRSE",
-                            "RSE": "RSE"}.get(ch.ai_term_cfg.name)
+                            "RSE": "RSE"}.get(values["terminal"])
                     if not term or c.terminal not in ("Default", term):
-                        raise HardwareError(f"{c.name}: unknown or mismatched terminal.")
+                        errors.append(f"{c.name}: unknown or mismatched terminal ({values['terminal']}).")
                     result["terminals"].append(term)
                     resolved.append(replace(c, terminal=term))
-        conflicts = p._diff_conflicts(resolved)
-        if conflicts:
-            raise HardwareError(" ".join(conflicts))
+        errors.extend(p._diff_conflicts(resolved))
+        log.info("NI-DAQmx readback: %s", diagnostic)
+        if errors:
+            raise HardwareError(" ".join(errors))
         return result
 
     def start(self, initial_ao: np.ndarray) -> None:
