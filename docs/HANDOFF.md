@@ -39,7 +39,7 @@
 
 ## 待用户决定
 
-- 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（membrane.method、lipid.solutions、Size 隐藏、“无”的约定；Metadata changed 事件另加完整字段数组 fields，不截断，description 保持原样，Notebook 12-17 要求）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“Pipette 文件夹 + 文件名编号”，后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，建议等 alpha.10 诊断日志回来。
+- 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（membrane.method、lipid.solutions、Size 隐藏、“无”的约定；Metadata changed 事件另加完整字段数组 fields，不截断，description 保持原样，Notebook 12-17 要求；一键导出可用性两条（12-18 真机反馈）：目标列表上方说明“一个目标就是一个备份位置，数据和照片都放进去”，选中名为 Data/Data-Media 的文件夹或预览出现 Data\Data、Data-Media\Data-Media 时提示改选上一层，两个目标同盘时提示；Export experiments 对话框 Targets 为空时在该区写明“先勾选上面的实验”，“Report missing — generate or continue”改成直白说法）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“Pipette 文件夹 + 文件名编号”，后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，建议等 alpha.10 诊断日志回来。
 - Axopatch telegraph：用户已定 Gain、Frequency 两路各自可选，13–19 人日，方案见 [AXOPATCH_TELEGRAPH_PLAN](AXOPATCH_TELEGRAPH_PLAN.md) 开头的最小改动版；1 秒内跳档超过 5 次按断线处理；下拉电阻待现场开路测试后由用户定。第一步已在 Mac 仿真上开工（分支 CurlyWANG/telegraph-第一步，不合进 main），做完先报 Director，第二步待定。顺序：日志引出的修补 → B、C → telegraph 合并；实验室验收等 alpha.6–14 通过且 alpha.10 日志有结论。
 
 - RD-S-605 后续建议：写入前检查 Command 的 NaN，提供只读 TDMS 完整性检查工具，在 [DATA_FORMAT](DATA_FORMAT.md) 补充如何核查 NaN 与已标记缺失区间是否一致。
