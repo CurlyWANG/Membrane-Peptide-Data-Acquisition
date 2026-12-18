@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import atexit
+from contextlib import suppress
 import datetime as _dt
 import logging
 from logging.handlers import QueueHandler, QueueListener
@@ -64,14 +65,15 @@ _logging_lock = threading.Lock()
 class _ConsoleListener(QueueListener):
     """Best effort only. Never give logging.shutdown a blocked StreamHandler lock."""
 
-    def __init__(self):
+    def __init__(self, file_queue):
+        self.file_queue = file_queue
         # Reserve one slot for the stop sentinel even under sustained overload.
         super().__init__(queue.Queue(_CONSOLE_LIMIT + 1))
         self.formatter = logging.Formatter(_LOG_FORMAT)
-        self.submitted = self.dropped = self.written = 0
+        self.submitted = self.dropped = self.written = self.reported = 0
         self.lock = threading.Lock()
         self.stopping = False
-        self.stream = sys.stderr
+        self.stream = None if getattr(sys.stderr, "closed", False) else sys.stderr
 
     def _monitor(self):
         if self.stream is not None and self.stream is sys.__stderr__:
@@ -79,7 +81,7 @@ class _ConsoleListener(QueueListener):
             # buffer so a stuck console write cannot hold that buffer's lock.
             try:
                 stream = open(self.stream.fileno(), "w", closefd=False, encoding=self.stream.encoding,
-                              errors=self.stream.errors)
+                              errors="backslashreplace")
             except (OSError, ValueError):
                 self.stream = None
             else:
@@ -90,7 +92,7 @@ class _ConsoleListener(QueueListener):
 
     def submit(self, record):
         with self.lock:
-            if self.stopping:
+            if self.stopping or self.stream is None:
                 return
             self.submitted += 1
             if self.queue.qsize() < _CONSOLE_LIMIT:
@@ -104,65 +106,99 @@ class _ConsoleListener(QueueListener):
         try:
             self.stream.write(self.formatter.format(record) + "\n")
             self.stream.flush()
-        except (OSError, ValueError):
+        except OSError:
             self.stream = None
+        except ValueError:
+            # UnicodeEncodeError also derives from ValueError. A single
+            # unencodable message does not mean the stream has failed.
+            if getattr(self.stream, "closed", False):
+                self.stream = None
+            else:
+                with self.lock:
+                    self.dropped += 1
         else:
-            self.written += 1
+            with self.lock:
+                self.written += 1
+                if self.file_queue is not None and self.dropped > self.reported:
+                    self.file_queue.put(logging.LogRecord(
+                        "lda", logging.WARNING, __file__, 0,
+                        "Console recovered after dropping %d log records", (self.dropped - self.reported,), None))
+                    self.reported = self.dropped
 
     def finish(self):
         with self.lock:
             self.stopping = True
             self.enqueue_sentinel()
         self._thread.join(_CONSOLE_TIMEOUT)
-        return self.dropped, self.submitted - self.dropped - self.written
+        with self.lock:
+            # A blocked write may still return after the file listener exits.
+            self.file_queue = None
+            pending = self.submitted - self.dropped - self.written if self.stream is not None else 0
+            return self.dropped, pending
 
 
 class _LogFile(logging.FileHandler):
-    def __init__(self, path, console):
-        super().__init__(path, encoding="utf-8")
+    def __init__(self, path, console=None):
+        # The file-only handler installed at shutdown opens only on a late log.
+        super().__init__(path, encoding="utf-8", delay=console is None)
+        self.setFormatter(logging.Formatter(_LOG_FORMAT))
         self.console = console
+
+    def emit(self, record):
+        try:
+            super().emit(record)
+        except OSError:
+            # Opening a delayed FileHandler can fail outside StreamHandler.emit.
+            self.handleError(record)
 
     def handleError(self, record):
         # The default error path writes synchronously to the same stderr
         # that may already be blocked, preventing the file listener exiting.
-        self.console.submit(logging.LogRecord("lda", logging.ERROR, __file__, 0,
-                                              "Could not write log file %s", (self.baseFilename,), sys.exc_info()))
+        if self.console is not None:
+            self.console.submit(logging.LogRecord("lda", logging.ERROR, __file__, 0,
+                                                  "Could not write log file %s", (self.baseFilename,), sys.exc_info()))
 
 
 class _LogQueue(QueueHandler):
     def __init__(self, path):
         super().__init__(queue.SimpleQueue())
-        self.console = _ConsoleListener()
+        self.console = _ConsoleListener(self.queue)
         self.file = _LogFile(path, self.console)
-        self.file.setFormatter(logging.Formatter(_LOG_FORMAT))
         self.writer = QueueListener(self.queue, self.file)
-        self.stopping = False
+        self.deferred = None
+        self.late_file = None
         self.writer.start()
+        self.writer._thread.name = "Log file"
         self.console.start()
+        self.console._thread.name = "Log console"
 
     def enqueue(self, record):
         # QueueHandler.prepare freezes the message (including exception and
         # stack text) once. Only listeners add the timestamp and thread prefix.
-        if self.stopping:
-            return
-        super().enqueue(record)
-        self.console.submit(record)
+        if self.late_file is not None:
+            # A producer may have selected this handler just before handover.
+            self.late_file.handle(record)
+        elif self.deferred is not None:
+            self.deferred.append(record)
+        else:
+            super().enqueue(record)
+            self.console.submit(record)
 
     def handleError(self, record):
         # Handler.handleError writes to stderr on the caller's thread.
         self.enqueue(logging.LogRecord(record.name, logging.ERROR, record.pathname, record.lineno,
-                                       "Could not format log message", (), sys.exc_info()))
+                                       "Could not format log message at %s:%d: msg=%r args=%r",
+                                       (record.pathname, record.lineno, record.msg, record.args), sys.exc_info()))
 
     def finish(self, exit_code):
-        # Ignore late calls that already selected this handler before removal.
+        # Keep producers off the console while it drains. Buffer concurrent
+        # records until the exit marker is on disk, without blocking callers.
         self.acquire()
         try:
-            self.stopping = True
+            self.deferred = []
             # Timestamp the shutdown summary before the final marker. Its
             # counts are only known after the bounded wait for the console.
-            summary = logging.LogRecord("lda", logging.WARNING, __file__, 0,
-                                        "Console dropped %d log records (queue full), %d unconfirmed at shutdown",
-                                        (), None)
+            summary = logging.LogRecord("lda", logging.WARNING, __file__, 0, "", (), None)
             final = None
             if exit_code is not None:
                 final = logging.LogRecord("lda", logging.INFO, __file__, 0, "%s exited normally (code %s)",
@@ -171,24 +207,47 @@ class _LogQueue(QueueHandler):
         finally:
             self.release()
         dropped, pending = self.console.finish()
-        if dropped or pending:
-            summary.args = (dropped, pending)
+        counts = []
+        if dropped:
+            counts.append(f"dropped {dropped} log record" + ("s" if dropped != 1 else ""))
+        if pending:
+            counts.append(f"{pending} unconfirmed at shutdown")
+        if counts:
+            summary.msg = "Console " + ", ".join(counts)
             self.queue.put(summary)
         if final is not None:
             self.queue.put(final)
         self.writer.stop()
-        self.file.close()
-        self.close()
+        with suppress(OSError, ValueError):
+            self.file.close()
+
+    def hand_over(self, root):
+        self.acquire()
+        try:
+            self.late_file = _LogFile(self.file.baseFilename)
+            for record in self.deferred:
+                self.late_file.handle(record)
+            self.deferred.clear()
+            # Swap in place: add/remove would briefly duplicate records or
+            # leave a gap in which logging.lastResort writes to stderr.
+            root.handlers[root.handlers.index(self)] = self.late_file
+        finally:
+            self.release()
+            self.close()
 
 
 def shutdown_logging(exit_code: int | None = None) -> None:
     with _logging_lock:
         root = logging.getLogger()
-        for handler in root.handlers[:]:
-            if isinstance(handler, _LogQueue):
-                handler.finish(exit_code)
-                root.removeHandler(handler)
-        atexit.unregister(shutdown_logging)
+        try:
+            for handler in root.handlers[:]:
+                if isinstance(handler, _LogQueue):
+                    try:
+                        handler.finish(exit_code)
+                    finally:
+                        handler.hand_over(root)
+        finally:
+            atexit.unregister(shutdown_logging)
 
 
 def setup_logging(level: int = logging.INFO) -> Path:
@@ -196,7 +255,14 @@ def setup_logging(level: int = logging.INFO) -> Path:
     root = logging.getLogger()
     with _logging_lock:
         if not any(isinstance(h, _LogQueue) for h in root.handlers):
-            root.addHandler(_LogQueue(log_path))
+            handler = _LogQueue(log_path)
+            late = next((h for h in root.handlers if isinstance(h, _LogFile)), None)
+            if late is None:
+                root.addHandler(handler)
+            else:
+                root.handlers[root.handlers.index(late)] = handler
+                with suppress(OSError, ValueError):
+                    late.close()
             # Also drain uncaught exceptions logged by sys.excepthook.
             atexit.register(shutdown_logging)
         root.setLevel(level)

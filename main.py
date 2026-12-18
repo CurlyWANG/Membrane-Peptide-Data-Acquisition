@@ -148,7 +148,8 @@ def main(argv=None) -> int:
             win.dispose_microscope()
             # exec() has now delivered deferred deletions from closeEvent.
             gc.collect()
-    # A "started" line without this line means LDA was killed or crashed (see the hang log for stacks).
+    # Mark a normal return and drain the queued log. A missing marker alone
+    # cannot identify the cause of an interruption. Check the hang log for stacks.
     paths.shutdown_logging(exit_code=code)
     return code
 

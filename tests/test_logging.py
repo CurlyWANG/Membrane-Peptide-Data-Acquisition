@@ -120,12 +120,13 @@ def test_blocked_console_keeps_ui_acquisition_file_and_watchdog_live(tmp_path, c
     finally:
         release.set()
     wait_for(console.getvalue, "Low AO buffer margin")
+    wait_for(lambda: path.read_text(encoding="utf-8"), "Console recovered after dropping 100 log records")
     log.info("recovered")
     paths.shutdown_logging(exit_code=0)
     text = path.read_text(encoding="utf-8")
     assert "UI" in text and "Low AO buffer margin" in text
     assert text.count("overflow ") == 100
-    assert "Console dropped 100 log records (queue full), 0 unconfirmed" in text
+    assert "Console dropped 100 log records" in text and "unconfirmed" not in text
     assert text.endswith("LDA exited normally (code 0)\n")
     assert "overflow" not in console.getvalue() and "recovered" in console.getvalue()
 
@@ -195,3 +196,105 @@ else:
         assert lines[-1].endswith("LDA exited normally (code 0)")
     else:
         assert lines[-2] == "RuntimeError: boom"
+
+
+@pytest.mark.parametrize("error", [UnicodeEncodeError("ascii", "测", 0, 1, "non-ASCII"), ValueError("bad record")])
+def test_console_bad_record_does_not_disable_later_output(console, monkeypatch, error):
+    write = console.write
+
+    def reject_one(text):
+        if "测试" in text:
+            raise error
+        return write(text)
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    monkeypatch.setattr(console, "write", reject_one)
+    path = paths.setup_logging()
+    logging.info("测试")
+    logging.info("still working")
+    paths.shutdown_logging(exit_code=0)
+    assert "still working" in console.getvalue()
+    text = path.read_text(encoding="utf-8")
+    assert "测试" in text and "unconfirmed" not in text
+    assert "dropped 1 log record" in text
+
+
+@pytest.mark.parametrize("unavailable", ["missing", "closed", "broken"])
+def test_unavailable_console_does_not_count_pending(console, monkeypatch, unavailable):
+    def fail(text):
+        raise OSError("disconnected")
+
+    if unavailable == "broken":
+        monkeypatch.setattr(console, "write", fail)
+    elif unavailable == "closed":
+        console.close()
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(sys, "stderr", None if unavailable == "missing" else console)
+    path = paths.setup_logging()
+    logging.info("one")
+    logging.info("two")
+    paths.shutdown_logging(exit_code=0)
+    text = path.read_text(encoding="utf-8")
+    assert "one" in text and "two" in text
+    assert "unconfirmed" not in text and "dropped" not in text
+
+
+def test_shutdown_keeps_late_records_even_if_file_close_fails(console, monkeypatch):
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    path = paths.setup_logging()
+    handler, = root.handlers
+    close = handler.file.close
+    removed = []
+    unregister = paths.atexit.unregister
+
+    def track_unregister(callback):
+        removed.append(callback)
+        unregister(callback)
+
+    def worker(when):
+        log = logging.getLogger("lda.shutdown")
+        log.warning("warning %s", when)
+        log.info("info %s", when)
+
+    def run_worker(when):
+        thread = threading.Thread(target=worker, args=(when,))
+        thread.start()
+        thread.join(2)
+        assert not thread.is_alive()
+
+    def broken_close():
+        run_worker("during")
+        close()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(paths.atexit, "unregister", track_unregister)
+    with monkeypatch.context() as patch:
+        patch.setattr(handler.file, "close", broken_close)
+        paths.shutdown_logging(exit_code=0)
+    assert handler not in root.handlers and paths.shutdown_logging in removed
+    run_worker("after")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[0].endswith("LDA exited normally (code 0)")
+    assert [line.split("lda.shutdown: ")[1] for line in lines[1:]] == [
+        "warning during", "info during", "warning after", "info after"]
+    assert "during" not in console.getvalue() and "after" not in console.getvalue()
+    paths.setup_logging()
+    logging.info("restart")
+    paths.shutdown_logging()
+    assert path.read_text(encoding="utf-8").count("restart") == 1
+
+
+def test_malformed_message_reports_caller_and_arguments(console, monkeypatch):
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    path = paths.setup_logging()
+    assert {"Log file", "Log console"} <= {thread.name for thread in threading.enumerate()}
+    line = sys._getframe().f_lineno + 1
+    logging.info("value=%d", "bad")
+    paths.shutdown_logging()
+    error = path.read_text(encoding="utf-8").splitlines()[0]
+    assert "ERROR" in error and "value=%d" in error and "('bad',)" in error
+    assert f"{__file__}:{line}" in error
