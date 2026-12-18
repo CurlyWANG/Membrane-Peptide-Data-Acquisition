@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 
-BASE = "2f8f80b"
+BASE = "2ff7305"
 CASES = ("legacy", "mapped", "reclosed", "same_ws", "auto_off")
 SCRIPT = Path(__file__).resolve()
 ROOT = SCRIPT.parents[2]
