@@ -7,8 +7,9 @@ import time
 
 from .frames import Ring, SLOTS
 from .guard import Guard
-from .protocol import Command, Heartbeat
+from .protocol import Command, Heartbeat, Reply
 from .worker import run
+from .worker_log import channel
 
 _spawn_lock = threading.Lock()
 
@@ -31,6 +32,7 @@ class DirectCameraClient:
         self.diagnostics = diagnostics
         self.fault = fault
         self.state = "closed"
+        self.live_summary = None
         self.last_error = ""
         self.event_errors = 0
         self.first_event_error = ""
@@ -68,7 +70,7 @@ class DirectCameraClient:
             self._mark("request_to_connect")
             self._aborted.clear()
             self.last_error = ""
-            self.failed_live_stats = None
+            self.failed_live_stats = self.live_summary = None
             self.event_errors = 0
             self.first_event_error = ""
             self.cleanup_report = {}
@@ -88,8 +90,9 @@ class DirectCameraClient:
                 locks = [context.Lock() for _ in range(SLOTS)]
                 self._ring = Ring(locks)
                 self._pipe, child = context.Pipe()
+                logs = channel(self.backend)
                 process = context.Process(target=run, daemon=True, args=(
-                    child, self._ring.memory.name, locks, self.backend, self.fault, self.diagnostics))
+                    child, self._ring.memory.name, locks, self.backend, self.fault, self.diagnostics, logs))
                 try:
                     with _spawn_lock:
                         previous = os.environ.get("PYTHONUTF8")
@@ -107,6 +110,8 @@ class DirectCameraClient:
                                 os.environ["PYTHONUTF8"] = previous
                 finally:
                     child.close()
+                    if logs is not None:
+                        logs.close()
                 self._mark("process_start")
                 info = self._call("connect")
                 self._mark("ready_to_connected")
@@ -153,6 +158,16 @@ class DirectCameraClient:
                 self.first_event_error = message.first_event_error
         if isinstance(message, Heartbeat) and message.live_stats is not None:
             self.failed_live_stats = message.live_stats
+        if message.live_summary is not None:
+            self.live_summary = message.live_summary
+        if isinstance(message, Reply) and message.original is not None:
+            fmt, size, fmt_text, size_text = message.original
+            info = message.result
+            fields = ("mode", "exposure_display", "exposure_raw", "gain", "gain_display")
+            logging.getLogger(__name__).info(
+                "Camera original Format=%s (%s) Resolution=%s (%s) mode=%s "
+                "exposure=%s (raw=%s) gain=%s (%s)", fmt, fmt_text, size, size_text,
+                *(info[k] if info.get(k) is not None else "unavailable" for k in fields))
         if message.error and message.state == "error":
             raise RuntimeError(message.error)
         return message
@@ -245,6 +260,7 @@ class DirectCameraClient:
             if self.state != "live":
                 if self._timing_open:
                     self._mark("connected_to_start")
+                self.live_summary = None
                 self._call("start")
 
     def stop_live(self):

@@ -20,6 +20,8 @@ class Reply:
     result: object = None
     error: str = ""
     timing: dict | None = None
+    live_summary: dict | None = None
+    original: tuple | None = None
 
 
 @dataclass
@@ -30,3 +32,4 @@ class Heartbeat:
     first_event_error: str = ""
     live_stats: dict | None = None
     timing: dict | None = None
+    live_summary: dict | None = None

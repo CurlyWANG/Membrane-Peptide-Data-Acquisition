@@ -953,3 +953,138 @@ def test_no_connected_camera_message(nikon):
     nikon.ctrl.Devices.Count = 0
     with pytest.raises(RuntimeError, match=r"^No camera connected\.$"):
         nikon.connect()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_camera_original_settings(nikon, missing, monkeypatch, caplog):
+    import pickle
+    from types import SimpleNamespace
+    from unittest.mock import PropertyMock
+
+    from lda.hardware.cameras.direct_camera import nikon_backend, worker
+    from lda.hardware.cameras.direct_camera.protocol import Command, Reply
+
+    caplog.set_level("INFO")
+    nikon.live = False
+    nikon.error = nikon.events = None
+    nikon.client = Mock()
+    nikon.client.CreateObject.return_value = nikon.ctrl
+    nikon.ctrl.Devices.Count = 1
+    nikon.ctrl.Devices.Item.return_value.Address = "USB"
+    stream = nikon.ctrl.ImageStream
+    stream.Format.RawValue = 7
+    stream.Resolution.RawValue = 8
+    stream.Resolution.EnumSet.Count = 0
+    for param, before, after in [(stream.Format, "Y16", "Y8"),
+                                 (stream.Resolution, "640 x 480", "1280 x 1024")]:
+        type(param).DisplayString = PropertyMock(side_effect=[
+            RuntimeError("getter failed") if missing else before, after, before])
+    nikon.info = Mock(return_value=dict(mode="Auto", exposure_display="4 s", exposure_raw=17,
+                                        gain=0, gain_display=None if missing else "1.00x"))
+    monkeypatch.setattr(nikon_backend, "Nikon", lambda *_: nikon)
+    monkeypatch.setattr(worker, "Ring", Mock())
+    monkeypatch.setattr(worker, "sys", SimpleNamespace(maxsize=sys.maxsize,
+                                                       flags=SimpleNamespace(utf8_mode=1)))
+    pipe = Mock()
+    pipe.recv.side_effect = [Command(1, "connect", 1), Command(2, "quit", 1)]
+    worker.run(pipe, None, None, "nikon", None, False)
+    replies = [pickle.loads(call.args[0]) for call in pipe.send_bytes.call_args_list]
+    client = DirectCameraClient("simulated")
+    client._pipe = Mock()
+    client._pipe.recv.return_value = next(m for m in replies if isinstance(m, Reply))
+    assert client._receive().result["exposure_raw"] == 17
+    assert (stream.Format.RawValue, stream.Resolution.RawValue) == (7, 8)
+    fmt, size, gain = ("unavailable",) * 3 if missing else ("Y16", "640 x 480", "1.00x")
+    assert [line for line in caplog.messages if "Camera original" in line] == [
+        f"Camera original Format=7 ({fmt}) Resolution=8 ({size}) mode=Auto "
+        f"exposure=4 s (raw=17) gain=0 ({gain})"]
+
+
+@pytest.mark.parametrize("fault", [None, "invalid", "hang"])
+def test_frame_watchdog_summary(fault, caplog):
+    import threading
+    from types import SimpleNamespace
+    from lda.ui.camera_feed import CameraFeed
+    from lda.ui.panels.microscope import MicroscopePanel
+
+    camera = DirectCameraClient("simulated", fault=fault, diagnostics=True)
+    feed = CameraFeed()
+    feed.client = camera
+    feed.state = "live"
+    feed.stop = threading.Event()
+    feed.frame = None
+    feed.live_since = feed.last_ns = time.monotonic_ns()
+    try:
+        camera.connect()
+        camera.set_exposure_ms(5000)  # One event before the next simulated exposure.
+        camera.start_live()
+        if fault is None:
+            wait_for(feed.latest_frame)
+        camera.timeout = .5 if fault == "hang" else 5
+        panel = SimpleNamespace(feed=feed, direct_active=True, period_ms=None, frame_number=0,
+                                wait_ns=time.monotonic_ns() - 4_000_000_000)
+        MicroscopePanel._camera_frame(panel)
+        assert feed.stop.is_set() and "frame watchdog timeout" in caplog.text
+        feed._cleanup()
+        line, = [s for s in caplog.messages if "Camera lost Live" in s]
+        assert "records" not in line
+        if fault == "hang":
+            assert "stats unavailable" in line
+            assert "stop timeout" in camera.last_error
+        elif fault == "invalid":
+            assert "OnNewImage=1 published=0" in line and "'frame_number_minus_one': 1" in line
+            assert "last_frame=none age=none" in line
+        else:
+            assert "OnNewImage=1 published=1" in line and "'frame_number_minus_one': 0" in line
+            assert "last_frame=0 age=" in line and float(line.split("age=")[-1][:-1]) >= 0
+    finally:
+        camera.release()
+
+
+def test_camera_log_overflow_and_recovery(caplog):
+    import logging
+    import socket
+    import threading
+    from lda.hardware.cameras.direct_camera.worker_log import Forward, _receive
+
+    caplog.set_level("INFO")
+    reader, sender = socket.socketpair()
+    with sender, reader:
+        sender.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+        handler = Forward(sender)
+        assert not sender.getblocking()
+        record = logging.LogRecord("comtypes.client", logging.INFO, "", 0, "x" * 3000, (), None)
+        for _ in range(100):
+            handler.handle(record)
+        dropped = handler.dropped
+        assert 0 < dropped < 100
+        thread = threading.Thread(target=_receive, args=(reader, None), daemon=True)
+        thread.start()
+        wait_for(lambda: caplog.messages.count(record.msg) == 100 - dropped)
+        handler.report_drops()
+        wait_for(lambda: f"Camera worker dropped {dropped} log records" in caplog.messages)
+        assert handler.dropped == 0
+        record.msg = "恢复 %s"
+        record.args = ("OK",)
+        handler.handle(record)
+        sender.close()
+        thread.join(2)
+        assert not thread.is_alive()
+        assert caplog.messages[-1] == "恢复 OK" and caplog.records[-1].name == "comtypes.client"
+
+
+def test_lost_on_read_error_without_diagnostics(caplog, monkeypatch):
+    from lda.ui import camera_feed
+
+    camera = DirectCameraClient("simulated", fault="read_error")
+    monkeypatch.setattr(camera_feed, "DirectCameraClient", lambda *_: camera)
+    feed = camera_feed.CameraFeed()
+    try:
+        assert feed.start(True)
+        feed.thread.join(10)  # No Qt event delivery before cleanup.
+        assert not feed.thread.is_alive()
+        line, = [s for s in caplog.messages if "Camera lost Live" in s]
+        assert "OnNewImage=1 published=0" in line and "'read_error': 1" in line
+        assert "last_frame=none age=none" in line
+    finally:
+        feed.shutdown()

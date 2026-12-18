@@ -197,3 +197,17 @@ Simulation mode never counts as validation of steps 3–10.
 4. 回到控制台按 Esc，确认标题恢复、控制台继续输出。停止 Monitor 并正常退出 LDA，确认回到命令提示符，日志文件末尾有 `LDA exited normally (code 0)`。若后台线程在收尾期间还有日志，这些记录应排在退出标记之后。
 
 若选择状态下界面仍卡住，先查看同次启动的 `lda-YYYYMMDD-hang-PID.log` 中主线程的调用栈。若停在 Qt 消息输出或 Python warnings，这两条路径仍可能直接写控制台，本次未处理，不能据此判定运行日志队列失效。
+
+<a id="alpha16-camera"></a>
+
+## 4.2.0-alpha.16 相机直连断帧诊断（实验室 Windows）
+
+下次照常连接 Nikon 相机。**无论成功还是失败，只需发回当天主日志**。从 Help → Open log folder 找到 `lda-YYYYMMDD.log`，等相机释放完再复制。无需截取控制台或另跑诊断程序。
+
+以下为示意值。可按连接时间查找这些行。
+
+- `Camera original Format=7 (Y16) Resolution=8 (640 x 480) mode=Auto exposure=4 s (raw=17) gain=0 (1.00x)`。Format 和 Resolution 是 LDA 写入前的值，曝光和增益取自连接回读。可读文字无法取得时写 `unavailable`。连接未完成时可能没有这一行。
+- `CameraWorker ...nikon_backend: OnNewImage event 1 frame_number=0`。相机后台进程的 Nikon 和 comtypes 消息带 `CameraWorker`。逐帧消息只记每次 Live 的前五个事件。若出现 `Camera worker dropped N log records`，表示转发时丢弃了 N 条日志，不能据此计算丢帧。
+- `Camera connection lost: frame watchdog timeout` 后查找 `Camera lost Live OnNewImage=1 published=1 invalid_reasons={...} last_frame=0 age=4.520s`。前两个数分别是本次 Live 的回调数和成功发布数。最后两项是最后一帧的帧号和写摘要时距其到达的秒数，包含释放耗时。没有有效帧时两项均为 `none`，后台未返回统计时写 `stats unavailable`。
+
+若回调多但发布少，查看 `invalid_reasons` 中的无效帧号、读取失败和短缓冲区计数。缺少整数帧号时会用计数器代替，仍可能成功发布。若两项都为 1，说明只收到且发布了一帧。对比正常连接时的原分辨率、曝光模式和曝光时间。自动曝光可能在连接后变化，单次回读或原分辨率为 640 × 480 均不足以确定原因。

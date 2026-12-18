@@ -298,3 +298,24 @@ def test_malformed_message_reports_caller_and_arguments(console, monkeypatch):
     error = path.read_text(encoding="utf-8").splitlines()[0]
     assert "ERROR" in error and "value=%d" in error and "('bad',)" in error
     assert f"{__file__}:{line}" in error
+
+
+def test_camera_worker_file_and_console_once(console, monkeypatch):
+    from lda.hardware.cameras.direct_camera import DirectCameraClient
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    path = paths.setup_logging()
+    camera = DirectCameraClient("simulated")
+    try:
+        camera.connect()
+        camera.start_live()
+        deadline = time.monotonic() + 5
+        while camera.latest_frame() is None and time.monotonic() < deadline:
+            time.sleep(.01)
+    finally:
+        camera.release()
+    paths.shutdown_logging()
+    for text in path.read_text(encoding="utf8"), console.getvalue():
+        line, = [line for line in text.splitlines() if "OnNewImage event 1 " in line]
+        assert "CameraWorker" in line and "nikon_backend: OnNewImage event 1 frame_number=0" in line

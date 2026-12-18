@@ -162,6 +162,14 @@ def property_names(obj):
     return sorted(name for name in names if not name.startswith("_"))
 
 
+def _display(param):
+    try:
+        text = plain(param.DisplayString, "DisplayString")
+        return text if isinstance(text, str) and text else "unavailable"
+    except Exception:
+        return "unavailable"
+
+
 class Nikon:
     diagnostics = False
     contrast_path = None
@@ -255,8 +263,11 @@ class Nikon:
         self.stream = self.ctrl.ImageStream
         self.exposure = self.ctrl.Exposure
         size = self.param(self.stream.Resolution)
-        self.original = (plain(self.param(self.stream.Format).RawValue, "Format", numeric=True),
+        fmt = self.param(self.stream.Format)
+        self.original = (plain(fmt.RawValue, "Format", numeric=True),
                          plain(size.RawValue, "Resolution", numeric=True))
+        self.original_display = _display(fmt), _display(size)
+        del fmt
         with self.edit():
             self._set_stream("Format", self.symbol("FormatY8"))
             try:

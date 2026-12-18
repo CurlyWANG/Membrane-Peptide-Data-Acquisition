@@ -9,6 +9,7 @@ from .frames import Ring
 from .protocol import Heartbeat, Reply
 from .timing import Phases
 from .values import plain
+from .worker_log import Forward
 
 
 def _bad_field(value, path):
@@ -46,13 +47,21 @@ def _send(pipe, message, command="heartbeat"):
     pipe.send_bytes(payload)
 
 
-def run(pipe, name, locks, backend, fault, diagnostics):
+def run(pipe, name, locks, backend, fault, diagnostics, logs=None):
     timing = Phases()
     timing.begin("worker_init")
     first = None
     ring = Ring(locks, name)
     records = []
     state = "idle"
+    published = 0
+    last_frame = None
+
+    def summary():
+        if camera.live_stats is None:
+            return None
+        return dict(events=camera._event_count, published=published, last_frame=last_frame,
+                    invalid_reasons=camera.live_stats["invalid_reasons"])
 
     def live_result():
         if camera.live_stats is None:
@@ -63,16 +72,19 @@ def run(pipe, name, locks, backend, fault, diagnostics):
         return dict(records=records, invalid=invalid, **stats)
 
     def publish(data, number, arrival):
-        nonlocal first
+        nonlocal first, published, last_frame
         if number == -1:
             return
         if first is None and timing.phase in ("start_live", "first_frame_wait"):
             first = arrival
         elapsed = time.monotonic_ns() - arrival
         ring.write(data, number, arrival)
+        published += 1
+        last_frame = number, arrival
         if diagnostics:
             records.append((number, arrival, elapsed))
 
+    forward = None
     camera = None
     reported = 0
 
@@ -88,9 +100,13 @@ def run(pipe, name, locks, backend, fault, diagnostics):
     try:
         if sys.maxsize <= 2**32 or sys.flags.utf8_mode != 1:
             raise RuntimeError("64-bit Python with UTF-8 mode required")
+        if logs is not None:
+            forward = Forward(logs)
+            logging.basicConfig(level=logging.INFO, handlers=[forward], force=True)
+        elif backend == "nikon":
+            logging.basicConfig(level=logging.INFO)
         if backend == "nikon":
             from .nikon_backend import Nikon
-            logging.basicConfig(level=logging.INFO)
             camera = Nikon(publish, timing)
             camera.diagnostics = diagnostics
         else:
@@ -112,6 +128,8 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                         if first is None:
                             timing.begin("start_live")
                         camera.reset_live_stats()
+                        published = 0
+                        last_frame = None
                     method = getattr(camera, cmd.name)
                     result = method() if cmd.value is None else method(cmd.value)
                     if cmd.name == "connect":
@@ -132,12 +150,18 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                         state = "idle"
                     report_events()
                     steps = timing.steps if cmd.name in ("connect", "start") else None
-                    _send(pipe, Reply(cmd.id, state, result, timing=steps), cmd.name)
+                    reply = Reply(cmd.id, state, result, timing=steps)
+                    if cmd.name == "connect" and backend == "nikon":
+                        reply.original = (*camera.original, *camera.original_display)
+                    if cmd.name == "stop":
+                        reply.live_summary = summary()
+                    _send(pipe, reply, cmd.name)
                 except Exception:
                     report_events()
                     timing.begin(None)
                     _send(pipe, Reply(cmd.id, "error", error=traceback.format_exc(),
-                                      timing=timing.steps), cmd.name)
+                                      timing=timing.steps,
+                                      live_summary=summary() if state == "live" else None), cmd.name)
                     break
             camera.pump()
             if first is not None and timing.phase == "first_frame_wait":
@@ -147,12 +171,15 @@ def run(pipe, name, locks, backend, fault, diagnostics):
                 report_events()
                 _send(pipe, Heartbeat(state))
                 beat = time.monotonic() + .15
+                if forward is not None:
+                    forward.report_drops()
     except (EOFError, BrokenPipeError):
         pass
     except Exception:
         report_events()
         timing.begin(None)
         _send(pipe, Heartbeat("error", traceback.format_exc(), timing=timing.steps,
+                              live_summary=summary() if state == "live" else None,
                               live_stats=live_result() if diagnostics and state == "live" else None))
     finally:
         try:
@@ -164,3 +191,7 @@ def run(pipe, name, locks, backend, fault, diagnostics):
             gc.collect()
             ring.close()
             pipe.close()
+            if logs is not None:
+                if forward is not None:
+                    forward.report_drops()
+                logs.close()

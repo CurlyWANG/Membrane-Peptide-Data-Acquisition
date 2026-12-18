@@ -82,6 +82,17 @@ class InteractiveGuard(guard.Guard):
 log = logging.getLogger(__name__)
 
 
+def _log_lost_live(stats):
+    if not stats:
+        log.warning("Camera lost Live stats unavailable")
+        return
+    last = stats["last_frame"]
+    age = "none" if last is None else f"{(time.monotonic_ns() - last[1]) / 1e9:.3f}s"
+    log.warning("Camera lost Live OnNewImage=%d published=%d invalid_reasons=%s last_frame=%s age=%s",
+                stats["events"], stats["published"], stats["invalid_reasons"],
+                "none" if last is None else last[0], age)
+
+
 class CameraFeed(QObject):
     changed = Signal(str, object)
     _result = Signal(str, object)
@@ -128,6 +139,7 @@ class CameraFeed(QObject):
             return
         age = (time.monotonic_ns() - self.last_ns) / 1e9
         log.warning("Camera connection lost: %s, last frame or start %.3fs ago", reason, age)
+        self._lost = True
         self.release()
         self.changed.emit("lost", reason)
 
@@ -136,6 +148,7 @@ class CameraFeed(QObject):
             return False
         requested = time.monotonic_ns()
         self.frame = None
+        self._lost = False
         self.last_ns = requested
         self.state = "starting"
         self.stop = threading.Event()
@@ -188,6 +201,8 @@ class CameraFeed(QObject):
             result = ("confirm", exc.args[0])
         except Exception as exc:
             if connected:
+                # Cleanup can finish before Qt delivers the queued lost signal.
+                self._lost = True
                 self._result.emit("lost", str(exc) or repr(exc))
             else:
                 result = ("error", str(exc) or repr(exc))
@@ -208,6 +223,8 @@ class CameraFeed(QObject):
                 log.warning("Camera worker exited during release: %s", exc)
             else:
                 result = ("failed", str(exc) or repr(exc))
+        if not retry and self._lost:
+            _log_lost_live(client.live_summary)
         log.info("Camera release: %s %s, cleanup=%s", *result, client.cleanup_report)
         self._result.emit(*result)
 
