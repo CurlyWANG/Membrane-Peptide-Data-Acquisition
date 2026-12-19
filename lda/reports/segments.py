@@ -49,6 +49,10 @@ def command_markers(rec, command, gaps, n, protocol):
         kind, run_id = mark.get("kind"), mark.get("run_id")
         row = rec.marker_row(mark) if intervals is not None else None
         if row is None:
+            # A dropped tail lies outside the stored waveform. An exclusive
+            # end exactly at its start already mapped to row n above.
+            if intervals is not None and rec.props.get("integrity") == "data_lost" and rec.in_tail_gap(mark, n):
+                continue
             if (kind in PROTOCOL_ENDS or kind == "protocol_start"
                     or (kind == "output_change" and mark.get("channel") == channel_id)):
                 reliable = False

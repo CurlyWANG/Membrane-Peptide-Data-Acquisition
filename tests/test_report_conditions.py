@@ -348,3 +348,13 @@ def test_out_of_file_output_changes_do_not_disable_marker_checks(tmp_path, gaps)
              for pos, value in [(-5, 20.), (50 + offset, 10.), (len(volts) + 50, 20.)]]
     row = exported(tmp_path, volts, start=1000, gaps=gaps, markers=marks)
     assert [seg["markers_agree"] for seg in row["segments"]] == [None, True, False]
+
+
+@pytest.mark.parametrize("end", [1200, 1205])
+def test_protocol_end_in_last_dropped_block_does_not_invalidate_earlier_changes(tmp_path, end):
+    marks = [dict(kind="output_change", channel="ao0", value=12., sample=1100, file_sample=100),
+             dict(kind="protocol_end", run_id="lost", sample=1202, file_sample=202, final_value=0.)]
+    row = exported(tmp_path, np.repeat([0., 12., 5.], [100, 50, 50]), start=1000, markers=marks,
+                   gaps=[[1200, 5]], end_sample=end, recording_mode="segmented")
+    assert row["has_gaps"]
+    assert [seg["markers_agree"] for seg in row["segments"]] == [None, True, False]

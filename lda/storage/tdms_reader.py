@@ -137,16 +137,31 @@ class RecordingFile:
     def start_sample(self) -> int:
         return int(self.props.get("start_sample", 0) or 0)
 
-    def marker_row(self, marker: dict) -> int | None:
-        """Compacted plot coordinate, or None for missing or conflicting positions."""
+    def _marker_sample(self, marker: dict) -> int | None:
         offset = marker.get("file_sample")
         sample = marker.get("sample")
+        # Legacy contiguous files can disagree by one sample. Keep their
+        # file-relative position, but require consistent coordinates across gaps.
+        if type(offset) is int and not self._boundaries:
+            return self.start_sample + offset
         if type(sample) is int:
             if offset is not None and sample - self.start_sample != offset:
                 return None
-        elif type(offset) is int:
-            sample = self.start_sample + offset
-        else:
+            return sample
+        return self.start_sample + offset if type(offset) is int else None
+
+    def in_tail_gap(self, marker: dict, length: int) -> bool:
+        """No stored rows follow the dropped block containing this marker."""
+        if not self._boundaries:
+            return False
+        first, stop, row = self._boundaries[-1]
+        sample = self._marker_sample(marker)
+        return row == length and sample is not None and first <= sample < stop
+
+    def marker_row(self, marker: dict) -> int | None:
+        """Compacted plot coordinate, or None for a missing or ambiguous position."""
+        sample = self._marker_sample(marker)
+        if sample is None:
             return None
         return _stored_row(sample, self.start_sample, self._boundaries,
                            exclusive_end=marker.get("kind") in ("protocol_end", "protocol_aborted"))

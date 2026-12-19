@@ -140,3 +140,30 @@ def test_report_protocol_voltage_and_wall_time(tmp_path, caplog):
         assert "Skipping marker at sample 115" in caplog.text
         rec.props["markers_json"] = json.dumps(protocol(START, 15, 104))
         assert iv_estimate(rec, command, current)[1]()["reason"] == "unmapped protocol boundary"
+
+
+def test_legacy_contiguous_marker_prefers_file_sample_in_viewer_and_iv(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from lda.reports.observations import iv_estimate
+    from lda.ui.dialogs.data_viewer import DataViewer
+    from lda.ui.theme import Theme
+    from tools.dev.report_conditions import protocol, write_tdms
+
+    path = tmp_path / "legacy.tdms"
+    marks = protocol(START, 20, 84)
+    marks[0]["sample"] += 1
+    del marks[1]["file_sample"]
+    write_tdms(path, np.arange(100), trial="IV", start=START, markers=marks, version="4.2.0-alpha.8")
+    app = QApplication.instance() or QApplication([])
+    viewer = DataViewer(Theme("light"))
+    try:
+        viewer.open(path)
+        assert [viewer.markers.item(i).data(256) for i in range(2)] == [20, 84]
+        plot = viewer.plots[0][0]
+        plot.setXRange(.001, .003, padding=0)
+        viewer._goto_marker(viewer.markers.item(0))
+        assert np.mean(plot.viewRange()[0]) == pytest.approx(.020)
+        fit = iv_estimate(viewer.file, *viewer.file.channels)[1]()
+        assert (fit["v_min_mv"], fit["v_max_mv"]) == (21., 82.)
+    finally:
+        viewer.close()
