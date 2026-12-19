@@ -1621,7 +1621,14 @@ class MainWindow(QMainWindow):
             return
         ws = self.ws
         details = self._active_acquisition_details()
-        if self._export_busy() and self.export_dialog.stage != "Scanning":
+        preparing = self._export_busy() and self.export_dialog.stage == "Generating reports"
+        if preparing:
+            # The modal question runs a nested event loop. Do not start copying
+            # while the operator is deciding whether to stop.
+            self.export_dialog.timer.stop()
+            details = "\n".join(filter(None, [details, "Preparing reports. The current report can finish. "
+                                                      "No more reports or copies will start if you quit."]))
+        elif self._export_busy() and self.export_dialog.stage == "Copying":
             details = "\n".join(filter(None, [details, "Export in progress. The current Windows copy can finish "
                                                       "after LDA closes. No further batches will start."]))
         if self.microscope.movie is not None:
@@ -1630,6 +1637,8 @@ class MainWindow(QMainWindow):
         if details:
             if QMessageBox.question(self, "Quit", f"{details}\n\nStop and quit?") \
                     != QMessageBox.Yes:
+                if preparing:
+                    self.export_dialog.timer.start()
                 e.ignore()
                 return
         self.microscope.set_shutting_down(True)

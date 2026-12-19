@@ -1,5 +1,6 @@
 """Worker-side report update, backup checks and serial Shell operations."""
-from dataclasses import dataclass, field
+from concurrent.futures import CancelledError
+from dataclasses import dataclass, field, replace
 import logging
 
 from ..reports.experiment import generate_report
@@ -44,16 +45,18 @@ def _guard(path):
         raise ValueError(f"Linked path {path}. Select the original folder in Settings.")
 
 
-def prepare(targets, experiments, progress):
+def prepare(targets, experiments, progress, cancel=None):
     # The modeless dialog can outlive a recording or a folder rename.
     layout = experiments[0].layout
-    current = {(e.root, e.name): e for e in discover(layout)}
+    current = {(e.root, e.name): e for e in discover(layout, cancel=cancel)}
     try:
         experiments = [current[e.root, e.name] for e in experiments]
     except KeyError:
         raise ValueError("Experiment folders changed. Refresh before exporting.") from None
     pending = [e for e in experiments if e.report in ("missing", "outdated")]
     for i, exp in enumerate(pending, 1):
+        if cancel and cancel.is_set():
+            raise CancelledError
         progress(f"Updating report {i} / {len(pending)} …")
         try:
             _guard(exp.root / "Reports")
@@ -61,7 +64,13 @@ def prepare(targets, experiments, progress):
         except Exception as exc:
             log.exception("Report generation failed for %s", exp.name)
             raise ReportError(f"Report generation failed for {exp.name}: {exc}") from exc
-    plan = Plan(experiments, [inventory(e) for e in experiments], {e.root for e in pending})
+    plan = Plan([], [], {e.root for e in pending})
+    for exp in experiments:
+        if cancel and cancel.is_set():
+            raise CancelledError
+        notices = []
+        plan.sources.append(inventory(exp, warnings=notices, cancel=cancel))
+        plan.experiments.append(replace(exp, media_warnings=tuple(notices)))
     for target in targets:
         try:
             target = target.relocated()

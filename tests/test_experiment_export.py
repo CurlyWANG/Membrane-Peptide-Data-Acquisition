@@ -410,21 +410,22 @@ def test_external_references_are_only_warnings(tmp_path, monkeypatch):
     layout = recording(tmp_path, link=str(old / "media_index.sqlite"))
     index = layout.media / "样本/media_index.sqlite"
     register(index, "photo", old / "gone.jpg", "样本", 1, "Cell1")
-    warnings = []
-    exp, = discover(layout, warnings=warnings)
+    exp, = discover(layout)
+    plan = export.prepare([target(tmp_path, "A")], [exp], lambda _: None)
+    warnings = plan.experiments[0].media_warnings
     assert any(f"Media at {old} will not be exported" in w for w in warnings)
     assert any("Temporarily set Media folder to " + str(old.parent) in w for w in warnings)
     assert not old.exists() and not any(p.is_relative_to(old) for p in exp.sources())
     monkeypatch.setattr(export.windows_copy, "copy_items", lambda items: True)
-    assert export.execute(export.prepare([target(tmp_path, "A")], [exp], lambda _: None)) == "Copied to A."
+    assert export.execute(plan) == "Copied to A."
 
 
 def test_absolute_and_foreign_links(tmp_path):
     media = tmp_path / "Media"
     layout = recording(tmp_path, media=media, link=str(media / "样本/media_index.sqlite"))
     recording(tmp_path, name="B", media=media, link=r"Z:\Elsewhere\B\media_index.sqlite")
-    warnings = []
-    discover(layout, warnings=warnings)
+    plan = export.prepare([], discover(layout), lambda _: None)
+    warnings = [w for exp in plan.experiments for w in exp.media_warnings]
     assert any("Absolute link" in w for w in warnings)
     assert any("Z:" in w and "will not be exported" in w for w in warnings)
 
@@ -442,12 +443,20 @@ def test_export_review_and_warnings(tmp_path, window, monkeypatch):
         dlg.future.result(timeout=10)
         dlg.poll()
         assert "Settings → Export" in dlg.status.text()
-        assert "will not be exported" in dlg.experiments.item(0).text()
+        assert "will not be exported" not in dlg.experiments.item(0).text()
         assert dlg.start.isEnabled()
         settings = SettingsDialog(window.ws, window.theme.name, window)
         settings.exports.dismiss()
         dlg.poll()
         assert "Settings → Export" not in dlg.status.text()
+        monkeypatch.setattr(export.windows_copy, "copy_items", lambda items: True)
+        dlg.start.click()
+        dlg.future.result(timeout=10)
+        dlg.poll()
+        assert "will not be exported" in dlg.experiments.item(0).text()
+        dlg.future.result(timeout=10)
+        dlg.poll()
+        assert dlg.status.text() == "Copied to USB."
     finally:
         dlg.shutdown()
 
@@ -598,3 +607,87 @@ def test_windows_import_does_not_load_com(monkeypatch):
         module = runpy.run_path(export.windows_copy.__file__)
         with pytest.raises(ImportError, match="Shell support"):
             module["copy_items"]([])
+
+
+def test_media_inspection_only_for_selected_experiments(tmp_path, monkeypatch):
+    from lda.storage import export_sources
+
+    layout = recording(tmp_path, name="A")
+    recording(tmp_path, name="B")
+    opened, connected = [], []
+    tdms_open = export_sources.TdmsFile.open
+    db_connect = export_sources.sqlite3.connect
+
+    def read_tdms(path):
+        opened.append(path)
+        return tdms_open(path)
+
+    def read_index(database, **kwargs):
+        connected.append(database)
+        return db_connect(database, **kwargs)
+
+    monkeypatch.setattr(export_sources.TdmsFile, "open", read_tdms)
+    monkeypatch.setattr(export_sources.sqlite3, "connect", read_index)
+    monkeypatch.setattr(export, "generate_report", lambda *args, **kwargs: None)
+    a, b = discover(layout)
+    assert not opened and not connected
+    assert a.today and b.today and a.report == b.report == "missing"
+    export.prepare([], [b], lambda _: None)
+    assert opened == [b.root / "Pipette-01/file.tdms"]
+    assert len(connected) == 1 and connected[0].startswith((b.media / "media_index.sqlite").as_uri())
+
+
+def test_combine_missing_media_warnings(tmp_path):
+    layout = recording(tmp_path, name="A")
+    folder = layout.media / "A"
+    for i in range(20):
+        register(folder / "media_index.sqlite", "photo", folder / f"lost{i}.jpg", "A", 1, "Cell1")
+    plan = export.prepare([], discover(layout), lambda _: None)
+    warning, = plan.experiments[0].media_warnings
+    assert "20 missing media links" in warning and "lost0.jpg" in warning
+    assert len(warning.splitlines()) == 1
+
+
+def test_close_during_reports(tmp_path, window, monkeypatch):
+    from concurrent.futures import wait
+    from PySide6.QtWidgets import QMessageBox
+    from lda.ui.dialogs import export_dialog as ui
+    from lda.ui.dialogs.export_targets import save_targets
+
+    recording(tmp_path, name="B")
+    monkeypatch.setattr(ui, "WINDOWS", True)
+    save_targets(window.settings, window.ws.experiment, [target(tmp_path, "A")])
+    reports, copies, prompts = [], [], []
+    started, release = Event(), Event()
+
+    def generate(root, **kwargs):
+        reports.append(root)
+        started.set()
+        assert release.wait(10)
+
+    answers = iter([QMessageBox.No, QMessageBox.Yes])
+
+    def confirm(parent, title, text, *args):
+        prompts.append(text)
+        assert not dlg.timer.isActive()
+        return next(answers)
+
+    monkeypatch.setattr(export, "generate_report", generate)
+    monkeypatch.setattr(export.windows_copy, "copy_items", lambda items: copies.append(items) or True)
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    dlg = window.export_dialog = ui.ExportDialog(window)
+    try:
+        dlg.future.result(timeout=10)
+        dlg.poll()
+        assert len(ui._checked(dlg.experiments)) == 2
+        dlg.start.click()
+        assert started.wait(5)
+        assert not window.close() and dlg.timer.isActive() and not dlg.cancel.is_set()
+        assert window.close() and dlg.cancel.is_set()
+    finally:
+        release.set()
+        wait([dlg.future], timeout=10)
+        dlg.shutdown()
+        window.export_dialog = None
+    assert dlg.future.done() and len(reports) == 1 and not copies
+    assert len(prompts) == 2 and "report" in prompts[0] and "Windows" not in prompts[0]

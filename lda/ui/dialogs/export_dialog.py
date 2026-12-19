@@ -140,7 +140,8 @@ class ExportDialog(QDialog):
 
     def _start(self):
         if WINDOWS and not self.future and not blocked(self.main):
-            self._submit("Generating reports", prepare, _checked(self.targets), _checked(self.experiments), self._progress)
+            self._submit("Generating reports", prepare, _checked(self.targets), _checked(self.experiments),
+                         self._progress, self.cancel)
 
     def _submit(self, stage, fn, *args):
         self.stage = stage
@@ -210,8 +211,7 @@ class ExportDialog(QDialog):
             warnings.append("No backup locations. Open Settings to add one.")
         elif not experiments:
             warnings.append("No experiments found. Check the data folder in Settings.")
-        shown = {w for exp in experiments for w in exp.media_warnings}
-        self.message = "\n".join(w for w in warnings if w not in shown)
+        self.message = "\n".join(warnings)
 
     def reject(self):
         if not self.future:

@@ -75,6 +75,8 @@ git switch --detach 1a2b3c4d5e6f      # 切换到这份代码（看完用 git sw
   - Windows：`%APPDATA%\LDA`
   - 从开发版升级时自动沿用已有的 `LDA Studio` 配置目录。Help → About 可查看实际路径。
 
+自 4.2.0-alpha.18 起，备份位置使用独立的新设置。回退期间改过备份位置的，升级后请在 **Settings → Export** 重新核对。
+
 > 协议库在设置文件夹中，不随代码一起管理。要保存一个协议的版本，请用 Protocol Library 的 Export 导出备份。
 
 ## 5. 常用 git 命令

@@ -178,9 +178,7 @@ def discover(layout, today=None, cancel=None, warnings=None):
                     warnings.append(msg)
         exp = Experiment(layout, root, name, (*others, *flat.get(name, ())), False, "")
         latest, recent = 0, False
-        files = set()
         for path in exp.sources():
-            files.add(path)
             if cancel and cancel.is_set():
                 raise CancelledError
             suffix = path.suffix.lower()
@@ -197,17 +195,19 @@ def discover(layout, today=None, cancel=None, warnings=None):
                 if journal or suffix == ".tdms":
                     latest = max(latest, stamp.st_mtime_ns)
         state = _report_state(exp, latest)
-        notices = _media_warnings(exp, files, cancel)
-        warnings.extend(notices)
-        items.append(replace(exp, today=recent, report=state, media_warnings=notices))
+        items.append(replace(exp, today=recent, report=state))
     return items
 
 
 def _media_warnings(exp, files, cancel):
     """Inspect stored references lexically. Never open a path read from metadata."""
-    notices = set()
+    groups = {}
+
+    def warn(category, message):
+        groups.setdefault(category, set()).add(message)
+
     if exp.layout.data.anchor.casefold() != exp.layout.media.anchor.casefold():
-        notices.add("Different drives use absolute media links. Keep the original drive available.")
+        warn("cross-drive warnings", "Different drives use absolute media links. Keep the original drive available.")
 
     def check(src, link, *, index=False):
         if not link:
@@ -219,11 +219,11 @@ def _media_warnings(exp, files, cancel):
             folder = windows.parent if foreign else original.parent
             experiment = next((p for p in (folder, *folder.parents) if p.name == exp.media.name), None)
             old_root = folder.parent if index else experiment.parent if experiment else folder
-            notices.add(f"Media at {folder} will not be exported. Temporarily set Media folder to {old_root} and retry.")
+            warn("external media folders", f"Media at {folder} will not be exported. Temporarily set Media folder to {old_root} and retry.")
         elif Path(link).is_absolute() or windows.drive:
-            notices.add(f"Absolute link to {original} will not follow the copy. Keep the original drive available.")
+            warn("absolute media links", f"Absolute link to {original} will not follow the copy. Keep the original drive available.")
         elif original not in files:
-            notices.add(f"Broken media link to {original}. Restore the missing file or check Media folder in Settings.")
+            warn("missing media links", f"Broken media link to {original}. Restore the missing file or check Media folder in Settings.")
 
     for src in files:
         if cancel and cancel.is_set():
@@ -234,7 +234,7 @@ def _media_warnings(exp, files, cancel):
                     md = json.loads(tdms.properties.get("metadata_json") or "{}")
                     check(src, md.get("media", {}).get("index"), index=True)
             except Exception:
-                notices.add(f"Cannot verify links in {src.name}. Check the TDMS before relying on the copy.")
+                warn("unreadable TDMS files", f"Cannot verify links in {src.name}. Check the TDMS before relying on the copy.")
         elif src.name == "media_index.sqlite":
             try:
                 with closing(sqlite3.connect(src.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
@@ -242,8 +242,10 @@ def _media_warnings(exp, files, cancel):
                     for (path,) in db.execute(query, (exp.name,)):
                         check(src, path)
             except (sqlite3.Error, TypeError, ValueError, OSError):
-                notices.add(f"Cannot check {src}. Verify the media index before relying on the copy.")
-    return tuple(sorted(notices))
+                warn("unreadable media indexes", f"Cannot check {src}. Verify the media index before relying on the copy.")
+    for category, messages in sorted(groups.items()):
+        example = min(messages)
+        yield example if len(messages) == 1 else f"{len(messages)} {category}. Example: {example}"
 
 
 def _report_state(exp, latest):
@@ -255,12 +257,14 @@ def _report_state(exp, latest):
     return "outdated" if report.stat().st_mtime_ns < latest else ""
 
 
-def inventory(exp):
+def inventory(exp, *, warnings=None, cancel=None):
     """Use whole Shell folders when possible. Split branches with exclusions."""
     excluded = set()
     files = list(exp.sources(excluded))
     if not files:
         raise ValueError("No source files found. Check the data folder in Settings.")
+    if warnings is not None:
+        warnings.extend(_media_warnings(exp, set(files), cancel))
     split = {parent for path in excluded for parent in path.parents}
     data, photos = {}, {}
     for path in files:
