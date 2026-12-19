@@ -224,3 +224,21 @@ SICM 历史观测是已确认的一个增长源。39.6 万条观测使本机仿�
 4. 记录 `Resource usage` 中的 `allocated_blocks`（Python 内存块数）随时间的变化。结束 Monitor 后查看 `Object census` 的 `tracked`（GC 跟踪对象总数）、`top`（数量最多的 15 类）及 `took`（统计耗时）。手动停止和故障停采均在采集线程退出、DAQ 任务成功释放后统计。只结束录制而继续监测时不会统计。若有多次停采，请保留每次结果，便于比较类型数量。
 
 请发回覆盖整个运行时段的 `lda-YYYYMMDD.log`（跨午夜含两天）及同次进程的 `lda-YYYYMMDD-hang-PID.log`，主日志请保留全部 `Resource usage` 和停采后的 `Object census`，附以上设置、操作时刻和现象。若意外停止，另附对应录制的 `events.jsonl`、文件名及同期 Windows 事件查看器的系统日志。
+
+<a id="alpha18-metadata"></a>
+
+## 4.2.0-alpha.18 实验编号、事件、缺口和消息队列（Windows）
+
+在临时数据目录中用 Simulation 执行。使用合成 TDMS，不需要断开数据盘或制造写入故障。
+
+1. 在实验 A 的 P07 录制一段并停止。在顶栏输入未使用的实验编号 B，确认 Pipette 为 01、下一序号为 000。未录制时应看不到 B 的数据目录。录制后，B 的首条 Metadata changed 应同时包含 experiment.id 和 pipette.number，pipette 为 1。检查 B 下没有 P07 的文件夹和日志。切回 A 应恢复 P07。
+2. 在 A 改到 P08，修改条件并添加事件，再切到 P09。确认没有新增 Pipette 目录或 Reports/Logs 子目录，也没有未保存警告。首次录制 P09 后，核对其 events.jsonl 与主日志 Pending 行的 ID、顺序、wall_time 和原 pipette。生成报告，确认没有 P08 空项。
+3. 停止录制，记下 P09 的目录名和所有文件名。更正 lipid 类型并保存，确认数据目录和 Reports/Logs 下同名目录一起改名。检查所有文件原名不变，包括 Detection 名称中的浓度和肽种类。旧报告应提示过期。重新生成报告，在 P09 下核对更正时间、新旧名称和原条件说明。再次录制，确认编号接续。录制期间再改一次，确认停止且写盘完成后才改名。
+4. 用资源管理器打开该目录内的文件，使用会锁定文件的程序保持打开。再次更正 lipid。若文件被锁定，确认弹窗给出占用位置、已保留原名和重试方法，两个目录保持原名。关闭占用程序，再保存一次 metadata，确认改名成功。若外部程序允许改名，记录未复现锁定。
+5. 在查看器打开含已知缺口的合成文件。例如 1000 S/s、start_sample 为 100、gaps_json 为 [[104, 3]]。从文件起点导出 CSV，行号从零算，第 3、4 行的 time_s 应为 0.103、0.107。file_sample 为 9 的协议线和标记应在 0.006 s，放大后双击应对准该处。file_sample 为 6 的点应标明无法定位，双击不移动。
+6. 用传统命令提示符运行以下命令，在 20 秒内拖选控制台文字，保持“选择”状态超过 30 秒。确认窗口可拖动、标题变为 done，日志文件在选择期间出现 lda.qt 和 py.warnings，两次 Qt 警告只写一次。按 Esc 并关闭窗口。若终端无法进入选择状态，记录终端类型并将此项保留为未验证。
+
+```bat
+set "LDA_HOME=%TEMP%\lda-alpha18-check"
+.venv\Scripts\python.exe -c "import warnings; from lda import paths; from PySide6.QtCore import QTimer,qWarning; from PySide6.QtWidgets import QApplication,QWidget; app=QApplication([]); print(paths.setup_logging()); w=QWidget(); w.show(); QTimer.singleShot(20000,lambda:(qWarning('alpha18'),qWarning('alpha18'),warnings.warn('alpha18'),w.setWindowTitle('done'))); app.exec(); paths.shutdown_logging()"
+```

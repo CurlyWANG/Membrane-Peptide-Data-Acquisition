@@ -148,7 +148,7 @@ LDA 4.2.0-alpha.13 起增加 `<script type="application/json" id="recording-cond
 | format、report_revision、generated_by | `lda-report-conditions/1`、`1.1`、导出时的 LDA 版本 |
 | experiment.id、metadata | 实验标识、原始 experiment.json 对象，不包含报告推断或校订 |
 | pipettes[] | label、number、folder 分别为行标签、管号和目录名。experiment_id、metadata 来自 pipette.json 的 experiment_id、pipette |
-| events[] | 各管 events.jsonl 按读取顺序、按现有 ID 规则去重，保留全部字段（包括 id、wall_time、sample_index、type、description、cell、previous_um、position_um 和扩展字段）。增加 pipette_label 和 recording_origin，后者按 recording 相对该管目录解析，没有关联时为 null。含现场文件备注，note_kind 为 analysis 的备注仍在 trace-seed |
+| events[] | 各管 events.jsonl 按读取顺序、按现有 ID 规则去重，保留全部字段（包括 id、wall_time、sample_index、type、description、cell、previous_um、position_um 和扩展字段）。Metadata changed 的 fields 数组保留完整变更字段。未录制的管的事件随同一实验下一次录制写入，原管号见 pipette。增加日志所在管的 pipette_label 和 recording_origin，后者按 recording 相对该管目录解析，没有关联时为 null。含现场文件备注，note_kind 为 analysis 的备注仍在 trace-seed |
 | recordings[] | 每个录制行一项，见下表 |
 
 | 录制字段 | 取值与使用 |
@@ -163,7 +163,7 @@ LDA 4.2.0-alpha.13 起增加 `<script type="application/json" id="recording-cond
 | command_channel、command_range_mv、has_gaps | Command 通道名、全部有限指令的 [最小值, 最大值]（mV）、gaps_json 是否非空 |
 | protocol_bounds、segments、iv_fit | 协议边界来源、覆盖文件的段清单、IV 结果，见下文 |
 
-跨报告用 pipette.json 的 experiment_id 加 Pipette 编号识别文件夹，再用 file_sequence 识别录制。检查 key_status，缺号或重号时用 created 加 session_start_sample，证据不足时保留歧义。同一次监测会话内，录制与 events[].sample_index 可按会话坐标排序。跨会话坐标会从 0 重新开始，只能按 start_time 和 wall_time 排序。条件以录制自己的 metadata 为准，文件夹后缀可能仍是第一次的条件。
+跨报告一律用实验编号（pipette.json 的 experiment_id）+ Pipette 号 + file_sequence 识别录制，不用文件夹名。检查 key_status，缺号或重号时用 created 加 session_start_sample，证据不足时保留歧义。同一次监测会话内，录制与 events[].sample_index 可按会话坐标排序。跨会话坐标会从 0 重新开始，只能按 start_time 和 wall_time 排序。条件以录制自己的 metadata 为准，更正 metadata 时文件夹名会跟着改，报告内的 origin 路径也会改变。各管下根据成功的 Folder renamed 事件列出更正时间和新旧名称。此前录制的 TDMS 内部和文件名仍记原条件。
 
 ### 电压段
 

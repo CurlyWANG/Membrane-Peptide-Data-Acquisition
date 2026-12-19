@@ -13,6 +13,8 @@ The recording interval is half-open, `[start_sample, end_sample)`. A marker's `s
 
 Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored channel lengths. A writer-queue gap is recorded as `[absolute_start_sample, missing_sample_count]`. After such a gap, a marker's `file_sample` can differ from its row index in a stored channel.
 
+The viewer plots compacted rows. A point inside a gap has no row and cannot be jumped to. An exclusive protocol end at the first missing sample still marks the preceding interval's end. CSV `time_s` uses the original session sample divided by the rate, so time advances across missing samples without inserting rows.
+
 For a `calibration_json` switch at session sample *s*, subtract from *s* − `start_sample` the number of missing samples in [`start_sample`, *s*). The new scale and offset apply from the first stored sample at or after *s*. A switch inside a gap takes effect on the first row after it. A null switch or one at or before the file start applies from row zero. Switches after the last stored sample and gaps beginning at `end_sample` have no effect.
 
 **Legacy and external TDMS in 4.1.0-alpha.5.** The Data viewer reads the root `sample_rate`, then uses a positive channel `wf_increment` (seconds per sample) when the root rate is missing. Without either, the reader substitutes 1 S/s and the viewer still labels the axis in seconds. Until the recording rate can be recovered, cite stored sample indices and label timing as unknown. This also applies to duration readouts and the time column in a viewer CSV export.
@@ -59,6 +61,18 @@ or `lda.storage.tdms_reader.RecordingFile`.
 Channel names can change between versions (before 4.1.0-alpha.13 the default inputs were named
 "Membrane Voltage" and "Membrane Current"; now "Voltage" and "Current"). Scripts should select channels by
 the `role` property (`Voltage`, `Current`, `Command`) rather than by name.
+
+### Pipette journals
+
+The first recording creates the Pipette folder and writes earlier events in order to `Reports/Logs/<pipette folder>/events.jsonl`. Events from unrecorded pipettes follow the next recording in the same experiment and retain their original `pipette` and `wall_time`. Until recording, they remain in memory and in the local fallback and application logs. Pending entries are not replayed after exit. Protocol runs follow the same rule in `protocol_runs.jsonl`.
+
+From 4.2.0-alpha.18, `Metadata changed` includes `fields`, the full ordered array of changed `group.key` names. The comma-separated `description` still lists only the first 12. Older events may lack `fields`.
+
+### Folder corrections
+
+After a recording, correcting metadata that changes the Pipette suffix renames the data folder and its matching `Reports/Logs` folder. A change during recording waits for writer finalization and open readers. Switching experiments or pipettes does not rename a folder. The change preserves all TDMS bytes and filenames (including sequence numbers and the original Detection conditions), file notes and the recording ledger. The media index remains at the same relative depth. Its TDMS references follow the new directory.
+
+A `Folder renamed` event records `old_name`, `new_name`, `reason = "correction"` and `description = "<old_name> → <new_name>"`. On failure, `error` explains the problem, `requested_name` records the attempted destination and `new_name` is the actual data folder name, normally unchanged. If the journal move and the data rollback both fail, `split_logs = true` records the mismatch in the original journal. LDA uses that journal until it can rejoin the directories on reopening. A later event journal mtime invalidates an earlier report even if all TDMS mtimes stayed the same.
 
 ### Acquisition file notes
 
