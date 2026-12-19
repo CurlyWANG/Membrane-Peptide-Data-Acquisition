@@ -140,7 +140,9 @@ Simulation mode never counts as validation of steps 3–10.
 4. 录像中重复中断步骤。检查保存提示、实际文件名、MP4 可播放、末尾帧和时长。长曝光时确认正常等待不会误报断线。
 
 <a id="alpha11-export"></a>
-## 4.2.0-alpha.11 一键导出
+## 4.2.0-alpha.11 一键导出（已被取代）
+
+自 alpha.18 起按[Windows 系统复制](#alpha18-export)验收。以下步骤仅供旧版本追溯。
 
 由实验室操作员在 Windows 用可丢弃的测试数据、空闲备份盘和 T7 验证。拔盘测试只用专用测试盘，避免损坏其他文件。
 
@@ -242,3 +244,15 @@ SICM 历史观测是已确认的一个增长源。39.6 万条观测使本机仿�
 set "LDA_HOME=%TEMP%\lda-alpha18-check"
 .venv\Scripts\python.exe -c "import warnings; from lda import paths; from PySide6.QtCore import QTimer,qWarning; from PySide6.QtWidgets import QApplication,QWidget; app=QApplication([]); print(paths.setup_logging()); w=QWidget(); w.show(); QTimer.singleShot(20000,lambda:(qWarning('alpha18'),qWarning('alpha18'),warnings.warn('alpha18'),w.setWindowTitle('done'))); app.exec(); paths.shutdown_logging()"
 ```
+
+<a id="alpha18-export"></a>
+## 4.2.0-alpha.18 导出与 Windows 系统复制
+
+仅由实验室操作员在 Windows 上用可丢弃的合成实验和两块测试盘操作。准备含 TDMS、照片、视频和日志的实验，保留一份缺报告、一份报告早于 TDMS、一份报告最新。使用足够大的文件观察系统窗口。
+
+1. 升级前记下两个旧目标预览中的实验和照片落点。升级后打开 Settings → Export，逐项核对两个最终文件夹、示例和默认勾选。关闭迁移提示，保存重开，确认不再提示。改动一个照片目标并核对示例。
+2. 安全弹出一块测试盘。检查 Settings 和 Data → Export 都标出未连接，导出跳过该盘。接回后点 Refresh，换盘符也应能认出原目标。不要用同盘符其他盘代替。
+3. 清空实验勾选，核对 “Tick at least one experiment above first.”。重新勾选实验及两盘，检查三种报告状态。点 Export，确认先出现 “Updating report i / n …”，最新报告未重写，随后 Windows 显示复制进度。检查两盘依次各自先复制实验再复制该实验的媒体。
+4. 复制期间移动主窗口、切换可用面板，确认界面响应、导出窗口按钮禁用。完成后核对两盘文件夹、报告、TDMS、日志、媒体索引、照片和视频，检查未混入其他实验，未生成 `.lda-export/`。打开副本报告检查链接。
+5. 在测试副本中修改同名文件，重导。确认 Windows 弹出冲突对话框，分别试替换和跳过，核对结果。在大文件复制途中从 Windows 取消，确认 LDA 提示取消或失败，按钮恢复，可再次导出。
+6. 在备份实验中保留一个旧名 Pipette 文件夹，本地只留同号新名目录。另放一个不同编号目录作对照。再导出，确认只提示同号旧名，关闭提示后正常复制，新旧目录均在，已有旧清单未改写。

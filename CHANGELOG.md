@@ -14,7 +14,13 @@ Qt 消息和 Python warnings 进入日志队列，同一条 Qt 警告在 5 秒�
 
 查看器和报告按存储行定位标记和协议区间，CSV 时间列保留缺口经过的时间。无缺口的旧文件优先按 file_sample 定位，即使它与 sample − start_sample 不一致。缺口内的点无法跳转。data_lost 文件仍跳过报告估计，末尾丢弃块内的标记不再干扰此前的分段检查。详见[验收步骤](docs/HARDWARE_VALIDATION.md#alpha18-metadata)。
 
+Data → Export 在复制前自动生成缺失的报告、更新早于最近 TDMS 的报告。Settings → Export 为每个备份位置分别指定实验和照片的最终文件夹。旧路径按原预览换算，首次打开请核对。未连接的备份位置会跳过，同一实验下同号 Pipette 的旧名文件夹会提示并保留。
+
+Windows 系统窗口负责复制进度、同名冲突和取消。LDA 停止续传、复制后校验和写入 [lda-export/1](docs/DATA_FORMAT.md#lda-export1)，保留已有清单。非 Windows 平台可以查看设置和实验列表，不能执行复制。未改采集、TDMS 或报告结构。
+
 **验证**　macOS 27.3 arm64、Python 3.13.1 离屏仿真。第一轮审查修订后，事件顺序、断盘重试、重启后更正、Qt 致命消息子进程和警告汇总、合成 TDMS 查看器及报告等定向测试 112 项通过。第二轮修订后，切换实验、管号或数据根目录、保留手工及旧版目录名、匹配最近改名请求等定向测试 94 项通过。`tools/dev/run_tests.sh -q -o faulthandler_timeout=120` 全量 2910 项通过、1 项失败（754.02 秒）。唯一失败的 `test_private_references` 单独复跑仍指向基线 b885105 已有的 HANDOFF 第 47 行私有路径引用。未接真实硬件。Windows 文件占用及回滚、录制与断盘恢复、查看器和 CSV、控制台选择状态待验。
+
+**导出验证**  macOS 临时目录、合成数据和 Windows 复制替身测试中，导出 40 项通过。全量 2850 项通过、1 项失败（显微镜窗口宽度 1218 时状态栏位置变化，单项和四种宽度复跑均通过）。COM 调用、系统交互、双盘复制及断盘行为尚待[实验室 Windows 验收](docs/HARDWARE_VALIDATION.md#alpha18-export)。
 
 ## [4.2.0-alpha.17] — 2026-12-19
 

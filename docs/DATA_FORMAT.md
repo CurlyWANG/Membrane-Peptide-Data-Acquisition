@@ -191,6 +191,8 @@ From 4.2.0-alpha.17, `Resource usage` includes `allocated_blocks`, the Python in
 
 ## lda-export/1
 
+**自 4.2.0-alpha.18 起停用，旧备份里已有的保留不动。** 新导出不创建或更新 `.lda-export/`，也不再读取历史清单判断副本是否最新。以下清单说明仅适用于旧版。独立的 `.lda-export-target.json` 仍用于盘符变化后的定位。旧设置沿用原目标根目录的标记，新选的两个最终文件夹分别使用各自的标记。Windows 复制不改写报告内的链接。更换数据和照片的相对位置后，需人工检查副本链接。
+
 Internal copy manifest introduced in 4.2.0-alpha.11. It records a local verified copy, without a transfer receipt. It does not define the future experiment package. TDMS, media databases, reports and journals retain their original bytes. Ignore `.lda-export/` when importing a report. Keep the original experiment ID, report-root and file identities.
 
 - The chosen target contains `.lda-export-target.json` with a random `id`, initial `name` and timezone-aware `created_at`. The settings label may change independently. A target is identified by ID and directory path within its volume.
