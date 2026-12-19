@@ -1,8 +1,12 @@
 # 项目状态与交接
 
-## 当前状态（2026-12-18）
+## 当前状态（2026-12-19）
 
-`main` 为 `4.2.0-alpha.16`（相机断帧诊断日志，见开发待办相机一条），已推送，未打标签，待 Hydrogen 补审。alpha.15：alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 仍直接写 stderr，选择状态下仍可能卡住所在线程，Director 定为并进 B 一起做（qInstallMessageHandler + logging.captureWarnings），若用户在 alpha.15 上点黑窗口仍卡住并发回 hang 日志再提前；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
+`main` 为 `4.2.0-alpha.17`，已推送，未打标签，Claude 审查一轮加修订，未经 Hydrogen。来由：12-18 实验三次采集停止（三次都未在录）为 AO 欠载，日志显示 gen2 垃圾回收停顿从约 56 ms 涨到约 300 ms，超过 250 ms 输出提前量；次因是录制文件表整表重建。已确认的一个增长源是 SICM 位置观测的 StageBuffer 保留全部历史，alpha.17 每 512 行压缩已处理部分，录制文件表改为增量刷新，开始 Monitoring 失败写完整异常，并加停采后对象类型统计（Object census）和 Resource usage 的 allocated_blocks。审查实测该源只解释实验室增长的约五分之一，可能还有其他来源，靠新日志定位。临时缓解：Output lead time 改 1000 ms，由用户决定。待实验室按 [alpha17-long-run](HARDWARE_VALIDATION.md#alpha17-long-run) 长时运行后发回日志。
+
+进行中（未合并）：alpha.18 = B1（新实验 P01、Pipette 文件夹首次录音才建、Metadata changed fields、Qt/warnings 走日志队列、缺口换算统一、录后更正 metadata 时文件夹改名）+ B2（导出改为先更新报告再调用 Windows 系统复制，设置改为数据、照片两个最终路径，停用 lda-export/1，Notebook 已确认无依赖；取代下文“不改用 Windows 系统复制”）。alpha.18 进实验室前须 Director 确认 Notebook 的录制主键兼容版本已装好；已导入 Notebook 的实验先不要改 metadata。
+
+alpha.16（相机断帧诊断日志，见开发待办相机一条）待 Hydrogen 补审。alpha.15：alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 仍直接写 stderr，选择状态下仍可能卡住所在线程，Director 定为并进 B 一起做（qInstallMessageHandler + logging.captureWarnings），若用户在 alpha.15 上点黑窗口仍卡住并发回 hang 日志再提前；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
 
 alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydrogen 与 Claude 审查后合并，只做 macOS 合成数据验证；采集、TDMS 和报告结构不变。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
 
@@ -20,6 +24,7 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 等实验室验收
 
+- alpha.17 按[长时运行](HARDWARE_VALIDATION.md#alpha17-long-run)开 SICM 连续运行数小时，发回当天全部日志（Side panels → Open log folder 整个文件夹打包），看 gen2 停顿是否仍增长及 Object census 指向什么。
 - alpha.15 按[日志队列](HARDWARE_VALIDATION.md#alpha15-logging)在 Windows 仿真模式下点黑色控制台进入“选择”，确认界面和采集继续、日志增长，Esc 恢复，正常退出末行为 exited normally；不需要硬件。实验电脑 12-18 实验已用 alpha.15（用户更正）；控制台“选择”检查仍按此节补做。
 - alpha.14 按[缺口后增益换算](HARDWARE_VALIDATION.md#alpha14-calibration-gaps)筛查 018–020 及后续实验，与 NPA 对照切换点电流。
 - alpha.13 按[报告条件](HARDWARE_VALIDATION.md#alpha13-report-conditions)核验 018–020、NPA 与旧版 Notebook 导入。
