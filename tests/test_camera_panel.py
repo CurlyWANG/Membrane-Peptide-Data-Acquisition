@@ -126,6 +126,7 @@ def test_camera_movie(panel, monkeypatch, invalid):
     entries = struct.unpack_from(">I", data, table+8)[0]
     last_delta = struct.unpack_from(">I", data, table+8+8*entries)[0]
     assert (duration - last_delta) / scale == pytest.approx(intervals * period / 1000, abs=.001)
+    p.ws.experiment.claim_file("IV")
     events = [json.loads(line) for line in
               (journal_dir(p.ws.experiment.folder()) / "events.jsonl").read_text().splitlines()]
     for kind in ("Video started", "Video saved"):
@@ -363,6 +364,7 @@ def test_snapshot(panel, monkeypatch):
     assert meta["gain_display"] == "x1.5" and meta["gain_multiplier"] == 1.5
     assert meta["contrast"] == "Normal"
     assert meta["exposure_ms"] == 25 and meta["exposure_display"] == "40"
+    p.ws.experiment.claim_file("IV")
     events = (journal_dir(context[0]) / "events.jsonl").read_text().splitlines()
     event = next(e for e in map(json.loads, events) if e["type"] == "Image captured")
     assert meta.items() <= event.items()
@@ -400,6 +402,7 @@ def test_snapshot_nis_candidate_is_display_only(panel, monkeypatch):
     until(lambda: panel.photo_job is None)
     with Image.open(panel.current) as im:
         meta = json.loads(im.tag_v2[270])
+    panel.ws.experiment.claim_file("IV")
     events = (journal_dir(panel.ws.experiment.folder()) / "events.jsonl").read_text().splitlines()
     event = next(e for e in map(json.loads, events) if e["type"] == "Image captured")
     for record in (meta, event):

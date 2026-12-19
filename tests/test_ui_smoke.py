@@ -672,12 +672,15 @@ def test_unsaved_event_log_indicator_stays_until_the_entries_are_written(tmp_pat
     w.show()
     app.processEvents()
     assert not w.journal_label.isVisible()
+    ws.experiment.claim_file("IV")
+    (tmp_path / "d").rename(tmp_path / "offline")
     (tmp_path / "d").write_text("not a folder")
     ws.add_event("Membrane formed", "")
     ws.poll()
     app.processEvents()
     assert w.journal_label.isVisible() and w.journal_label.text() == "● Event log not saved (1)"
     (tmp_path / "d").unlink()
+    (tmp_path / "offline").rename(tmp_path / "d")
     assert ws.experiment.retry_unsaved(force=True) == 0
     ws.poll()
     app.processEvents()

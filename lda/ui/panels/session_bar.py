@@ -175,19 +175,13 @@ class SessionBar(QWidget):
     def _sample(self):
         return self.ws.sample_index if self.ws.monitoring else None
 
-    def _set_md(self, group, key, value):
-        md = self.ws.experiment.snapshot()
-        if str(md[group].get(key, "")) != str(value):
-            md[group][key] = value
-            self.ws.experiment.update(md, self._sample())
-            self.experiment_changed.emit()
-
     def _exp_edited(self):
         text = self.exp.currentText().strip()
         if text and text != self.ws.experiment.experiment_id:
             if text not in self.recent_ids:
                 self.recent_ids.insert(0, self.ws.experiment.experiment_id)
-            self._set_md("experiment", "id", text)
+            self.ws.experiment.select_experiment(text, self._sample())
+            self.experiment_changed.emit()
             self.refresh()
 
     def _pip_changed(self, v):

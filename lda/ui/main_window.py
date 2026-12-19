@@ -9,7 +9,8 @@ import logging
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
@@ -131,6 +132,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self.stack, 1)
         self.setCentralWidget(central)
         self.file_catalog = RecordingFiles(self)
+        self.ws.experiment.before_rename = self._release_folder
+        self._reopen_view = None
         self.file_catalog.ready.connect(self._show_recording_files)
         self.recording_tab.files_requested.connect(self._refresh_data_files)
         self._build_statusbar()
@@ -1260,6 +1263,52 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self._experiment_changed()
 
+    def _folder_readers(self):
+        jobs = (self.viewer.future, self.file_catalog.future, self.report_future, self.psd_tab.future,
+                self.export_dialog.future if self.export_dialog else None)
+        return [job for job in jobs if job is not None and not job.done()]
+
+    def _release_folder(self, folder):
+        # Never block the GUI waiting for a reader. Workstation.poll tries again.
+        if self._folder_readers():
+            return False
+        if self.psd_tab.export_timer.isActive():
+            self.psd_tab.finish_export()
+        viewer = self.viewer
+        if viewer.file and viewer.file.path.is_relative_to(folder):
+            self._reopen_view = viewer.file.path.relative_to(folder)
+            viewer._timer.stop()
+            viewer.pending = None
+            viewer.generation += 1
+            viewer.file.close()
+            viewer.file = None
+        return True
+
+    def _folder_changed(self, old, actual, error):
+        if self._reopen_view is not None:
+            relative, self._reopen_view = self._reopen_view, None
+            self.viewer.open(actual / relative)
+        if actual.name != old.name:
+            latest = self.psd_tab.latest
+            if latest and latest.is_relative_to(old):
+                self.psd_tab.latest = actual / latest.relative_to(old)
+            # Keep in-flight photo and video contexts on the same pipette.
+            self.microscope.contexts[:] = [(actual, *ctx[1:]) if ctx[0] == old else ctx
+                                           for ctx in self.microscope.contexts]
+            target = self.session.note_target
+            if target and target.path.parent == old:
+                self.session.note_target = replace(target, path=actual / target.path.name)
+            self.file_catalog.cache.clear()
+            self.recording_tab.files.setRowCount(0)
+            self.data_files.clear()
+            self.quick.file_names.clear()
+            self.microscope.remember_context()
+            self.session.refresh()
+            self.recording_tab.refresh_files()
+            self._save_experiment()
+        if error:
+            QMessageBox.warning(self, "Folder rename", error)
+
     def _experiment_changed(self):
         self.data_experiment.clear()
         self.microscope.remember_context()
@@ -1337,6 +1386,8 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("The event log could not be written. Check the data disk.", 15000)
             elif payload["recovered"]:
                 self.statusBar().showMessage(f"Event log saved: {payload['recovered']} waiting entries written.", 15000)
+        elif topic == "folder.changed":
+            self._folder_changed(*payload)
         elif topic == "ui.error":
             self._error("Automation stopped", str(payload))
         elif topic == "acquisition.saturation":
@@ -1598,6 +1649,9 @@ class MainWindow(QMainWindow):
                 shown = True
             QApplication.processEvents()
             time.sleep(0.05)
+        if ws.experiment.corrections_pending and ws.recording.idle:
+            wait(self._folder_readers())
+            ws.experiment.flush_corrections()
         s = self.settings
         s.setValue("ui/geometry", self.saveGeometry())
         for sp, key in ((self.vsplit, "ui/v3/vsplit"), (self.hsplit, "ui/v3/hsplit"), (self.rsplit, "ui/v3/rsplit_two_panels")):

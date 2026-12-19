@@ -189,14 +189,17 @@ def discover(layout, today=None, cancel=None, warnings=None):
             if cancel and cancel.is_set():
                 raise CancelledError
             suffix = path.suffix.lower()
-            if suffix == ".tdms" or (suffix in MEDIA_SUFFIXES and path.is_relative_to(exp.media)):
+            # Folder corrections leave TDMS mtimes intact but invalidate report origins.
+            journal = path.name == "events.jsonl" and path.is_relative_to(root / "Reports" / "Logs")
+            if journal or suffix == ".tdms" or (suffix in MEDIA_SUFFIXES and path.is_relative_to(exp.media)):
                 try:
                     stamp = path.stat()
                 except OSError:
                     warnings.append(f"Cannot check {path}. Check source access and refresh.")
                     continue
-                recent |= datetime.fromtimestamp(stamp.st_mtime).date() == today
-                if suffix == ".tdms":
+                if not journal:
+                    recent |= datetime.fromtimestamp(stamp.st_mtime).date() == today
+                if journal or suffix == ".tdms":
                     latest = max(latest, stamp.st_mtime_ns)
         state = _report_state(exp, latest)
         items.append(replace(exp, today=recent, report=state))

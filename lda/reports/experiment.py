@@ -439,7 +439,10 @@ def generate_report(root, *, media_index=None, output=None, experiment_name=None
         discovered.extend((path, number, "") for path in tiffs(folder / "Pic"))
         files.sort(key=lambda f: (timestamp(f["stamp"]), f["filename"]))
         append_folder(conditions, folder, label, number, pipette_md, files)
-        pips.append(dict(id=pip_id, label=label, number=number, info=info, files=files, folder=folder.name))
+        corrections = [event for event in p_events if event.get("type") == "Folder renamed"
+                       and not event.get("error") and event.get("old_name") and event.get("new_name")]
+        pips.append(dict(id=pip_id, label=label, number=number, info=info, files=files, folder=folder.name,
+                         corrections=corrections))
         for journal in journal_paths(folder, "protocol_runs.jsonl", root):
             logs.append(link(journal, canonical, f"{folder.name} / {os.path.relpath(journal, journal_dir(folder, root))}"))
             for run in log_entries(journal, issues):

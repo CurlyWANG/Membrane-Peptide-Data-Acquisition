@@ -24,6 +24,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .folder_correction import Correction, recover_logs
+from .recording_paths import pipette_number, recording_paths
 from .report_files import experiment_root, journal_dir, journal_lock, safe_name as _safe_name
 from .metadata import empty_metadata, inherit_for_new_pipette, merge_metadata
 from .file_notes import ACQUISITION_NOTE, NoteTarget, is_legacy_file_note, read_file_notes
@@ -69,7 +71,18 @@ class ExperimentManager:
         self.file_pattern = "{trial}-{n:03d}"
         self.events: list[dict] = []
         self._file_notes = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._corrections: dict[Path, Correction] = {}
+        self._retry_correction = set()
+        self._split_logs = {}
+        self._moved = {}
+        self.rename_ready = lambda: True
+        self.before_rename = lambda folder: True
+        self.after_rename = lambda old, actual, error: None
+        self.rename_error = ""
+        # Unclaimed pipettes share their experiment's next recording destination.
+        self._pending: dict[tuple[Path, str], list[tuple[str, bytes]]] = {}
+        self._recorded: set[Path] = set()
         # Journal lines (events, protocol runs) that could not be written yet, oldest first. They are
         # written as soon as their folder is reachable again; a copy goes to the program log folder.
         self._unsaved: list[tuple[Path, bytes]] = []
@@ -129,8 +142,8 @@ class ExperimentManager:
     def report_root(self, folder=None, experiment=None):
         return experiment_root(folder or self.folder(), experiment or self.experiment_id, self.data_root)
 
-    def _base_folder(self) -> Path:
-        rel = self.folder_pattern.format(experiment=_safe_name(self.experiment_id), pipette=self.pipette)
+    def _base_folder(self, experiment=None) -> Path:
+        rel = self.folder_pattern.format(experiment=_safe_name(experiment or self.experiment_id), pipette=self.pipette)
         return self.data_root / Path(*[_safe_name(p) for p in Path(rel).parts])
 
     def _concentration(self) -> str:
@@ -141,6 +154,16 @@ class ExperimentManager:
             return f"{value} {unit}"
         return value
 
+    def _has_recording(self, folder: Path) -> bool:
+        # Remember known destinations even while their volume is disconnected.
+        if folder in self._recorded:
+            return True
+        if ((folder / "pipette.json").is_file() or (folder / ".recording-order.sqlite").is_file()
+                or next(recording_paths(folder), None) is not None):
+            self._recorded.add(folder)
+            return True
+        return False
+
     def folder(self) -> Path:
         base = self._base_folder()
         if base in self._folders:
@@ -150,10 +173,17 @@ class ExperimentManager:
             for path in sorted(base.parent.iterdir()):
                 if path != base and not path.name.startswith(base.name + "__"):
                     continue
-                if path.is_dir() and ((path / "pipette.json").exists() or (path / "images").is_dir()
-                                      or (path / ".recording-order.sqlite").exists() or any(path.glob("*.tdms"))):
+                if path.is_dir() and (self._has_recording(path) or (path / "images").is_dir()):
                     self._folders[base] = path
+                    root = self.report_root(path)
+                    with journal_lock:
+                        recovered = recover_logs(base, path, root)
+                        if recovered != journal_dir(path, root):
+                            self._split_logs[path] = recovered
                     return path
+        return self._desired_folder(base)
+
+    def _desired_folder(self, base):
         md = self.metadata
         program = str(md["pipette"].get("program", "")).strip()
         solution = " ".join(str(md["electrolyte"].get(k, "")).strip()
@@ -238,6 +268,10 @@ class ExperimentManager:
                 db.execute("INSERT INTO claims VALUES (?, ?, ?)", (seq, TRIAL_NAMES.get(trial, trial), n))
             self._folders[self._base_folder()] = folder
             self.set_counter(trial, n + 1)
+            self._recorded.add(folder)
+            destination = self._split_logs.get(folder) or journal_dir(folder, self.report_root(folder))
+            for name, line in self._pending.pop((self.data_root, self.experiment_id), ()):
+                self._append_line(destination / name, line)
             if save_metadata:
                 self.save()
             return path
@@ -270,10 +304,49 @@ class ExperimentManager:
             md["amplifier"] = self.amplifier_snapshot()
         return md
 
+    def select_experiment(self, name: str, sample_index: int | None = None) -> None:
+        """Restore the last claimed pipette before emitting a single toolbar edit."""
+        base = self._base_folder(name)
+        root = self.report_root(base, name)
+        latest = None
+        for manifest in base.parent.glob("*/pipette.json"):
+            try:
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+                if data.get("experiment_id", name if base.parent == root else None) != name:
+                    continue
+                candidate = manifest.stat().st_mtime_ns, int(data["pipette"]["number"])
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                continue
+            if latest is None or candidate > latest:
+                latest = candidate
+        # Legacy nested recordings can predate pipette.json. A flat folder
+        # without its manifest cannot be attributed to a particular experiment.
+        if latest is None and base.parent == root:
+            for folder in root.glob("*"):
+                number = pipette_number(folder)
+                if number is None or (folder / "pipette.json").exists():
+                    continue
+                try:
+                    if next(recording_paths(folder), None) is not None:
+                        latest = max(latest or (0, 0), (folder.stat().st_mtime_ns, number))
+                except OSError:
+                    continue
+        md = self.snapshot()
+        md["experiment"]["id"] = name
+        if latest:
+            md["pipette"]["number"] = latest[1]
+        elif not root.is_dir():
+            md["pipette"]["number"] = 1
+        self.counters.clear()
+        self._counter_folder = None
+        self.update(md, sample_index)
+
     def update(self, md: dict, sample_index: int | None = None) -> list[str]:
         """Replace metadata; returns 'group.key' names that changed (logged as an event)."""
-        before = self.folder()
         base = self._base_folder()
+        identity = self.experiment_id, self.pipette
+        before = self.folder()
+        previous = self._desired_folder(base)
         changed = []
         for g, vals in md.items():
             if not isinstance(vals, dict):
@@ -289,20 +362,74 @@ class ExperimentManager:
         self.metadata = merge_metadata(empty_metadata(), md)
         if base != self._base_folder():
             self.trial_label = ""
-        if changed and base == self._base_folder():
-            after = self.folder()
-            # Early metadata edits may already have generated a pipette event log.
-            if before != after and before.is_dir() and not after.exists():
-                if all(p.name == "events.jsonl" for p in before.iterdir()):
-                    with journal_lock:
-                        old_log = journal_dir(before, self.report_root(before))
-                        new_log = journal_dir(after, self.report_root(after))
-                        if old_log.exists() and not new_log.exists():
-                            old_log.rename(new_log)
-                        before.rename(after)
         if changed:
-            self.add_event("Metadata changed", ", ".join(changed[:12]), sample_index)
+            self.add_event("Metadata changed", ", ".join(changed[:12]), sample_index,
+                           extra={"fields": changed.copy()})
+        if identity == (self.experiment_id, self.pipette) and base == self._base_folder() and self._has_recording(before):
+            desired = self._desired_folder(base)
+            if desired.name == before.name:
+                self._corrections.pop(base, None)
+                self._retry_correction.discard(base)
+            elif previous.name != desired.name or base in self._retry_correction:
+                self._corrections[base] = Correction(base, before, desired, self.report_root(before),
+                                                     self.experiment_id, self.pipette, self.media_index())
+                self.flush_corrections()
         return changed
+
+    @property
+    def corrections_pending(self):
+        return bool(self._corrections)
+
+    def flush_corrections(self):
+        """UI thread only. Keep the latest correction per pipette until the writer drains."""
+        for base, change in list(self._corrections.items()):
+            if not self.rename_ready() or not self.before_rename(change.old):
+                return
+            del self._corrections[base]
+            with self._lock, journal_lock:
+                if change.old in self._split_logs:
+                    actual = change.old
+                    error = f"Logs are still in {self._split_logs[actual]}. Close programs using them and restart LDA."
+                else:
+                    actual, error = change.move()
+                self.rename_error = error
+                old = change.old
+                fields = dict(experiment=change.experiment, pipette=change.pipette,
+                              old_name=old.name, new_name=actual.name, reason="correction")
+                if error:
+                    fields.update(error=error, requested_name=change.new.name)
+                    self._retry_correction.add(base)
+                else:
+                    self._retry_correction.discard(base)
+                if actual.name != old.name:
+                    if error:
+                        fields["split_logs"] = True
+                        self._split_logs[actual] = journal_dir(old, change.root)
+                    self._relocate(change)
+                self.add_event("Folder renamed", f"{old.name} → {actual.name}", extra=fields, folder=actual)
+            self.after_rename(old, actual, error)
+
+    def _relocate(self, change):
+        old, new = change.old, change.new
+        self._folders[change.base] = new
+        self._recorded.discard(old)
+        self._recorded.add(new)
+        if old != new:  # Windows paths compare equal on case-only corrections.
+            self._moved = {k: new if v == old else v for k, v in self._moved.items() if k != new}
+            self._moved[old] = new
+        if self._counter_folder == str(old):
+            self._counter_folder = str(new)
+        self._file_notes = {(new if folder == old else folder, exp, pip): notes
+                            for (folder, exp, pip), notes in self._file_notes.items()}
+        source = journal_dir(old, change.root)
+        target = self._split_logs.get(new) or journal_dir(new, change.root)
+        self._unsaved = [(target / path.name if path.parent == source else path, line)
+                         for path, line in self._unsaved]
+        from .media_index import relocate_recordings
+        try:
+            relocate_recordings(change.index, change.experiment, change.pipette, old, new)
+        except (OSError, sqlite3.Error):
+            log.exception("Could not update TDMS references in %s", change.index)
 
     def new_pipette(self) -> int:
         self.trial_label = ""
@@ -374,20 +501,27 @@ class ExperimentManager:
     def _append_jsonl(self, name: str, obj: dict, folder: Path | None = None, *, require_saved=False) -> None:
         """Append one journal line. Callers hold self._lock.
 
-        With require_saved a failure raises. Otherwise the entry is kept in memory (and in the
-        fallback file) and written, in order, once the folder can be written again: a data disk
-        that drops out during an experiment must not lose the event log without anyone noticing.
+        Durable notes raise on failure. Other lines wait for the first claim
+        or, for an established destination, enter the disk retry queue on error.
         """
-        folder = folder or self.folder()
+        folder = self._moved.get(folder, folder) if folder else self.folder()
         line = (json.dumps(obj, ensure_ascii=False, default=str) + "\n").encode("utf-8")
-        path = journal_dir(folder, self.report_root(folder, obj.get("experiment"))) / name
+        path = (self._split_logs.get(folder) or journal_dir(folder, self.report_root(folder, obj.get("experiment")))) / name
+        if not require_saved and not self._has_recording(folder):
+            key = self.data_root, obj.get("experiment") or self.experiment_id
+            self._pending.setdefault(key, []).append((name, line))
+            self._fallback({"pending": name, "entry": line.decode("utf-8").rstrip("\n")})
+            log.info("Pending %s: %s", name, line.decode("utf-8").rstrip())
+            return
+        self._append_line(path, line, require_saved)
+
+    def _append_line(self, path: Path, line: bytes, require_saved=False) -> None:
         if self._unsaved and time.monotonic() >= self._journal_retry_at:
             self._retry_unsaved()
         if not require_saved and any(held == path for held, _ in self._unsaved):
             self._hold(path, line, None)            # earlier entries of this journal are still waiting
             return
         try:
-            folder.mkdir(parents=True, exist_ok=True)
             self._write_journal(path, line, require_saved)
         except OSError as exc:
             if require_saved:

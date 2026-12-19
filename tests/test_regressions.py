@@ -285,7 +285,7 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     source = tmp_path / "NIS"
     source.mkdir()
     panel.watcher.set_folder(source)
-    original_folder = ws.experiment.folder()
+    original_folder = ws.experiment.claim_file("IV").parent
     photo = source / "auto.tif"
     photo.write_bytes(b"original camera file")
     stamp = time.time() - 1
@@ -316,6 +316,7 @@ def test_nis_photo_saved_before_switch_is_archived_with_previous_pipette(ws, tmp
     panel.note.setText("Approached")
     panel.remember_context()
     panel._import(photo)
+    ws.experiment.claim_file("IV")
     event = json.loads((journal_dir(ws.experiment.folder()) / "events.jsonl").read_text().splitlines()[-1])
     assert event["cell"] == "Cell2" and event["pipette"] == 2
     assert (media / "Cell2/Pipette-02/Cell2_E.coli_Pipette2_Approached.tif").is_file()

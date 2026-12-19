@@ -262,6 +262,13 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
                       f'<td><select class="flag-select" aria-label="{label} 初筛标记" data-en-aria-label="{label} review flag" data-draft="{mark_key}">{opts}</select></td>'
                       f'<td><input class="brief" aria-label="{label} 简述" data-en-aria-label="{label} summary" data-draft="{mark}.brief" placeholder="写一句判断依据" data-en-placeholder="Brief reason for your assessment"></td></tr>')
         rows = media_by_pip[key]
+        for change in p.get("corrections", ()):
+            when = stamp(change.get("wall_time"))
+            at = when.strftime("%Y-%m-%d %H:%M:%S") if when else "—"
+            old, new = change["old_name"], change["new_name"]
+            message = ui(f"文件夹名已于 {at} 由 {old} 改为 {new}，此前录的文件内部和文件名仍记原条件。",
+                         f"Folder renamed on {at} from {old} to {new}. Earlier files and their names retain the original conditions.")
+            rows.append((change.get("wall_time"), f'<div class="meta">{message}</div>'))
         for f in p["files"]:
             rows.append((f["stamp"], record_row(f, p["label"])))
             points.append((f["stamp"], f.get("duration", 0), f["trial"], f["id"], f["filename"]))

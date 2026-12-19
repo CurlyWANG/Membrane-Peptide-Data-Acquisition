@@ -69,6 +69,8 @@ class Workstation:
         root = Path(data_root) if data_root else Path.home() / "LDA-Data" / "Simulated"
         self.experiment = ExperimentManager(
             root, simulated=self.profile.simulated, amplifier_snapshot=lambda: asdict(self.profile.amplifier))
+        self.experiment.rename_ready = lambda: self.recording.active is None and self.recording.idle
+        self.experiment.after_rename = self._folder_changed
         self.library = ProtocolLibrary(library_dir or Path.home() / ".lda-protocols")
         self.sweep = ParameterSweep()
         self.record_options = RecordOptions()
@@ -519,6 +521,20 @@ class Workstation:
     # ==================================================================
     # Events & housekeeping
     # ==================================================================
+    def _folder_changed(self, old, actual, error):
+        if actual.name != old.name:
+            session = self.recording.last_session
+            if session and session.path.parent == old:
+                session.path = actual / session.path.name
+                if session.series:
+                    session.series.paths[:] = [actual / path.name for path in session.series.paths]
+            for key, target in list(self._last_note_targets.items()):
+                if target is None and key[0] == old.parent:
+                    del self._last_note_targets[key]
+                elif target and target.path.parent == old:
+                    self._last_note_targets[key] = NoteTarget(actual / target.path.name, target.experiment, target.pipette)
+        self.bus.publish("folder.changed", (old, actual, error))
+
     def file_note_target(self) -> NoteTarget | None:
         exp = self.experiment
         folder = exp.folder()
@@ -663,6 +679,7 @@ class Workstation:
                     self._sweep_auto = None
             if executed is not None:
                 self.bus.publish("sweep.changed", self.sweep)
+        self.experiment.flush_corrections()
         now = time.time()
         auto = self._sweep_auto
         if auto and auto.get("due") and now >= auto["due"] and not self.protocols.active:

@@ -56,3 +56,16 @@ def register_session(session):
                 return session.first_wall + (sample - session.start_sample) / session.rate
         for name in cells:
             register(index, "tdms", path, group["experiment"], group["pipette"], name, wall(first), wall(last))
+
+
+def relocate_recordings(index, experiment, pipette, old, new):
+    """Update reverse TDMS lookups only. The media directory and TDMS headers stay put."""
+    if not index.is_file():
+        return
+    with closing(sqlite3.connect(index)) as db, db:
+        rows = db.execute("SELECT rowid, path FROM files WHERE kind='tdms' AND experiment=? AND pipette=?",
+                          (experiment, pipette)).fetchall()
+        for rowid, path in rows:
+            source = Path(os.path.normpath(index.parent / path))
+            if source.parent == old.absolute():
+                db.execute("UPDATE files SET path=? WHERE rowid=?", (relative(new / source.name, index.parent), rowid))

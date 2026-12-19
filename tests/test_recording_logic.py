@@ -232,8 +232,14 @@ def test_pipette_recording_names(tmp_path):
             ("IV", "sealed", "0004-IV sealed-001")]:
         em.trial_label = label
         assert em.next_file(trial) == em.claim_file(trial) == folder / (name + ".tdms")
+        (folder / (name + ".tdms")).touch()
+    names = {p.name: p.read_bytes() for p in folder.iterdir()}
     md["peptide"]["concentration"] = "0.1"
     em.update(md)
+    assert not folder.exists()
+    folder = em.folder()
+    assert folder.name.endswith("Alamethicin 0.1 µM")
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == names
     other = ExperimentManager(tmp_path)
     other.restore(em.state())
     assert other.claim_file("DT") == folder / "0005-Detection 0.1 uM Alamethicin-001.tdms"
@@ -530,6 +536,8 @@ def test_unwritable_event_log_is_reported_kept_and_written_later(tmp_path, caplo
     w.experiment.journal_fallback = tmp_path / "fallback.jsonl"
     seen = []
     w.bus.subscribe("journal.unsaved", lambda _t, payload: seen.append(payload))
+    w.experiment.claim_file("IV")
+    (tmp_path / "data").rename(tmp_path / "offline")
     (tmp_path / "data").write_text("not a folder")                 # the data root is unavailable
     with caplog.at_level("ERROR"):
         w.add_event("Membrane formed", "first")
@@ -543,6 +551,7 @@ def test_unwritable_event_log_is_reported_kept_and_written_later(tmp_path, caplo
     assert [json.loads(h["entry"]).get("type") for h in held] == ["Membrane formed", "Peptide added", None]
 
     (tmp_path / "data").unlink()                                   # the disk is back
+    (tmp_path / "offline").rename(tmp_path / "data")
     assert w.experiment.retry_unsaved(force=True) == 0
     w.add_event("Note", "third")
     w.poll()
