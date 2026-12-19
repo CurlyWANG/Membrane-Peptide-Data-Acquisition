@@ -403,7 +403,10 @@ def test_estimates_follow_recording_identity_and_keep_repeats():
     assert 'href="#unknown"' not in summary and 'href="#unknown"' in detail
     assert summary.index('href="#formed1"') < summary.index('href="#formed2"') < summary.index('href="#p2"')
     assert 'href="#other"' in summary.split('href="#p2"')[1]
-    pips[0]["info"]["estimates"] = ["7.7 GΩ"]
+    pips[0]["info"].update(estimates=["7.7 GΩ"], resistance=4)
+    _, _, curated = pipette_facts(pips[0], ["成膜后电阻"], [], [], [], measurements["p1"])
+    assert len(curated) == 2 and "7.7 GΩ" in curated[0] and "4 MΩ" in curated[1]
+    assert " ".join(curated).count("成膜后电阻") == 1
     mixed = estimate_tables(pips, measurements, {"estimate_columns": ["最高电阻"]}, "")
     assert "最高电阻" in mixed and "7.7 GΩ" in mixed and 'href="#other"' in mixed
 
