@@ -247,7 +247,7 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
         conditions = sorted({str(f["lipid"]) for f in p["files"] if f["lipid"]})
         if not conditions and (lipid := info.get("lipid") or (md.get("lipid") or {}).get("type")):
             conditions.append(str(lipid))
-        peptides = pipette_peptides(p)
+        peptides = pipette_peptides(p["files"], correction.get("pipettes", {}).get(p["label"], {}))
         trials = Counter(f["trial"] for f in p["files"])
         opts = ''.join(f'<option value="{v}" data-en="{LABELS[v]}">{v}</option>' for v in ("待初筛","优先回看","保留","可跳过"))
         legacy_id = info.get("legacy_id", "")

@@ -8,10 +8,10 @@ from lda.reports.experiment import generate_report
 from tools.dev.report_conditions import extract, write_tdms
 
 
-def record(root, pipette, number, name, amount, date="", **props):
+def record(root, pipette, number, name, amount, date="", unit="µM", **props):
     folder = root / f"Pipette-{pipette:02d}"
     folder.mkdir(exist_ok=True)
-    md = dict(peptide=dict(type=name, concentration=amount, unit="µM", prepared=date),
+    md = dict(peptide=dict(type=name, concentration=amount, unit=unit, prepared=date),
               lipid=dict(type="E.coli", concentration="10mg/ml", prepared="2026.10.26 13:05"),
               electrolyte=dict(composition="KCl", concentration="150mM", ph=7, prepared="unknown & pending"),
               amplifier=dict(model="Generic", alpha=pipette, beta=1),
@@ -86,3 +86,68 @@ def test_first_occurrence_and_resistance_only(tmp_path):
         assert value in overview
     for value in ("300 mV", "220 mV", "extra"):
         assert value not in overview and value in summaries[0] and value in page.split('class="auto-table"')[1].split("</table>")[0]
+
+
+def test_curation_overrides_recorded_fields_without_changing_evidence(tmp_path):
+    record(tmp_path, 1, 1, "Nisin", "10", "2026/10/26")
+    record(tmp_path, 2, 1, "Other", "10", "2026/10/26")
+    (tmp_path / "Reports").mkdir()
+    (tmp_path / "Reports/curation.json").write_text(json.dumps(dict(
+        experiment=tmp_path.name,
+        conditions=dict(lipid=dict(type="DPhPC"), peptide=dict(type="Alamethicin"),
+                        electrolyte=dict(ph=8), amplifier=dict(alpha=3)),
+        pipettes={"P01": dict(peptide="P01 override · 5 µM")})))
+    top, overview, summaries, page = sections(tmp_path)
+    assert "150 mM · KCl · pH 8" in top and "Generic · alpha 3 · beta 1" in top
+    assert "DPhPC · 10 mg/ml" in top and "Alamethicin · 10 µM" in top and "2026-10-26" in top
+    assert "Multiple" not in top and "P01 override" not in top
+    for row, expected in zip(summaries, ("P01 override · 5 µM", "Alamethicin · 10 µM"), strict=True):
+        assert f"DPhPC · {expected}" in row and expected in overview
+    assert overview.count("DPhPC") == 2 and "Nisin" not in overview and "E.coli" not in overview
+    original = extract(page)["recordings"][0]["metadata"]
+    assert original["peptide"]["type"] == "Nisin" and original["lipid"]["type"] == "E.coli"
+
+
+def test_recorded_pipette_info_is_not_a_peptide_override(tmp_path):
+    folder = tmp_path / "Pipette-01"
+    folder.mkdir()
+    write_tdms(folder / "0001-DT.tdms", np.zeros(50), metadata=dict(pipette=dict(peptide="stale")))
+    _, overview, summaries, _ = sections(tmp_path)
+    assert "stale" not in overview and "stale" not in summaries[0]
+
+
+def test_micro_units_ranges_and_approximate_concentrations(tmp_path):
+    for seq, amount in enumerate(("10-20", "10-20 μM", "~5", "~5μM", "10μM", "10"), 1):
+        record(tmp_path, 1, seq, "A", amount, unit="μM" if seq % 2 else "µM")
+    top, overview, summaries, _ = sections(tmp_path)
+    expected = "A · 10-20 µM、A · ~5 µM、A · 10 µM"
+    assert "Multiple (3)" in top and expected in overview and expected in summaries[0]
+
+
+def test_dated_then_undated_with_unreadable_and_missing_metadata(tmp_path):
+    from nptdms import ChannelObject, RootObject, TdmsWriter
+
+    (tmp_path / "experiment.json").write_text(json.dumps(dict(peptide=dict(type="stale"))))
+    record(tmp_path, 1, 1, "C", 1, start_time_estimate="")
+    record(tmp_path, 1, 2, "B", 2, second=30)
+    record(tmp_path, 1, 3, "A", 3, second=10)
+    record(tmp_path, 1, 4, "D", 4, start_time_estimate="")
+    folder = tmp_path / "Pipette-01"
+    (folder / "0005-broken.tdms").write_bytes(b"bad")
+    with TdmsWriter(folder / "0006-no-metadata.tdms") as writer:
+        writer.write_segment([RootObject(dict(schema="LDA-Studio/1", sample_rate=1000)),
+                              ChannelObject("Raw", "Current", np.zeros(50))])
+    top, overview, summaries, page = sections(tmp_path)
+    expected = "A · 3 µM、B · 2 µM、C · 1 µM、D · 4 µM"
+    assert "Multiple (4)" in top and "stale" not in top and "无法读取录制" in page
+    assert expected in overview and expected in summaries[0]
+    assert len(extract(page)["recordings"]) == 6
+
+
+def test_resistance_column_names():
+    from lda.reports.timeline import is_resistance_column
+
+    for name in ("起始电阻", "最高电阻", "裸管电阻", "成膜后电阻", "登记管阻", "Initial R", "Resistance"):
+        assert is_resistance_column(name), name
+    for name in ("历史 BV", "EP 击穿", "EP 1 nA 阈值", "breakdown", "threshold", "R threshold", "其他"):
+        assert not is_resistance_column(name), name
