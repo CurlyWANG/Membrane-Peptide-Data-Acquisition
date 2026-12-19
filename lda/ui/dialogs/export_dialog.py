@@ -1,18 +1,19 @@
-"""Modeless drive export. Only the GUI thread touches widgets and settings."""
-from concurrent.futures import CancelledError, ThreadPoolExecutor
-from dataclasses import asdict, replace
-import json
-from pathlib import Path
+"""Modeless Windows export. Only the GUI thread touches widgets and settings."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import sys
 from threading import Event
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QVBoxLayout)
 
-from ...reports.experiment import generate_report
 from ...storage.experiment_export import execute, prepare
 from ...storage.export_sources import Layout, discover
-from .export_targets import targets, key
+from .export_targets import targets, save_targets
+
+WINDOWS = sys.platform == "win32"
+WINDOWS_ONLY = "Export uses the Windows copy window and is available on Windows only."
 
 
 def blocked(window):
@@ -31,33 +32,28 @@ def blocked(window):
 
 
 def _scan(layout, rows, cancel):
-    found = []
+    found, warnings = [], []
     for t in rows:
         try:
-            folder = t.locate()
-            volume = folder
-            for _ in Path(t.relative).parts:
-                volume = volume.parent
-            found.append((replace(t, volume=str(volume)), f"Found · {folder}"))
+            found.append((t.relocated(), ""))
         except (ValueError, OSError) as exc:
             found.append((t, str(exc)))
-    warnings = []
     experiments = discover(layout, cancel=cancel, warnings=warnings)
     return experiments, found, warnings
 
 
-def _reports(experiments, cancel):
-    for exp in experiments:
-        if cancel.is_set():
-            break
-        if exp.report:
-            generate_report(exp.root, media_index=exp.media / "media_index.sqlite", experiment_name=exp.name)
+def _title(exp):
+    state = {"": "up to date", "media-only": "unavailable (photos only)", "missing": "missing — will be created first",
+             "outdated": "out of date — will be updated first"}[exp.report]
+    return f"{exp.name} · report {state}"
 
 
 def _add(widget, title, obj, checked):
-    item = QListWidgetItem(title, widget)
+    item = QListWidgetItem(title)
     item.setData(Qt.UserRole, obj)
     item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+    widget.addItem(item)
+    return item
 
 
 def _checked(widget):
@@ -70,211 +66,146 @@ class ExportDialog(QDialog):
         super().__init__(window)
         self.main = window
         self.setWindowTitle("Export experiments")
-        self.resize(760, 580)
+        self.resize(760, 420)
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Drive-export")
         self.cancel = Event()
-        self.future = self.plans = None
-        self.message = (0, "")
+        self.future = None
+        self.message = ""
         self.experiments, self.targets = QListWidget(), QListWidget()
-        self.results = QPlainTextEdit(readOnly=True)
-        self.issues = QScrollArea(widgetResizable=True)
-        self.issues.hide()
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.PlainText)
+        self.status = QLabel(wordWrap=True, textFormat=Qt.PlainText)
         for widget in (self.experiments, self.targets):
             widget.setWordWrap(True)
             widget.setTextElideMode(Qt.ElideNone)
-        self.bar = QProgressBar()
-        self.settings = QPushButton("Open settings…", clicked=self._settings)
-        self.generate = QPushButton("Generate missing / outdated reports", clicked=self._generate)
+        self.settings = QPushButton("Settings…", clicked=self._settings)
         self.start = QPushButton("Export", clicked=self._start)
         self.stop = QPushButton("Close", clicked=self.reject)
         self.reload = QPushButton("Refresh", clicked=self.scan)
         body = QVBoxLayout(self)
-        body.addWidget(QLabel("Experiments · selected by today’s recordings and media"))
+        body.addWidget(QLabel("Experiments · today’s are ticked"))
         body.addWidget(self.experiments)
-        body.addWidget(self.generate)
-        body.addWidget(QLabel("Targets · select a row to open its settings"))
+        body.addWidget(QLabel("Copy to"))
         body.addWidget(self.targets)
-        body.addWidget(self.results)
-        body.addWidget(self.issues)
-        body.addWidget(self.status)
-        body.addWidget(self.bar)
         actions = QHBoxLayout()
-        for b in (self.settings, self.reload, self.start, self.stop):
+        actions.addWidget(self.status, 1)
+        for b in (self.settings, self.reload, self.stop, self.start):
             actions.addWidget(b)
         body.addLayout(actions)
-        for w in (self.experiments, self.targets):
-            w.itemChanged.connect(self.invalidate)
+        self.experiments.itemChanged.connect(self._selection)
+        self.targets.itemChanged.connect(self._controls)
         self.timer = QTimer(self, interval=80, timeout=self.poll)
         self.timer.start()
         self.scan()
 
-    def invalidate(self):
-        self.plans = None
-        self.start.setText("Export")
-        self.results.clear()
-        self.issues.hide()
-        self.results.show()
+    def _selection(self):
+        empty = not _checked(self.experiments)
+        for i in range(self.targets.count()):
+            item = self.targets.item(i)
+            item.setHidden(empty == (item.data(Qt.UserRole) is not None))
         self._controls()
 
     def _controls(self):
         idle = self.future is None
         reason = blocked(self.main)
-        if reason and self.plans is not None:
-            self.plans = None
-            self.start.setText("Export")
-        for w in (self.experiments, self.targets, self.settings, self.reload):
+        for w in (self.experiments, self.targets, self.settings, self.reload, self.stop):
             w.setEnabled(idle)
-        exps = _checked(self.experiments)
-        self.generate.setEnabled(idle and not reason and any(e.report for e in exps))
-        self.start.setEnabled(idle and not reason and bool(exps and _checked(self.targets))
-                              and (self.plans is None or any(not p.error for p in self.plans)))
-        self.stop.setText("Close" if idle else "Cancel")
-        if idle:
-            self.status.setText(reason or ("Select experiments and targets." if not exps or not _checked(self.targets) else ""))
+        self.start.setEnabled(WINDOWS and idle and not reason and bool(_checked(self.experiments) and _checked(self.targets)))
+        status = (reason if idle else "") or self.message
+        if not WINDOWS:
+            status = " ".join(filter(None, (WINDOWS_ONLY, status)))
+        self.status.setText(status)
 
     def scan(self, *, replacements=None):
         em = self.main.ws.experiment
-        self.layout = Layout(em.data_root.absolute(), em.media_index().parent.parent)
+        layout = Layout(em.data_root.absolute(), em.media_index().parent.parent)
         self.mode = em.simulated
-        self.chosen = {e.root for e in _checked(self.experiments)}
-        replacements = replacements or {}
-        self.selected = {replacements.get(t.id, t.id) for t in _checked(self.targets)}
+        self.chosen = {e.root for e in _checked(self.experiments)} if self.experiments.count() else None
+        self.selected = {}
+        for i in range(self.targets.count()):
+            item = self.targets.item(i)
+            if item.flags() & Qt.ItemIsEnabled:
+                self.selected[item.data(Qt.UserRole).id] = item.checkState() == Qt.Checked
         self.experiments.clear()
         self.targets.clear()
-        self.invalidate()
-        self._submit("Scanning", _scan, self.layout, targets(self.main.settings, em), self.cancel)
+        self._submit("Scanning", _scan, layout, targets(self.main.settings, em), self.cancel)
 
     def _settings(self):
         row = self.targets.currentItem()
+        target = row.data(Qt.UserRole) if row else None
         exp = self.experiments.currentItem()
         obj = exp.data(Qt.UserRole) if exp else next(iter(_checked(self.experiments)), None)
         example = (obj.name, obj.root.relative_to(obj.layout.data)) if obj else None
-        self.main.open_settings(export_target=row.data(Qt.UserRole).id if row else "", example=example)
-
-    def _show_issues(self, plans):
-        groups = {}
-        for plan in plans:
-            messages = [f"Skipped · {plan.error}"] if plan.error else plan.warnings
-            if messages:
-                groups.setdefault(plan.target, []).append((plan.exp, messages))
-        if not groups:
-            return False
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        for target, entries in groups.items():
-            row = QHBoxLayout()
-            details = QLabel("\n".join(f"{target.name} / {exp.name} — {msg}"
-                                       for exp, messages in entries for msg in messages))
-            details.setTextFormat(Qt.PlainText)
-            details.setWordWrap(True)
-            details.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            row.addWidget(details, 1)
-            button = QPushButton("Open settings…")
-            button.setAccessibleName(f"Open settings for {target.name}")
-            button.clicked.connect(lambda checked=False, t=target, e=entries[0][0]: self._focus_issue(t, e, True))
-            row.addWidget(button)
-            layout.addLayout(row)
-        self.issues.setWidget(panel)
-        self.results.hide()
-        self.issues.show()
-        first = next(iter(groups))
-        self._focus_issue(first, groups[first][0][0], False)
-        return True
-
-    def _focus_issue(self, target, exp, open_settings):
-        for widget, value in ((self.targets, target), (self.experiments, exp)):
-            for i in range(widget.count()):
-                if widget.item(i).data(Qt.UserRole) == value:
-                    widget.setCurrentRow(i)
-                    break
-        if open_settings:
-            self._settings()
-
-    def _generate(self):
-        if not self.future and not blocked(self.main):
-            self._submit("Generating reports", _reports, _checked(self.experiments), self.cancel)
+        self.main.open_settings(export_target=target.id if target else "", example=example)
 
     def _start(self):
-        if self.future or blocked(self.main):
-            return
-        if self.plans is None:
-            self._submit("Checking", prepare, _checked(self.targets), _checked(self.experiments), self.cancel, self._progress)
-        elif any(not p.error for p in self.plans):
-            operator = self.main.ws.experiment.metadata["experiment"].get("operator", "")
-            self._submit("Copying", execute, self.plans, self.cancel, operator, self._progress)
+        if WINDOWS and not self.future and not blocked(self.main):
+            self._submit("Generating reports", prepare, _checked(self.targets), _checked(self.experiments), self._progress)
 
     def _submit(self, stage, fn, *args):
-        self.issues.hide()
-        self.results.show()
         self.stage = stage
-        self.cancel.clear()
-        self.message = (0, "")
-        self.status.setText(stage + "…")
+        self.message = stage + "…"
         self.future = self.worker.submit(fn, *args)
         self._controls()
 
-    def _progress(self, percent, path):
-        self.message = percent, path
+    def _progress(self, message):
+        self.message = message
 
     def poll(self):
-        if not self.future:
+        if not self.future or not self.future.done():
             self._controls()
             return
-        percent, path = self.message
-        self.bar.setValue(percent)
-        self.status.setText("Cancelling…" if self.cancel.is_set() else self.stage + " " + path)
-        if not self.future.done():
-            return
-        future, self.future = self.future, None
-        self.plans = None
-        self.start.setText("Export")
+        future = self.future
         try:
             result = future.result()
-            if self.stage == "Copying":
-                self.results.setPlainText("\n".join(result))
-                if not self.cancel.is_set():
-                    self.bar.setValue(100)
-            elif self.cancel.is_set():
-                self.results.setPlainText("Cancelled.")
-            elif self.stage == "Scanning":
+            self.message = ""
+            if self.stage == "Scanning":
                 self._populate(*result)
             elif self.stage == "Generating reports":
-                self.scan()
+                for i in range(self.experiments.count()):
+                    item = self.experiments.item(i)
+                    exp = item.data(Qt.UserRole)
+                    if exp.root in result.updated:
+                        exp = replace(exp, report="")
+                        item.setData(Qt.UserRole, exp)
+                        item.setText(_title(exp))
+                if result.old_names:
+                    self.timer.stop()
+                    QMessageBox.information(self, "Export experiments",
+                                            "备份盘上还有旧名字的文件夹：" + "、".join(map(str, result.old_names))
+                                            + "。不会自动删除，需要的话请自己删。")
+                    self.timer.start()
+                self._submit("Copying", execute, result)
+                return
             else:
-                self.plans = result
-                if self._show_issues(result):
-                    self.start.setText("Continue export" if any(not p.error for p in result) else "Export")
-                else:
-                    self._start()
-        except CancelledError:
-            self.results.setPlainText("Cancelled.")
+                self.message = result
         except Exception as exc:
-            self.results.setPlainText(f"{exc} Check folders in Settings and refresh.")
+            self.message = f"{exc} Check folders in Settings and refresh."
+        self.future = None
         self._controls()
 
     def _populate(self, experiments, found, warnings):
         for exp in experiments:
-            state = f" · Report {exp.report} — generate or continue" if exp.report else ""
-            _add(self.experiments, exp.name + state, exp, exp.root in self.chosen if self.chosen else exp.today)
-        for target, status in found:
-            _add(self.targets, f"{target.name} · {status}", target, target.id in self.selected if self.selected else target.checked)
-        self.targets.setCurrentRow(0)
+            checked = exp.root in self.chosen if self.chosen is not None else exp.today
+            _add(self.experiments, _title(exp), exp, checked)
+        for target, error in found:
+            detail = error or f"Data → {target.data.path} · Photos → {target.photos.path}"
+            checked = self.selected.get(target.id, target.checked)
+            item = _add(self.targets, f"{target.name} · {detail}", target, checked and not error)
+            if error:
+                item.setFlags(Qt.NoItemFlags)
+        hint = QListWidgetItem("Tick at least one experiment above first.", self.targets)
+        hint.setFlags(Qt.NoItemFlags)
+        self._selection()
         em = self.main.ws.experiment
         if self.mode == em.simulated:
-            self.main.settings.setValue(key(em), json.dumps([asdict(t) for t, _ in found], ensure_ascii=False))
+            save_targets(self.main.settings, em, [t for t, _ in found])
         if not found:
-            warnings.append("No export targets. Open settings to add a folder.")
+            warnings.append("No backup locations. Open Settings to add one.")
         elif not experiments:
             warnings.append("No experiments found. Check the data folder in Settings.")
-        self.results.setPlainText("\n".join(warnings))
+        self.message = "\n".join(warnings)
 
     def reject(self):
-        if self.future:
-            self.cancel.set()
-        else:
+        if not self.future:
             self.shutdown()
             super().reject()
 
