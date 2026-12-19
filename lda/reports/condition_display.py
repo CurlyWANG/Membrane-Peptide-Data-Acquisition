@@ -26,18 +26,20 @@ def prepared_date(value):
     return raw
 
 
+# Parse scientific notation before looking for a unit, so the exponent is part of the number.
+_NUMBER = r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?"
+_CONCENTRATION = re.compile(rf"([~≈<>≤≥]?\s*{_NUMBER}(?:\s*[-–—]\s*{_NUMBER})?)\s*([a-zA-Zµμ%/]+)?")
+
+
 def concentration(value, unit):
-    # Older free-text entries can already include their unit.
+    match = _CONCENTRATION.fullmatch(value)
+    if match:
+        value, embedded = match.groups()
+        unit = embedded or unit
+    elif not any(c.isdigit() for c in value) or any(c.isalpha() or c == "%" for c in value):
+        return value  # Preserve annotations and unrecognized units as entered.
     unit = str(unit or "").strip().replace("μ", "µ")
-    value = value.replace("μ", "µ")
-    if unit and unit not in value:
-        return f"{value} {unit}"
-    match = re.fullmatch(r"([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Zµμ%].*)?", value)
-    if match and match[2]:
-        return f"{match[1]} {match[2]}"
-    if unit and value.endswith(unit):
-        return f"{value[:-len(unit)].rstrip()} {unit}".strip()
-    return value
+    return f"{value} {unit}" if unit else value
 
 
 def condition_text(group, obj):
@@ -51,12 +53,12 @@ def condition_text(group, obj):
         if key == "concentration":
             text = concentration(text, obj.get("unit"))
         parts.append(PREFIX.get(key, "") + text)
-    return " · ".join(parts).replace("μ", "µ")
+    return " · ".join(parts)
 
 
 def pipette_peptides(files, override):
     if "peptide" in override:
-        return str(override["peptide"] or "").strip().replace("μ", "µ")
+        return str(override["peptide"] or "").strip()
     # Files are chronological. Sort the undated tail numerically even beyond 9999.
     files = [f for f in files if "display_metadata" in f]
     dated = [f for f in files if f["stamp"]]

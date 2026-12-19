@@ -3,7 +3,9 @@ import json
 import re
 
 import numpy as np
+import pytest
 
+from lda.reports.condition_display import concentration
 from lda.reports.experiment import generate_report
 from tools.dev.report_conditions import extract, write_tdms
 
@@ -151,3 +153,35 @@ def test_resistance_column_names():
         assert is_resistance_column(name), name
     for name in ("历史 BV", "EP 击穿", "EP 1 nA 阈值", "breakdown", "threshold", "R threshold", "其他"):
         assert not is_resistance_column(name), name
+
+
+@pytest.mark.parametrize("text, unit, expected", [
+    ("10 mM", "µM", "10 mM"),
+    ("5 mg/ml", "µM", "5 mg/ml"),
+    ("10 µM", "mM", "10 µM"),
+    ("10-20 mM", "µM", "10-20 mM"),
+    ("abc", "µM", "abc"),
+    ("10", "µM", "10 µM"),
+    ("10mM", "µM", "10 mM"),
+    ("10-20mM", "µM", "10-20 mM"),
+    ("10-20", "µM", "10-20 µM"),
+    ("~5", "µM", "~5 µM"),
+    ("1e-3", "µM", "1e-3 µM"),
+    ("0.5 µM alamethicin", "mM", "0.5 µM alamethicin"),
+    ("1e-3μM", "mM", "1e-3 µM"),
+    ("10%", "µM", "10 %"),
+    ("10mg/ml", "", "10 mg/ml"),
+])
+def test_concentration_prefers_embedded_unit(text, unit, expected):
+    assert concentration(text, unit) == expected
+
+
+def test_preserve_greek_mu_in_peptide_name_and_override(tmp_path):
+    record(tmp_path, 1, 1, "μ-conotoxin", "10", unit="μM")
+    top, overview, summaries, _ = sections(tmp_path)
+    for part in (top, overview, summaries[0]):
+        assert "μ-conotoxin · 10 µM" in part
+    (tmp_path / "Reports/curation.json").write_text(json.dumps(dict(
+        experiment=tmp_path.name, pipettes={"P01": dict(peptide="μ-conotoxin (confirmed)")})))
+    _, overview, summaries, _ = sections(tmp_path)
+    assert "μ-conotoxin (confirmed)" in overview and "μ-conotoxin (confirmed)" in summaries[0]
