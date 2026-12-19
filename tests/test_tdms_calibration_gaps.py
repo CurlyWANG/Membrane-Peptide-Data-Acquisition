@@ -74,3 +74,69 @@ def test_command_calibration(tmp_path):
 ])
 def test_invalid_or_missing_gaps_use_contiguous_clock(tmp_path, gap_json):
     check_reads(tmp_path / "fallback.tdms", "Raw", gap_json, [], [None, 109])
+
+
+def test_csv_inverts_compaction_for_partial_chunks(tmp_path):
+    from tools.dev.report_conditions import write_tdms
+
+    path = tmp_path / "gaps.tdms"
+    gaps = [[98, 4], [104, 3], [107, 1], [110, 2], [120, 5]]
+    expected = [s for s in range(START, END) if not any(a <= s < a+n for a, n in gaps)]
+    write_tdms(path, np.arange(len(expected)), start=START, gaps=gaps, end_sample=END)
+    with RecordingFile(path) as rec:
+        for first, chunk in [(0, 50), (1, 2), (3, 1), (4, 5)]:
+            csv = tmp_path / "times.csv"
+            rec.export_csv(csv, [rec.channels[0]], first, len(expected), chunk=chunk)
+            data = np.loadtxt(csv, delimiter=",", skiprows=1)
+            np.testing.assert_allclose(data[:, 0], np.array(expected[first:]) / rec.rate)
+            np.testing.assert_array_equal(data[:, 1], np.arange(first, len(expected)))
+
+
+def test_viewer_marker_jump_and_protocol_lines(tmp_path):
+    import pyqtgraph as pg
+    from PySide6.QtWidgets import QApplication
+    from lda.ui.dialogs.data_viewer import DataViewer
+    from lda.ui.theme import Theme
+    from tools.dev.report_conditions import write_tdms
+
+    app = QApplication.instance() or QApplication([])
+    viewer = DataViewer(Theme("light"))
+    path = tmp_path / "viewer.tdms"
+    marks = [dict(kind="protocol_start", file_sample=i) for i in (2, 6, 9)]
+    write_tdms(path, np.arange(20), start=START, gaps=[[104, 3]], markers=marks)
+    try:
+        viewer.open(path)
+        assert [viewer.markers.item(i).data(256) for i in range(3)] == [2, None, 6]
+        assert "gap" in viewer.markers.item(1).text()
+        assert "0.0060 s" in viewer.markers.item(2).text()
+        plot = viewer.plots[0][0]
+        assert [item.value() for item in plot.items if isinstance(item, pg.InfiniteLine)] == [.002, .006]
+        plot.setXRange(.001, .003, padding=0)
+        viewer._goto_marker(viewer.markers.item(1))
+        assert np.mean(plot.viewRange()[0]) == pytest.approx(.002)
+        viewer._goto_marker(viewer.markers.item(2))
+        assert np.mean(plot.viewRange()[0]) == pytest.approx(.006)
+    finally:
+        viewer.close()
+
+
+def test_report_protocol_voltage_and_wall_time(tmp_path, caplog):
+    from lda.reports.observations import collect_recording, iv_estimate
+    from tools.dev.report_conditions import protocol, write_tdms
+
+    path = tmp_path / "observations.tdms"
+    marks = protocol(START, 40, 104)
+    marks += [dict(kind="event", sample=s, label="Membrane breakdown") for s in (115, 209)]
+    write_tdms(path, np.arange(100), trial="IV", start=START, gaps=[[110, 20]], markers=marks,
+               integrity="ok", file_status="completed")
+    with RecordingFile(path) as rec:
+        item = dict(trial="IV", stamp=rec.props["start_time_estimate"], duration=.1)
+        command, current = rec.channels
+        collect_recording(rec, item, {"current": current, "voltage": command})
+        fit = item["iv_fit"]()
+        assert (fit["v_min_mv"], fit["v_max_mv"]) == (21., 82.)
+        assert item["observations"]["marked_bv"] == "89 mV"
+        assert [e["stamp"] for e in item["telemetry"]] == ["2026-12-10T12:00:00.109000+00:00"]
+        assert "Skipping marker at sample 115" in caplog.text
+        rec.props["markers_json"] = json.dumps(protocol(START, 15, 104))
+        assert iv_estimate(rec, command, current)[1]()["reason"] == "unmapped protocol boundary"

@@ -157,8 +157,10 @@ class DataViewer(QWidget):
             self.meta.addTopLevelItem(item)
         self.markers.clear()
         for m in f.markers:
-            fs = m.get("file_sample")
+            fs = f.marker_row(m)
             t = f"{fs / f.rate:9.4f} s" if fs is not None and f.rate else "      —"
+            if fs is None and (m.get("file_sample") is not None or m.get("sample") is not None):
+                t = "Unmapped (gap or invalid position)"
             it = QListWidgetItem(f"{t}   {m.get('kind', '')}: {m.get('label', '')}")
             it.setData(256, fs)
             self.markers.addItem(it)
@@ -209,7 +211,7 @@ class DataViewer(QWidget):
                 p.setXLink(self.plots[0][0])
             curve = p.plot([], [], pen=pg.mkPen(self._color(r), width=1))
             for m in self.file.markers:
-                fs = m.get("file_sample")
+                fs = self.file.marker_row(m)
                 if fs is not None and m.get("kind", "").startswith("protocol"):
                     p.addItem(pg.InfiniteLine(fs / r.rate, pen=pg.mkPen(t["faint"], style=Qt.DotLine)))
             p.sigXRangeChanged.connect(lambda *_: self._timer.start())

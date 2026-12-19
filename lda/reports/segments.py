@@ -38,39 +38,16 @@ def gap_intervals(rec, gaps, n):
     return intervals
 
 
-def marker_row(mark, first, intervals):
-    if intervals is None:
-        return None
-    pos = mark.get("file_sample")
-    if first is not None and type(mark.get("sample")) is int:
-        absolute_offset = mark["sample"] - first
-        if pos is not None and pos != absolute_offset:
-            return None
-        pos = absolute_offset
-    if type(pos) is not int:
-        return None
-    missing = 0
-    for a, b in intervals:
-        # An exclusive protocol end at a is still the preceding row boundary.
-        if pos < a or (pos == a and mark.get("kind") in PROTOCOL_ENDS):
-            break
-        if pos < b:
-            return None
-        missing += b - a
-    return pos - missing
-
-
 def command_markers(rec, command, gaps, n, protocol):
     intervals = gap_intervals(rec, gaps, n)
     reliable = intervals is not None
-    first = rec.props.get("start_sample") if gaps else None
     starts, bounds, changes = {}, [], {}
     channel_id = command.props.get("channel_id")
     output_by_run = {p.get("run_id"): p.get("output_channel")
                      for p in (rec.json_prop("protocols_json", []) or []) if isinstance(p, dict) and p.get("run_id")}
     for mark in rec.markers:
         kind, run_id = mark.get("kind"), mark.get("run_id")
-        row = marker_row(mark, first, intervals)
+        row = rec.marker_row(mark) if intervals is not None else None
         if row is None:
             if (kind in PROTOCOL_ENDS or kind == "protocol_start"
                     or (kind == "output_change" and mark.get("channel") == channel_id)):

@@ -1,11 +1,15 @@
 """Measurements and timestamped evidence from calibrated LDA recordings."""
 from datetime import datetime, timedelta
 import math
+import logging
 
 import numpy as np
 
 from ..analysis.resistance import step_resistance
 from .language import Phrase
+
+
+log = logging.getLogger(__name__)
 
 
 def clock(value):
@@ -41,14 +45,18 @@ def iv_estimate(rec, command, current):
         return None, lambda: iv_result("incompatible channels")
     length = min(current.length, command.length)
     begin = 0
-    starts = [m for m in rec.markers if m.get("kind") == "protocol_start" and isinstance(m.get("sample"), int)]
+    starts = [m for m in rec.markers if m.get("kind") == "protocol_start"]
     if len(starts) == 1:
         mark = starts[0]
-        ends = [m["sample"] for m in rec.markers if m.get("kind") in ("protocol_end", "protocol_aborted")
-                and m.get("run_id") == mark.get("run_id") and isinstance(m.get("sample"), int)]
-        begin = max(0, mark["sample"] - rec.start_sample)
+        begin = rec.marker_row(mark)
+        ends = [rec.marker_row(m) for m in rec.markers if m.get("kind") in ("protocol_end", "protocol_aborted")
+                and m.get("run_id") == mark.get("run_id")]
+        if begin is None or None in ends:
+            log.warning("Skipping IV estimate for %s: protocol boundary in gap or invalid", rec.path)
+            return None, lambda: iv_result("unmapped protocol boundary")
+        begin = max(0, begin)
         if ends:
-            length = min(length, min(ends) - rec.start_sample)
+            length = min(length, min(ends))
     span = length - begin
     limit = float(current.props.get("hw_range", 0) or 0)
     if span < 8 or limit <= 0:
@@ -171,7 +179,10 @@ def collect_recording(rec, item, by_role):
         sample = mark.get("sample")
         if not isinstance(sample, int) or not math.isfinite(rec.rate) or rec.rate <= 0:
             continue
-        idx = sample - rec.start_sample
+        idx = rec.marker_row(mark)
+        if idx is None:
+            log.warning("Skipping marker at sample %s in %s: gap or invalid position", sample, rec.path)
+            continue
         if not 0 <= idx < round(item["duration"] * rec.rate):
             continue
         kind, label = mark.get("kind"), str(mark.get("label", ""))
@@ -182,7 +193,7 @@ def collect_recording(rec, item, by_role):
                 facts["marked_bv"] = measured
                 item["estimate"] = Phrase("标记击穿 · "+measured, "Marked breakdown · "+measured)
         types = {"cell": "Cell changed", "output_change": "Output changed", "event": label}
-        mark_time = start+timedelta(seconds=idx/rec.rate) if start else clock(mark.get("wall_time"))
+        mark_time = start+timedelta(seconds=(sample - rec.start_sample)/rec.rate) if start else clock(mark.get("wall_time"))
         if mark_time and kind in types and label:
             detail = mark.get("description", "") if kind == "event" else label
             telemetry.append(dict(stamp=mark_time.isoformat(), kind=types[kind],

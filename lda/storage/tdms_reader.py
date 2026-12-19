@@ -59,12 +59,15 @@ def _gap_boundaries(gaps, start: int) -> list[tuple[int, int, int]]:
     return boundaries
 
 
-def _calibration_row(sample: int, start: int, boundaries: list[tuple[int, int, int]]) -> int:
+def _stored_row(sample: int, start: int, boundaries: list[tuple[int, int, int]], *,
+                calibration=False, exclusive_end=False) -> int | None:
     i = bisect_right(boundaries, sample, key=lambda gap: gap[0])
     if not i:
-        return max(0, sample - start)
-    # Every sample inside the gap maps to the same row as its exclusive stop.
-    _, stop, row = boundaries[i - 1]
+        return max(0, sample - start) if calibration else sample - start
+    first, stop, row = boundaries[i - 1]
+    # A switch applies to the next stored sample. A point marker cannot.
+    if sample < stop and not calibration and not (exclusive_end and sample == first):
+        return None
     return row + max(0, sample - stop)
 
 
@@ -93,10 +96,10 @@ class RecordingFile:
         if not self.rate and self.channels:
             self.rate = self.channels[0].rate
         # calibration_json: [[abs_sample or None, {channel_id: [scale, offset]}], ...]
-        boundaries = _gap_boundaries(self.json_prop("gaps_json"), self.start_sample) if self.is_lda else []
+        self._boundaries = _gap_boundaries(self.json_prop("gaps_json"), self.start_sample) if self.is_lda else []
         self._calib = []
         for sample, params in self.json_prop("calibration_json", []) or []:
-            fs = 0 if sample is None else _calibration_row(int(sample), self.start_sample, boundaries)
+            fs = 0 if sample is None else _stored_row(int(sample), self.start_sample, self._boundaries, calibration=True)
             self._calib.append((fs, params))
 
     def close(self) -> None:
@@ -133,6 +136,39 @@ class RecordingFile:
     @property
     def start_sample(self) -> int:
         return int(self.props.get("start_sample", 0) or 0)
+
+    def marker_row(self, marker: dict) -> int | None:
+        """Compacted plot coordinate, or None for missing or conflicting positions."""
+        offset = marker.get("file_sample")
+        sample = marker.get("sample")
+        if type(sample) is int:
+            if offset is not None and sample - self.start_sample != offset:
+                return None
+        elif type(offset) is int:
+            sample = self.start_sample + offset
+        else:
+            return None
+        return _stored_row(sample, self.start_sample, self._boundaries,
+                           exclusive_end=marker.get("kind") in ("protocol_end", "protocol_aborted"))
+
+    def session_samples(self, start: int, end: int) -> np.ndarray:
+        """Invert the same gap table for a slice of stored rows, including partial CSV chunks."""
+        samples = np.arange(start, end, dtype=np.int64)
+        i = bisect_right(self._boundaries, start, key=lambda gap: gap[2])
+        offset = self.start_sample
+        if i:
+            _, stop, row = self._boundaries[i - 1]
+            offset = stop - row
+        cursor = start
+        while i < len(self._boundaries):
+            _, stop, row = self._boundaries[i]
+            if row >= end:
+                break
+            samples[cursor-start:row-start] += offset
+            cursor, offset = row, stop - row
+            i += 1
+        samples[cursor-start:] += offset
+        return samples
 
     def stage_points(self, axis="Z"):
         if not self.props.get("xe_stage_count"):
@@ -264,7 +300,7 @@ class RecordingFile:
             fh.write("time_s," + ",".join(f"{r.name} ({r.unit})" for r in refs) + "\n")
             for s in range(start, end, chunk):
                 e = min(end, s + chunk)
-                cols = [(np.arange(s, e) + self.start_sample) / self.rate] + [self.read(r, s, e) for r in refs]
+                cols = [self.session_samples(s, e) / self.rate] + [self.read(r, s, e) for r in refs]
                 np.savetxt(fh, np.column_stack(cols), delimiter=",", fmt="%.9g")
                 rows += e - s
         return rows
