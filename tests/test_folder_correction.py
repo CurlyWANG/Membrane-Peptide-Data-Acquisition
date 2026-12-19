@@ -172,3 +172,21 @@ def test_destination_collision_keeps_both_directories(tmp_path):
     assert em.folder() == old and "already exists" in em.rename_error
     assert list(destination.iterdir()) == []
     assert journal(old)[-1]["error"] == em.rename_error
+
+
+def test_retry_failed_correction_after_restart_with_unchanged_metadata(tmp_path, monkeypatch):
+    em = ExperimentManager(tmp_path)
+    old = em.claim_file("IV").parent
+    with monkeypatch.context() as patch:
+        def busy(self, target):
+            raise PermissionError("busy")
+        patch.setattr(Path, "rename", busy)
+        correct(em)
+    assert em.rename_error and old.exists()
+    restored = ExperimentManager(tmp_path)
+    restored.restore(json.loads(json.dumps(em.state())))
+    assert restored.folder() == old
+    assert restored.update(restored.snapshot()) == []
+    assert restored.folder().name == "Pipette-01__DPhPC"
+    assert not old.exists() and not restored.corrections_pending
+    assert "error" not in journal(restored.folder())[-1]

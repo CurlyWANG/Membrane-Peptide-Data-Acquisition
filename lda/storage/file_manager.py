@@ -73,7 +73,6 @@ class ExperimentManager:
         self._file_notes = {}
         self._lock = threading.RLock()
         self._corrections: dict[Path, Correction] = {}
-        self._retry_correction = set()
         self._split_logs = {}
         self._moved = {}
         self.rename_ready = lambda: True
@@ -270,8 +269,7 @@ class ExperimentManager:
             self.set_counter(trial, n + 1)
             self._recorded.add(folder)
             destination = self._split_logs.get(folder) or journal_dir(folder, self.report_root(folder))
-            for name, line in self._pending.pop((self.data_root, self.experiment_id), ()):
-                self._append_line(destination / name, line)
+            self._flush_pending(self.experiment_id, destination)
             if save_metadata:
                 self.save()
             return path
@@ -333,10 +331,8 @@ class ExperimentManager:
                     continue
         md = self.snapshot()
         md["experiment"]["id"] = name
-        if latest:
-            md["pipette"]["number"] = latest[1]
-        elif not root.is_dir():
-            md["pipette"]["number"] = 1
+        # Empty directories and old event-only journals do not identify a recorded pipette.
+        md["pipette"]["number"] = latest[1] if latest else 1
         self.counters.clear()
         self._counter_folder = None
         self.update(md, sample_index)
@@ -346,7 +342,6 @@ class ExperimentManager:
         base = self._base_folder()
         identity = self.experiment_id, self.pipette
         before = self.folder()
-        previous = self._desired_folder(base)
         changed = []
         for g, vals in md.items():
             if not isinstance(vals, dict):
@@ -369,8 +364,8 @@ class ExperimentManager:
             desired = self._desired_folder(base)
             if desired.name == before.name:
                 self._corrections.pop(base, None)
-                self._retry_correction.discard(base)
-            elif previous.name != desired.name or base in self._retry_correction:
+            else:
+                # Compare with the actual folder even after restoring unchanged metadata.
                 self._corrections[base] = Correction(base, before, desired, self.report_root(before),
                                                      self.experiment_id, self.pipette, self.media_index())
                 self.flush_corrections()
@@ -398,9 +393,6 @@ class ExperimentManager:
                               old_name=old.name, new_name=actual.name, reason="correction")
                 if error:
                     fields.update(error=error, requested_name=change.new.name)
-                    self._retry_correction.add(base)
-                else:
-                    self._retry_correction.discard(base)
                 if actual.name != old.name:
                     if error:
                         fields["split_logs"] = True
@@ -498,6 +490,11 @@ class ExperimentManager:
         with self._lock:
             self._append_jsonl("protocol_runs.jsonl", record)
 
+    def _flush_pending(self, experiment: str, destination: Path) -> None:
+        """Drain in arrival order under the same lock as the following claim or append."""
+        for name, line in self._pending.pop((self.data_root, experiment), ()):
+            self._append_line(destination / name, line)
+
     def _append_jsonl(self, name: str, obj: dict, folder: Path | None = None, *, require_saved=False) -> None:
         """Append one journal line. Callers hold self._lock.
 
@@ -506,20 +503,26 @@ class ExperimentManager:
         """
         folder = self._moved.get(folder, folder) if folder else self.folder()
         line = (json.dumps(obj, ensure_ascii=False, default=str) + "\n").encode("utf-8")
-        path = (self._split_logs.get(folder) or journal_dir(folder, self.report_root(folder, obj.get("experiment")))) / name
+        experiment = obj.get("experiment") or self.experiment_id
         if not require_saved and not self._has_recording(folder):
-            key = self.data_root, obj.get("experiment") or self.experiment_id
+            key = self.data_root, experiment
             self._pending.setdefault(key, []).append((name, line))
             self._fallback({"pending": name, "entry": line.decode("utf-8").rstrip("\n")})
             log.info("Pending %s: %s", name, line.decode("utf-8").rstrip())
             return
-        self._append_line(path, line, require_saved)
+        destination = self._split_logs.get(folder) or journal_dir(folder, self.report_root(folder, experiment))
+        self._flush_pending(experiment, destination)
+        self._append_line(destination / name, line, require_saved)
 
     def _append_line(self, path: Path, line: bytes, require_saved=False) -> None:
-        if self._unsaved and time.monotonic() >= self._journal_retry_at:
+        # A durable note must not overtake an earlier entry during disk recovery.
+        urgent = require_saved and any(held == path for held, _ in self._unsaved)
+        if self._unsaved and (urgent or time.monotonic() >= self._journal_retry_at):
             self._retry_unsaved()
-        if not require_saved and any(held == path for held, _ in self._unsaved):
-            self._hold(path, line, None)            # earlier entries of this journal are still waiting
+        if any(held == path for held, _ in self._unsaved):
+            if require_saved:
+                raise OSError(f"Earlier events still waiting for {path}: {self.journal_error}")
+            self._hold(path, line, None)
             return
         try:
             self._write_journal(path, line, require_saved)

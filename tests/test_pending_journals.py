@@ -122,3 +122,63 @@ def test_legacy_recording_recovers_number_without_manifest(tmp_path):
     manager.select_experiment("Legacy")
     assert manager.pipette == 6
     assert entries(journal_dir(folder) / "events.jsonl") == manager.events
+
+
+def test_return_to_recorded_pipette_flushes_pending_before_new_events(tmp_path):
+    import time
+
+    em = ExperimentManager(tmp_path)
+    folder = em.claim_file("IV").parent
+    em.add_event("Note", "A")
+    md = em.snapshot()
+    md["pipette"]["number"] = 2
+    em.update(md)
+    em.add_event("Note", "B")
+    time.sleep(.01)  # wall_time has millisecond resolution
+    md["pipette"]["number"] = 1
+    em.update(md)
+    em.add_event("Note", "C")
+    before_claim = entries(journal_dir(folder) / "events.jsonl")
+    assert em.claim_file("IV").parent == folder
+    saved = entries(journal_dir(folder) / "events.jsonl")
+    times = [event["wall_time"] for event in saved]
+    assert times == sorted(times)
+    assert [e["pipette"] for e in saved if e["type"] == "Metadata changed"] == [2, em.pipette]
+    assert before_claim == saved == em.events
+
+
+def test_legacy_events_without_recording_reset_to_first_pipette(tmp_path):
+    em = ExperimentManager(tmp_path)
+    em.metadata["pipette"]["number"] = 7
+    em.claim_file("IV")
+    old_log = tmp_path / "Legacy" / "Reports" / "Logs" / "Pipette-07"
+    old_log.mkdir(parents=True)
+    (old_log / "events.jsonl").write_text("{}\n")
+    em.select_experiment("Legacy")
+    assert em.pipette == 1 and not em.counters
+    assert em.events[-1]["pipette"] == 1
+    assert not (tmp_path / "Legacy" / "Pipette-01").exists()
+
+
+def test_durable_note_does_not_pass_a_pending_entry_on_transient_failure(tmp_path, monkeypatch):
+    from lda.storage.file_notes import NoteTarget
+
+    em = ExperimentManager(tmp_path)
+    path = em.claim_file("IV")
+    path.touch()
+    target = NoteTarget(path, em.experiment_id, 1)
+    em.new_pipette()
+    pending = em.add_event("Note", "before")
+    write = em._write_journal
+    attempts = []
+
+    def once(*args):
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise OSError("transient")
+        write(*args)
+
+    monkeypatch.setattr(em, "_write_journal", once)
+    note = em.set_file_note(target, "later")
+    assert em.retry_unsaved(force=True) == 0
+    assert entries(journal_dir(path.parent) / "events.jsonl") == [pending, note]
