@@ -39,6 +39,7 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 开发待办
 
+- alpha.19 报告条件汇总（Director 12-19 定，**等 Director 把示意转给用户、用户点头后再开工**）：顶部电解液、脂质、肽、放大器四栏现只读 experiment.json，每次开始录制被整份覆盖，只显示最后一次录制的条件。改为按各 TDMS 的 metadata_json 统计，按条件和配制日期去重、按首次出现排序：1 种照旧；2–6 种逐行列出并注明 Pipette（连续管号合并为区间）；7 种及以上只写种数并指向各 Pipette 一节；无 TDMS 时退回 experiment.json。Pipette 总览和各 Pipette 一节补上该管用过的肽。报告里的日期能识别的统一显示为 YYYY-MM-DD（存储原值不改），浓度与单位用空格连接（“10 µM”）。只改报告页面显示，隐藏的条件数据和 TDMS 不变。估算源码净增约 40 行。顶栏日期输入框改日期选择留到之后的界面批次。
 - 批量 UI 调整（攒批）：报告行显示原管号、离线状态颜色、membrane.method 等未指定字段的显示；`tabs.py` 的 `_show_folder` 会 mkdir 出空目录，单独处理。
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
 - 已知限制：崩溃未写完（incomplete）的文件没有 `gaps_json`，崩溃前若有缺口且之后换过增益，LDA 与 NPA 都无法正确定位切换点，无法补救。
