@@ -67,7 +67,8 @@ class SettingsDialog(QDialog):
         f.addRow("Media folder", media_row)
         f.addRow("", label("New photos and videos are archived here by experiment, Cell and pipette.", "faint", wrap=True))
         self.exports = TargetEditor(self, getattr(parent, "settings", None))
-        f.addRow("Export targets", self.exports)
+        export = QFormLayout()
+        export.addRow(self.exports)
         patterns = QHBoxLayout()
         for title, edit in (("Folder pattern", self.folder_pattern), ("File pattern", self.file_pattern)):
             group = QVBoxLayout()
@@ -98,7 +99,7 @@ class SettingsDialog(QDialog):
         nav.setFixedWidth(168)
         nav.setObjectName("settingsNav")
         nav.setSpacing(3)
-        nav.addItems(["General", "Data & naming", "Display"])
+        nav.addItems(["General", "Data & naming", "Display", "Export"])
         pages = QStackedWidget()
         general = QFormLayout()
         general.addRow("Theme", self.theme)
@@ -109,13 +110,13 @@ class SettingsDialog(QDialog):
             self.refresh_ms.addItem(f"{ms} ms", ms)
         self.refresh_ms.setCurrentIndex(self.refresh_ms.findData(getattr(parent, "panel_ms", 200)))
         display.addRow("Measured values refresh", self.refresh_ms)
-        for form in (general, f, display):
+        for form in (general, f, display, export):
             page = QWidget()
             group = QVBoxLayout(page)
-            group.addWidget(QLabel(("General", "Data & naming", "Display")[pages.count()], objectName="pageTitle"))
+            group.addWidget(QLabel(("General", "Data & naming", "Display", "Export")[pages.count()], objectName="pageTitle"))
             group.addLayout(form)
             group.addStretch(1)
-            if form is f:
+            if form in (f, export):
                 scroll = QScrollArea()
                 scroll.setWidgetResizable(True)
                 scroll.setWidget(page)
@@ -176,9 +177,10 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Settings", "Finish the active data recording before changing the media folder.")
             return
         try:
+            self.exports.save()
             em.set_patterns(self.folder_pattern.text().strip() or em.folder_pattern,
                             self.file_pattern.text().strip() or em.file_pattern)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Settings", str(exc))
             return
         em.data_root = Path(self.root.text().strip() or em.data_root)
@@ -187,6 +189,5 @@ class SettingsDialog(QDialog):
         em.trial_types = types or em.trial_types
         if self.ws.trial_type not in em.trial_types:
             self.ws.trial_type = em.trial_types[0]
-        self.exports.save()
         self.theme_name = self.theme.currentData()
         self.accept()

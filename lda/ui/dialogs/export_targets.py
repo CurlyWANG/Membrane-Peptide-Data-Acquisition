@@ -1,25 +1,113 @@
-"""Settings editor for the active acquisition mode."""
-from copy import copy
+"""Backup locations for the active acquisition mode."""
 from dataclasses import asdict, replace
 import json
 from pathlib import Path
+from uuid import uuid4
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QListWidget, QListWidgetItem,
-                               QMessageBox, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+                               QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from ...storage.export_sources import Layout
-from ...storage.export_targets import Target
+from ...storage.export_targets import Location, Target
+from ...storage.report_files import safe_name
 
 
 def key(em):
     return "data/export_targets_" + ("sim" if em.simulated else "real")
 
 
+def save_targets(settings, em, rows):
+    settings.setValue(key(em), json.dumps([asdict(t) for t in rows], ensure_ascii=False))
+
+
 def targets(settings, em):
     if settings is None:
         return []
-    return [Target(**row) for row in json.loads(settings.value(key(em)) or "[]")]
+    raw = json.loads(settings.value(key(em)) or "[]")
+    layout = Layout(em.data_root.absolute(), em.media_index().parent.parent)
+    rows = [Target.load(row, layout) for row in raw]
+    if any("data" not in row for row in raw):
+        settings.setValue(key(em) + "_review", True)
+        save_targets(settings, em, rows)
+    return rows
+
+
+class BackupCard(QFrame):
+    def __init__(self, editor, target, name):
+        super().__init__()
+        self.editor = editor
+        self.target = target
+        self.id = target.id if target else uuid4().hex
+        self.setFrameShape(QFrame.StyledPanel)
+        body = QVBoxLayout(self)
+        header = QHBoxLayout()
+        self.name = QCheckBox(name)
+        self.name.setChecked(target.checked if target else True)
+        header.addWidget(self.name, 1)
+        header.addWidget(QPushButton("Rename…", clicked=self.rename))
+        header.addWidget(QPushButton("Remove", clicked=lambda: editor.remove(self)))
+        body.addLayout(header)
+        self.fields = []
+        self.reselected = set()
+        for caption in ("Experiment data goes to", "Photos go to"):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(caption))
+            field = QLineEdit()
+            self.fields.append(field)
+            row.addWidget(field, 1)
+            browse = QPushButton("Browse…")
+            browse.clicked.connect(lambda checked=False, f=field: self.browse(f))
+            row.addWidget(browse)
+            body.addLayout(row)
+        self.example = QLabel(wordWrap=True, textFormat=Qt.PlainText)
+        body.addWidget(self.example)
+        self.offline = ""
+        if target:
+            try:
+                self.target = target.relocated()
+            except (OSError, ValueError) as exc:
+                self.offline = f"{exc} This location will be skipped."
+            for field, loc in zip(self.fields, (self.target.data, self.target.photos)):
+                field.setText(str(loc.path))
+        for field in self.fields:
+            field.textChanged.connect(self.preview)
+        self.preview()
+
+    def rename(self):
+        name, ok = QInputDialog.getText(self, "Rename backup location", "Name", text=self.name.text())
+        if ok and name.strip():
+            self.name.setText(name.strip())
+
+    def browse(self, field):
+        path = QFileDialog.getExistingDirectory(self, "Select final folder", field.text())
+        if path:
+            self.reselected.add(field)
+            self.offline = ""
+            field.setText(path)
+            self.preview()
+
+    def preview(self):
+        data, photos = (f.text().strip() for f in self.fields)
+        name, relative = self.editor.example
+        self.example.setText(self.offline or (
+            f"Example: experiment {name} → {Path(data) / relative} · Photos → {Path(photos) / safe_name(name)}"
+            if data and photos else "Choose both folders. Saving creates an ID marker in each new location."))
+
+    def value(self):
+        locations = []
+        for field, old in zip(self.fields, (self.target.data, self.target.photos) if self.target else (None, None)):
+            path = Path(field.text().strip())
+            if old and old.path == path and field not in self.reselected:
+                locations.append(old)
+            elif not path.is_absolute() or not path.is_dir():
+                field.setFocus()
+                raise ValueError("Select an existing absolute folder for data and for photos.")
+            else:
+                locations.append(Location.select(path, self.name.text()))
+        if locations[0].path == locations[1].path:
+            raise ValueError("Choose different folders for data and photos.")
+        return Target(self.name.text(), self.id, *locations, self.name.isChecked())
 
 
 class TargetEditor(QWidget):
@@ -28,111 +116,62 @@ class TargetEditor(QWidget):
         self.dialog = dialog
         self.settings = settings
         self.em = dialog.ws.experiment
-        self.rows = targets(settings, self.em)
-        self.original_ids = [t.id for t in self.rows]
-        self.example = None
-        self.list = QListWidget()
-        self.list.setMinimumHeight(120)
-        self.list.setWordWrap(True)
-        self.list.setTextElideMode(Qt.ElideNone)
-        self.list.setToolTip("Check targets to select them by default. Selecting a folder creates its ID marker.")
-        body = QVBoxLayout(self)
-        body.setContentsMargins(0, 0, 0, 0)
-        body.addWidget(self.list)
-        buttons = QHBoxLayout()
-        for title, slot in (("Add…", self.add), ("Rename…", self.rename), ("Browse…", self.browse), ("Remove", self.remove)):
-            buttons.addWidget(QPushButton(title, clicked=slot))
-        body.addLayout(buttons)
-        self.list.itemChanged.connect(self._changed)
-        dialog.root.textChanged.connect(self.refresh)
-        dialog.media_root.textChanged.connect(self.refresh)
-        dialog.folder_pattern.textChanged.connect(self.refresh)
-        self.refresh()
+        self.cards = []
+        try:
+            folder = self.em.report_root(self.em._base_folder()).name
+        except (ValueError, KeyError, IndexError):
+            folder = safe_name(self.em.experiment_id)
+        self.example = (self.em.experiment_id, folder)
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        rows = targets(settings, self.em)
+        self.review = QWidget()
+        notice = QHBoxLayout(self.review)
+        notice.addWidget(QLabel("We converted your old backup locations. Please check both folders.", wordWrap=True))
+        notice.addWidget(QPushButton("Got it", clicked=self.dismiss))
+        self.body.addWidget(self.review)
+        self.review.setVisible(bool(settings and settings.value(key(self.em) + "_review", False, type=bool)))
+        self.body.addWidget(QPushButton("Add backup location…", clicked=self.add))
+        self.body.addWidget(QLabel("Ticked locations are selected by default when you open Export.", wordWrap=True))
+        for target in rows:
+            self._insert(target, target.name)
 
-    def _changed(self, item):
-        i = self.list.row(item)
-        self.rows[i] = replace(self.rows[i], checked=item.checkState() == Qt.Checked)
+    def dismiss(self):
+        self.review.hide()
+        self.settings.setValue(key(self.em) + "_review", False)
 
-    def focus_target(self, target_id, example):
-        self.example = example
-        self.refresh()
-        self.list.setCurrentRow(next((i for i, t in enumerate(self.rows) if t.id == target_id), 0))
-        self.list.setFocus()
-
-    def refresh(self):
-        dialog = self.dialog
-        data = Path(dialog.root.text().strip() or self.em.data_root).absolute()
-        layout = Layout(data, Path(dialog.media_root.text() or dialog.media_root.placeholderText()))
-        i = self.list.currentRow()
-        self.list.blockSignals(True)
-        self.list.clear()
-        for target in self.rows:
-            try:
-                if self.example:
-                    name, relative = self.example
-                    root = data / relative
-                else:
-                    em = copy(self.em)
-                    em.data_root = data
-                    em.folder_pattern = dialog.folder_pattern.text().strip() or em.folder_pattern
-                    name, root = em.experiment_id, em.report_root(em._base_folder())
-                dest, media = layout.preview(target.folder, root, name)
-                preview = f"Experiment → {dest}    Photos → {media}"
-            except (ValueError, KeyError, IndexError) as exc:
-                preview = str(exc)
-            item = QListWidgetItem(f"{target.name}    {target.folder}\n{preview}", self.list)
-            item.setToolTip(preview)
-            item.setCheckState(Qt.Checked if target.checked else Qt.Unchecked)
-        self.list.blockSignals(False)
-        self.list.setCurrentRow(max(0, i))
+    def _insert(self, target, name):
+        card = BackupCard(self, target, name)
+        self.cards.append(card)
+        self.body.insertWidget(len(self.cards), card)
+        return card
 
     def add(self):
-        name, ok = QInputDialog.getText(self, "Add export target", "Name")
+        name, ok = QInputDialog.getText(self, "Add backup location", "Name")
         if ok and name.strip():
-            self._select(-1, name.strip())
+            self._insert(None, name.strip()).fields[0].setFocus()
 
-    def browse(self):
-        i = self.list.currentRow()
-        if i >= 0:
-            self._select(i, self.rows[i].name)
+    def remove(self, card):
+        self.cards.remove(card)
+        self.body.removeWidget(card)
+        card.deleteLater()
 
-    def _select(self, i, name):
-        path = QFileDialog.getExistingDirectory(self, "Select export folder (creates an ID marker)")
-        if path:
-            try:
-                target = Target.select(Path(path), name, i < 0 or self.rows[i].checked)
-                if any(t.id == target.id for j, t in enumerate(self.rows) if j != i):
-                    raise ValueError("This target is already listed. Choose another folder.")
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(self, "Export target", str(exc))
-                return
-            if i < 0:
-                i = len(self.rows)
-                self.rows.append(target)
-                self.original_ids.append(None)
-            else:
-                self.rows[i] = target
-            self.refresh()
-            self.list.setCurrentRow(i)
-
-    def rename(self):
-        i = self.list.currentRow()
-        if i >= 0:
-            name, ok = QInputDialog.getText(self, "Rename export target", "Name", text=self.rows[i].name)
-            if ok and name.strip():
-                self.rows[i] = replace(self.rows[i], name=name.strip())
-                self.refresh()
-
-    def remove(self):
-        i = self.list.currentRow()
-        if i >= 0:
-            self.rows.pop(i)
-            self.original_ids.pop(i)
-            self.refresh()
+    def focus_target(self, target_id, example):
+        self.dialog.nav.setCurrentRow(self.dialog.nav.count() - 1)
+        for card in self.cards:
+            if example:
+                self.example = example
+                card.preview()
+            if card.id == target_id:
+                card.fields[0].setFocus()
 
     def replacements(self):
-        return {old: row.id for old, row in zip(self.original_ids, self.rows) if old and old != row.id}
+        # A card keeps its ID even when either folder changes.
+        return {}
 
     def save(self):
         if self.settings is not None:
-            self.settings.setValue(key(self.em), json.dumps([asdict(t) for t in self.rows], ensure_ascii=False))
+            rows = [card.value() for card in self.cards]
+            if len({(t.data.path, t.photos.path) for t in rows}) != len(rows):
+                raise ValueError("This backup location is already listed.")
+            save_targets(self.settings, self.em, rows)

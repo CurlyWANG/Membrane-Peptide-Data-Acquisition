@@ -1,5 +1,5 @@
 """Identify a selected directory by its marker, never by drive letter alone."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import json
 from pathlib import Path
@@ -47,19 +47,19 @@ def marker(folder):
 
 
 @dataclass(frozen=True)
-class Target:
+class Location:
     name: str
     id: str
     volume: str
     relative: str
-    checked: bool = True
+    suffix: str = "."
 
     @property
     def folder(self):
         return Path(self.volume) / self.relative
 
     @classmethod
-    def select(cls, folder, name, checked=True):
+    def select(cls, folder, name):
         if any(is_link(p) for p in (folder, *folder.parents)):
             raise ValueError("Linked target. Select the original folder in Settings.")
         folder = folder.resolve(strict=True)
@@ -73,12 +73,12 @@ class Target:
             info = dict(id=uuid4().hex, name=name, created_at=datetime.now().astimezone().isoformat())
             with (folder / MARKER).open("x", encoding="utf-8") as f:
                 json.dump(info, f, ensure_ascii=False)
-        return cls(name, info["id"], str(volume), folder.relative_to(volume).as_posix(), checked)
+        return cls(name, info["id"], str(volume), folder.relative_to(volume).as_posix())
 
     def locate(self):
         roots = sorted(dict.fromkeys(volumes()), key=lambda v: str(v) != self.volume)
         matches, present = [], False
-        if unsafe_relative(Path(self.relative)):
+        if unsafe_relative(Path(self.relative)) or unsafe_relative(Path(self.suffix)):
             raise ValueError("Invalid target path. Select the folder again in Settings.")
         for root in roots:
             p = root / self.relative
@@ -96,3 +96,43 @@ class Target:
             reason = "Marker missing or changed" if present else "Not connected"
             raise ValueError(f"{reason}. Connect the drive or reselect its folder in Settings.")
         return matches[0]
+
+    @property
+    def path(self):
+        return self.folder / self.suffix
+
+    def relocated(self):
+        root = self.locate()
+        for _ in Path(self.relative).parts:
+            root = root.parent
+        return replace(self, volume=str(root))
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    id: str
+    data: Location
+    photos: Location
+    checked: bool = True
+
+    @classmethod
+    def load(cls, row, layout):
+        if "data" in row:
+            return cls(**{**row, "data": Location(**row["data"]), "photos": Location(**row["photos"])})
+        # Keep the original marker even when neither final folder exists yet.
+        try:
+            data, photos = layout.offsets()
+        except ValueError:
+            # The old preview could not resolve these roots. Keep both fields
+            # editable, but block export until the user chooses distinct paths.
+            data = photos = Path(".")
+        base = Location(row["name"], row["id"], row["volume"], row["relative"])
+        return cls(row["name"], row["id"], replace(base, suffix=str(data)),
+                   replace(base, suffix=str(photos)), row.get("checked", True))
+
+    def relocated(self):
+        current = replace(self, data=self.data.relocated(), photos=self.photos.relocated())
+        if current.data.path == current.photos.path:
+            raise ValueError("Choose distinct data and photo folders in Settings.")
+        return current
