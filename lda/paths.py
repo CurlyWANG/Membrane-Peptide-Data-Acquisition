@@ -10,6 +10,7 @@ import os
 import queue
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import APP_NAME
@@ -67,11 +68,12 @@ class _ConsoleListener(QueueListener):
 
     def __init__(self, file_queue):
         self.file_queue = file_queue
-        # Reserve one slot for the stop sentinel even under sustained overload.
-        super().__init__(queue.Queue(_CONSOLE_LIMIT + 1))
+        # submit enforces the limit. SimpleQueue.put and RLock allow same-thread
+        # re-entry from a warning raised while submitting another record.
+        super().__init__(queue.SimpleQueue())
         self.formatter = logging.Formatter(_LOG_FORMAT)
         self.submitted = self.dropped = self.written = self.reported = 0
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.stopping = False
         self.stream = None if getattr(sys.stderr, "closed", False) else sys.stderr
 
@@ -165,6 +167,7 @@ class _LogQueue(QueueHandler):
         self.console = _ConsoleListener(self.queue)
         self.file = _LogFile(path, self.console)
         self.writer = QueueListener(self.queue, self.file)
+        self.qt_warnings = {}
         self.deferred = None
         self.late_file = None
         self.writer.start()
@@ -175,6 +178,14 @@ class _LogQueue(QueueHandler):
     def enqueue(self, record):
         # QueueHandler.prepare freezes the message (including exception and
         # stack text) once. Only listeners add the timestamp and thread prefix.
+        if record.name == "lda.qt" and record.levelno == logging.WARNING:
+            # Serialized by Handler.handle. Bound both repetition and cache size.
+            now = time.monotonic()
+            if now < self.qt_warnings.get(record.msg, 0):
+                return
+            if len(self.qt_warnings) >= 256:
+                self.qt_warnings.pop(next(iter(self.qt_warnings)))
+            self.qt_warnings[record.msg] = now + 5
         if self.late_file is not None:
             # A producer may have selected this handler just before handover.
             self.late_file.handle(record)
@@ -236,6 +247,27 @@ class _LogQueue(QueueHandler):
             self.close()
 
 
+def _capture_messages(handler):
+    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+
+    levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO,
+              QtMsgType.QtWarningMsg: logging.WARNING, QtMsgType.QtCriticalMsg: logging.ERROR,
+              QtMsgType.QtFatalMsg: logging.CRITICAL}
+    logger = logging.getLogger("lda.qt")
+
+    def enqueue(kind, context, message):
+        logger.log(levels[kind], "%s", message)
+
+    previous = qInstallMessageHandler(enqueue)
+    logging.captureWarnings(True)
+
+    def restore():
+        qInstallMessageHandler(previous)
+        logging.captureWarnings(False)
+
+    handler.restore_messages = restore
+
+
 def shutdown_logging(exit_code: int | None = None) -> None:
     with _logging_lock:
         root = logging.getLogger()
@@ -243,6 +275,7 @@ def shutdown_logging(exit_code: int | None = None) -> None:
             for handler in root.handlers[:]:
                 if isinstance(handler, _LogQueue):
                     try:
+                        handler.restore_messages()
                         handler.finish(exit_code)
                     finally:
                         handler.hand_over(root)
@@ -263,6 +296,7 @@ def setup_logging(level: int = logging.INFO) -> Path:
                 root.handlers[root.handlers.index(late)] = handler
                 with suppress(OSError, ValueError):
                     late.close()
+            _capture_messages(handler)
             # Also drain uncaught exceptions logged by sys.excepthook.
             atexit.register(shutdown_logging)
         root.setLevel(level)

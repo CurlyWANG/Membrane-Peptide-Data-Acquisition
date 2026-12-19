@@ -319,3 +319,64 @@ def test_camera_worker_file_and_console_once(console, monkeypatch):
     for text in path.read_text(encoding="utf8"), console.getvalue():
         line, = [line for line in text.splitlines() if "OnNewImage event 1 " in line]
         assert "CameraWorker" in line and "nikon_backend: OnNewImage event 1 frame_number=0" in line
+
+
+def test_qt_and_warnings_queue_while_stderr_blocked(console, monkeypatch):
+    import warnings
+    from PySide6.QtCore import QtMsgType, qInstallMessageHandler, qWarning
+
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked(text):
+        entered.set()
+        release.wait(5)
+        return len(text)
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    monkeypatch.setattr(console, "write", blocked)
+    original = warnings.showwarning
+    path = paths.setup_logging(logging.DEBUG)
+    callback = qInstallMessageHandler(None)
+    qInstallMessageHandler(callback)
+    try:
+        qWarning("repeat %s")
+        assert entered.wait(1)
+        def produce():
+            for _ in range(100):
+                qWarning("repeat %s")
+            for level in QtMsgType:
+                callback(level, None, level.name)
+            warnings.warn("python queued", RuntimeWarning)
+
+        worker = threading.Thread(target=produce, daemon=True)
+        worker.start()
+        worker.join(1)
+        assert not worker.is_alive()
+        wait_for(lambda: path.read_text(), "python queued")
+    finally:
+        release.set()
+        paths.shutdown_logging()
+    assert warnings.showwarning is original
+    lines = path.read_text().splitlines()
+    assert sum("repeat %s" in line for line in lines) == 1
+    for kind, level in zip(QtMsgType, ("DEBUG", "WARNING", "ERROR", "CRITICAL", "INFO")):
+        assert any(kind.name in line and level in line for line in lines)
+    assert any("py.warnings" in line and "python queued" in line for line in lines)
+
+
+def test_reentrant_warning_during_console_submission(tmp_path):
+    script = """
+import logging, warnings
+from PySide6.QtCore import qWarning
+from lda import paths
+paths.setup_logging()
+handler = next(h for h in logging.getLogger().handlers if isinstance(h, paths._LogQueue))
+with handler.console.lock:
+    qWarning("nested Qt")
+    warnings.warn("nested Python")
+paths.shutdown_logging()
+"""
+    proc = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, LDA_HOME=str(tmp_path)),
+                          capture_output=True, text=True, check=True, timeout=10)
+    assert "nested Qt" in proc.stderr and "nested Python" in proc.stderr
