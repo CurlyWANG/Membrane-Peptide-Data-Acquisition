@@ -5,7 +5,7 @@ import logging
 import os
 from pathlib import Path
 
-from .report_files import journal_dir
+from .report_files import journal_dir, journal_lock
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +47,28 @@ class Correction:
             return self.old, (f"Could not rename {exc.filename or source}. It may be open in another program. "
                               f"Kept the original name {self.old.name}. Close the program and save metadata again.")
         return self.new, ""
+
+
+def retry_requested(directory: Path, desired_name: str) -> bool:
+    """Only the most recent rename in this journal can authorize an unchanged save."""
+    latest = {}
+    try:
+        with journal_lock, (directory / "events.jsonl").open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "Folder renamed" not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "Folder renamed":
+                    latest = event
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        log.warning("Could not check folder rename history in %s: %s", directory, exc)
+        return False
+    return bool(latest.get("error")) and latest.get("requested_name") == desired_name
 
 
 def recover_logs(base, folder, root):

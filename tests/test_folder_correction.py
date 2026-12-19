@@ -78,6 +78,7 @@ def test_occupied_or_log_rollback_and_retry(tmp_path, monkeypatch, logs):
     assert event["type"] == "Folder renamed" and event["new_name"] == old.name
     assert str(blocked) in event["error"] and "Kept the original name" in em.rename_error
     assert "save metadata again" in em.rename_error
+    em.add_event("Note", "busy file released")
     correct(em)
     assert em.folder() != old and not em.rename_error
 
@@ -190,3 +191,87 @@ def test_retry_failed_correction_after_restart_with_unchanged_metadata(tmp_path,
     assert restored.folder().name == "Pipette-01__DPhPC"
     assert not old.exists() and not restored.corrections_pending
     assert "error" not in journal(restored.folder())[-1]
+
+
+def assert_save_keeps_folder(em, folder, *, resistance=None):
+    assert em.folder() == folder
+    renames = [event for event in journal(folder) if event["type"] == "Folder renamed"]
+    md = em.snapshot()
+    if resistance is not None:
+        md["pipette"]["resistance"] = resistance
+    em.update(md)
+    assert folder.is_dir() and em.folder() == folder
+    assert not em.corrections_pending
+    assert [event for event in journal(folder) if event["type"] == "Folder renamed"] == renames
+
+
+def test_save_after_returning_to_experiment_keeps_original_suffix(tmp_path):
+    em = ExperimentManager(tmp_path)
+    correct(em)
+    original = em.claim_file("IV").parent
+    em.select_experiment("B")
+    correct(em, "POPC")
+    em.claim_file("IV")
+    em.select_experiment(original.parent.name)
+    assert em.metadata["lipid"]["type"] == "POPC"
+    assert_save_keeps_folder(em, original)
+
+
+def test_resistance_after_returning_to_pipette_keeps_original_suffix(tmp_path):
+    em = ExperimentManager(tmp_path)
+    correct(em)
+    original = em.claim_file("IV").parent
+    em.new_pipette()
+    correct(em, "POPC")
+    md = em.snapshot()
+    md["pipette"]["number"] = 1
+    em.update(md)
+    assert_save_keeps_folder(em, original, resistance="25")
+
+
+@pytest.mark.parametrize("name", ["Pipette-01__DPhPC_bad", "Pipette-01", "Pipette-01__DPhPC (re-run)"])
+def test_resistance_after_restart_keeps_manual_or_legacy_name(tmp_path, name):
+    em = ExperimentManager(tmp_path)
+    correct(em)
+    original = em.claim_file("IV").parent
+    manual = original.rename(original.with_name(name))
+    restored = ExperimentManager(tmp_path)
+    restored.restore(em.state())
+    restored.add_event("Note", "after restart")
+    assert_save_keeps_folder(restored, manual, resistance="25")
+
+
+def test_changing_data_root_keeps_folder_at_destination(tmp_path):
+    other = ExperimentManager(tmp_path / "other")
+    correct(other, "POPC")
+    original = other.claim_file("IV").parent
+    em = ExperimentManager(tmp_path / "current")
+    correct(em)
+    em.data_root = other.data_root
+    assert_save_keeps_folder(em, original)
+
+
+def test_only_latest_failed_rename_with_matching_destination_is_retried(tmp_path):
+    em = ExperimentManager(tmp_path)
+    original = em.claim_file("IV").parent
+    blocked = original.with_name("Pipette-01__DPhPC")
+    blocked.mkdir()
+    correct(em)
+    assert journal(original)[-1]["requested_name"] == blocked.name
+    blocked.rmdir()
+
+    def return_with(lipid):
+        em.new_pipette()
+        correct(em, lipid)
+        md = em.snapshot()
+        md["pipette"]["number"] = 1
+        em.update(md)
+
+    return_with("POPC")
+    assert_save_keeps_folder(em, original)  # Latest failure requested DPhPC, not POPC.
+    correct(em, "DOPC")
+    renamed = em.folder()
+    assert renamed.name == "Pipette-01__DOPC"
+    assert journal(renamed)[-1]["type"] == "Folder renamed"
+    return_with("DPhPC")
+    assert_save_keeps_folder(em, renamed)  # The later success supersedes that failure.

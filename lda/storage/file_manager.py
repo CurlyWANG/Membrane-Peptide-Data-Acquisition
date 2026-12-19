@@ -24,7 +24,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .folder_correction import Correction, recover_logs
+from .folder_correction import Correction, recover_logs, retry_requested
 from .recording_paths import pipette_number, recording_paths
 from .report_files import experiment_root, journal_dir, journal_lock, safe_name as _safe_name
 from .metadata import empty_metadata, inherit_for_new_pipette, merge_metadata
@@ -342,6 +342,7 @@ class ExperimentManager:
         base = self._base_folder()
         identity = self.experiment_id, self.pipette
         before = self.folder()
+        previous = self._desired_folder(base)
         changed = []
         for g, vals in md.items():
             if not isinstance(vals, dict):
@@ -362,11 +363,12 @@ class ExperimentManager:
                            extra={"fields": changed.copy()})
         if identity == (self.experiment_id, self.pipette) and base == self._base_folder() and self._has_recording(before):
             desired = self._desired_folder(base)
+            root = self.report_root(before)
             if desired.name == before.name:
                 self._corrections.pop(base, None)
-            else:
-                # Compare with the actual folder even after restoring unchanged metadata.
-                self._corrections[base] = Correction(base, before, desired, self.report_root(before),
+            elif previous.name != desired.name or retry_requested(
+                    self._split_logs.get(before) or journal_dir(before, root), desired.name):
+                self._corrections[base] = Correction(base, before, desired, root,
                                                      self.experiment_id, self.pipette, self.media_index())
                 self.flush_corrections()
         return changed
