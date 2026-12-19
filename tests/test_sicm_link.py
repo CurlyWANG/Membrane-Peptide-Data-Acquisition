@@ -166,3 +166,26 @@ def test_clock_negotiation_polls_with_matched_nonce_and_selected_period(monkeypa
     assert len(link._rows) == 1
     assert link.latest()[7].offset == pytest.approx(1, abs=.05)
     assert link.latest()[0] == pytest.approx(time.time(), abs=.1)
+
+
+def test_long_history_releases_observations_without_losing_windows(monkeypatch):
+    monkeypatch.setattr(SicmLink, "_start", lambda self: None)
+    link = SicmLink(period_ms=100)
+    changes = []
+    for first in range(1, 4097, 64):
+        rows = [dict(seq=i, wall_time=datetime.fromtimestamp(i / 10, timezone.utc).isoformat(),
+                     stage_um=10 if i < 513 else 11, status="decoded", image=f"{i}.png",
+                     axes={"Piezo Z": 1.5}, period_ms=100) for i in range(first, first + 64)]
+        link._accept(dict(session="a" * 32, rows=rows), (.25, .002))
+        changes.extend(link.position_changes())
+    assert len(link._rows) < 1024
+    assert [(row[6], axis, old, new) for row, axis, old, new in changes] == [(513, "Motor Z", 10, 11)]
+    assert link.latest()[6] == 4096
+    assert link.actual_hz == pytest.approx(10)
+    for first, stop in [(510, 516), (1, 4097), (3580, 4097), (1, 2)]:
+        saved, error = link.window(first / 10 - .25, stop / 10 - .25)
+        assert not error
+        assert [r[6] for r in saved] == list(range(first, stop))
+        assert saved[0][3:6] == (f"{first}.png", {"Piezo Z": 1.5}, "a" * 32)
+        assert saved[0][7].source_time == first / 10
+        assert saved[0][7].half_delay == .002

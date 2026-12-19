@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import pyqtgraph as pg
@@ -540,6 +541,7 @@ class RecordingTab(QWidget):
         st.body.addStretch(1)
         lay.addWidget(st, 2)
         files = Card("Files of this pipette")
+        self._file_rows = {}
         self.files = QTableWidget(0, len(self.FILE_HEADERS))
         self.files.setHorizontalHeaderLabels(self.FILE_HEADERS)
         self.files.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -629,33 +631,75 @@ class RecordingTab(QWidget):
                 note = self.ws.experiment.file_note(target)
                 item.setText(note)
                 item.setToolTip(note)
+                summary, _, _, recording = self._file_rows[target.path]
+                self._file_rows[target.path] = summary, target, note, recording
 
     def display_files(self, rows):
-        current = self.files.item(self.files.currentRow(), 0)
-        selected = current.data(Qt.UserRole) if current else None
-        self.files.setRowCount(len(rows))
         active = self.ws.recording.active
-        for i, row in enumerate(rows):
-            duration = fmt_duration(row.duration) if row.duration is not None else "—"
-            if active and active.path == row.path:
-                duration = "Recording…"
-            exp = self.ws.experiment
+        exp = self.ws.experiment
+        new = {}
+        for row in rows:
             target = NoteTarget(row.path, exp.experiment_id, exp.pipette)
             try:
                 note = exp.file_note(target)
             except OSError:
                 note = "Unavailable"
-            values = (row.path.name, note, row.trial, duration, f"{row.size/1e6:.1f} MB", row.clock)
+            new[row.path] = row, target, note, active is not None and active.path == row.path
+
+        old = self._file_rows
+        before, after = list(old), list(new)
+        selected = None
+        if before != after:
+            current = self.files.currentRow()
+            if current >= 0 and self.files.selectedItems():
+                selected = before[current]
+            self._sync_file_paths(before, after)
+        for i, (path, entry) in enumerate(new.items()):
+            if old.get(path) == entry:
+                continue
+            row, target, note, recording = entry
+            duration = "Recording…" if recording else fmt_duration(row.duration)
+            values = (path.name, note, str(row.trial), duration, f"{row.size/1e6:.1f} MB", row.clock)
             for j, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                item.setToolTip(str(value))
-                if j == 0:
-                    item.setData(Qt.UserRole, str(row.path))
-                elif j == self.NOTE_COLUMN:
-                    item.setData(Qt.UserRole, target)
-                self.files.setItem(i, j, item)
-            if str(row.path) == selected:
-                self.files.selectRow(i)
+                if path not in old:
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    if j == 0:
+                        item.setData(Qt.UserRole, str(path))
+                    elif j == self.NOTE_COLUMN:
+                        item.setData(Qt.UserRole, target)
+                    self.files.setItem(i, j, item)
+                else:
+                    item = self.files.item(i, j)
+                    if item.text() != value:
+                        item.setText(value)
+                        item.setToolTip(value)
+                    if j == self.NOTE_COLUMN and old[path][1] != target:
+                        item.setData(Qt.UserRole, target)
+        self._file_rows = new
+        # Selection callbacks need populated items when a row was moved.
+        if selected is not None:
+            if selected not in new:
+                self.files.clearSelection()
+            elif selected not in old:
+                self.files.selectRow(after.index(selected))
+
+    def _sync_file_paths(self, before, after):
+        if self._file_rows.keys().isdisjoint(after):
+            self.files.setRowCount(0)
+            self.files.setRowCount(len(after))
+            self._file_rows.clear()
+            return
+        # Work backwards so edits don't invalidate the remaining row indices.
+        edits = SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+        for op, i, end, j, stop in reversed(edits):
+            if op == "equal":
+                continue
+            for index in range(end - 1, i - 1, -1):
+                self.files.removeRow(index)
+                self._file_rows.pop(before[index])
+            for _ in range(stop - j):
+                self.files.insertRow(i)
 
     def _show_folder(self):
         folder = self.ws.experiment.folder()

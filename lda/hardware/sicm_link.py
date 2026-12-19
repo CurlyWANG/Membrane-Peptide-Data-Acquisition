@@ -178,7 +178,7 @@ class SicmLink(StageBuffer):
             pending.append((aligned, z, status, str(item["image"]), axes, session, index, info))
             seq = index
         with self._changed:
-            self._rows.extend(pending)
+            self._append_rows(pending)
             recent = self._rows[-11:]
             first, last = (recent[0], recent[-1]) if recent else (None, None)
             self.actual_hz = None

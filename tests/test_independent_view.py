@@ -541,3 +541,60 @@ def test_viewer_rebuild_releases_menus_on_gui_thread(window, tmp_path, monkeypat
         worker.start()
         worker.join(5)
         assert not worker.is_alive() and not destroyed
+
+
+def test_recording_file_refresh_only_touches_changed_rows(window, monkeypatch):
+    from dataclasses import replace
+    from lda.ui.panels.recording_files import FileSummary
+
+    tab = window.recording_tab
+    folder = window.ws.experiment.folder()
+    a, b, c = [FileSummary(folder / name, "IV", "", 1., 100, 1234.) for name in ("a", "b", "c")]
+    tab.display_files([a, b])
+    table = tab.files
+    table.selectRow(1)
+    selected = table.item(1, 0)
+    note = table.item(1, tab.NOTE_COLUMN)
+    spy = Mock(wraps=table.setItem)
+    monkeypatch.setattr(table, "setItem", spy)
+    tab.display_files([replace(a), replace(b)])
+    spy.assert_not_called()
+    with monkeypatch.context() as patch:
+        patch.setattr(window.ws.recording, "_active", SimpleNamespace(active=True, path=b.path))
+        tab.display_files([a, b])
+        assert table.item(1, 3).text() == "Recording…"
+        spy.assert_not_called()
+    tab.display_files([c, a, b])
+    assert table.item(2, 3).text() == "00:01.0"
+    assert spy.call_count == table.columnCount()
+    assert table.currentRow() == 2 and table.item(2, 0) is selected
+    spy.reset_mock()
+    monkeypatch.setattr(window.ws.experiment, "file_note", lambda target: target.path.name)
+    tab.display_files([a, replace(b, size=5_000_000)])
+    assert table.currentRow() == 1 and table.item(1, 0) is selected
+    assert table.item(1, 4).text() == "5.0 MB"
+    assert note.text() == note.toolTip() == "b" and note.data(Qt.UserRole).path == b.path
+    spy.assert_not_called()
+    tab.display_files([b, a])
+    assert table.item(table.currentRow(), 0).data(Qt.UserRole) == str(b.path)
+    assert tab.edit_note.isEnabled()
+    tab.display_files([a])
+    assert not table.selectedItems() and not tab.edit_note.isEnabled()
+
+
+def test_monitoring_start_error_logged_with_driver_traceback(window, monkeypatch, caplog):
+    from lda.hardware.base import HardwareError
+    from lda.hardware.simulated_daq import SimulatedDAQ
+
+    def fail_start(self, initial_ao):
+        raise HardwareError("test driver startup failure")
+
+    monkeypatch.setattr(SimulatedDAQ, "start", fail_start)
+    popup = Mock()
+    monkeypatch.setattr(window, "_error", popup)
+    window.toggle_monitoring(True)
+    popup.assert_called_once_with("Monitoring", "test driver startup failure")
+    assert not window.ws.monitoring
+    assert any(record.exc_info and "test driver startup failure" in record.getMessage()
+               for record in caplog.records)
+    assert "in fail_start" in caplog.text

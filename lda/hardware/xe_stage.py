@@ -1,14 +1,17 @@
 """Read the XE preview's append-only CSV without blocking UI or DAQ threads."""
 import csv
 import math
+import pickle
 import threading
 import time
+import zlib
 from datetime import datetime
 from pathlib import Path
 
 
 class StageBuffer:
     def __init__(self):
+        self._history = []
         self._rows = []
         self._event_cursor = 0
         self._event_session = None
@@ -38,11 +41,34 @@ class StageBuffer:
             return "Stale / check clocks", str(self.path)
         return (f"{value:.1f} µm" if status == "decoded" else "Invalid"), status
 
+    def _append_rows(self, rows):
+        """Producer holds _changed. Keep unseen events and the 11-point rate window live."""
+        self._rows.extend(rows)
+        # Recordings (including pre-record and delayed finalization) can still
+        # request old observations. Pack consumed batches on the reader thread
+        # so the cyclic collector needn't traverse every row and timing object.
+        batch = 512
+        while self._event_cursor >= batch and len(self._rows) >= batch + 11:
+            block = self._rows[:batch]
+            stamps = [row[0] for row in block]
+            data = zlib.compress(pickle.dumps(block), level=1)
+            self._history.append((min(stamps), max(stamps), data))
+            del self._rows[:batch]
+            self._event_cursor -= batch
+
     def window(self, start, end):
         # Allow the preview to finish decoding and appending its last capture.
         with self._changed:
             self._changed.wait_for(lambda: self._checked >= end + 0.5 or self._stop.is_set(), timeout=0.8)
-            return [row for row in self._rows if start <= row[0] < end], self._error
+            blocks = [data for lo, hi, data in self._history if lo < end and hi >= start]
+            recent, error = self._rows.copy(), self._error
+        # Decode outside the producer lock. Only our own in-memory batches
+        # reach loads, never bytes from the network or a file.
+        rows = []
+        for data in blocks:
+            rows.extend(row for row in pickle.loads(zlib.decompress(data)) if start <= row[0] < end)
+        rows.extend(row for row in recent if start <= row[0] < end)
+        return rows, error
 
     def position_changes(self):
         with self._changed:
@@ -107,7 +133,7 @@ class StageTrace(StageBuffer):
                                     raise ValueError("Invalid decoded position")
                             axes = {"Piezo Z": float(row["Piezo Z"])} if row.get("Piezo Z") else {}
                             with self._changed:
-                                self._rows.append((stamp.timestamp(), value, row["status"], row["image"], axes))
+                                self._append_rows([(stamp.timestamp(), value, row["status"], row["image"], axes)])
                         offset = stream.tell()
                 error = ""
             except (OSError, ValueError, csv.Error) as exc:

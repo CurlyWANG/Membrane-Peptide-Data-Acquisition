@@ -145,6 +145,13 @@ class Workstation:
     # Monitoring
     # ==================================================================
     def start_monitoring(self) -> None:
+        try:
+            self._start_monitoring()
+        except Exception as exc:
+            log.exception("Acquisition start failed: %s", exc)
+            raise
+
+    def _start_monitoring(self) -> None:
         if self.monitoring:
             return
         if self.acquisition.worker_alive:

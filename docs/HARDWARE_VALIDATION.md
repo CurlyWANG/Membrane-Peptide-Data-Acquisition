@@ -211,3 +211,13 @@ Simulation mode never counts as validation of steps 3–10.
 - `Camera connection lost: frame watchdog timeout` 后查找 `Camera lost Live OnNewImage=1 published=1 invalid_reasons={...} last_frame=0 age=4.520s`。前两个数分别是本次 Live 的回调数和成功发布数。最后两项是最后一帧的帧号和写摘要时距其到达的秒数，包含释放耗时。没有有效帧时两项均为 `none`，后台未返回统计或暂停后丢失连接时写 `stats unavailable`。
 
 若回调多但发布少，查看 `invalid_reasons` 中的无效帧号、读取失败和短缓冲区计数。缺少整数帧号时会用计数器代替，仍可能成功发布。若两项都为 1，说明只收到且发布了一帧。对比正常连接时的原分辨率、曝光模式和曝光时间。自动曝光可能在连接后变化，单次回读或原分辨率为 640 × 480 均不足以确定原因。
+
+<a id="alpha17-long-run"></a>
+
+## 4.2.0-alpha.17 长时间采集与文件刷新（实验室 Windows）
+
+1. 在 PCI-6281 实验室电脑确认 About 显示本版本及提交号，记录采样率、通道、硬件设置里的 Output lead time、SICM 是否连接及观测周期。默认提前量仍为 250 ms。需要临时增加余量时可手动设为 1000 ms，输出响应也可能变慢。单独标注该次结果，不能据此判断 250 ms 是否通过。
+2. 按平时方式连续监测和录制数小时，尽量覆盖此前约 11 小时的运行时长。连接 SICM 时核对早期和晚期录制的 XE Stage 数据与位置变化事件。记录切换到文件多的 Pipette、完成录制、查看在写文件的时间和文件数，检查这些操作是否伴随延迟、停止或选中行与备注错位。
+3. 在 Side panels → Open log folder 打开主日志。按时间对照每 10 分钟的 `Resource usage`、`Slow GC gen2`（超过 50 ms 才记）及 `Scheduler jitter`。预期 gen2 耗时不持续升高，不出现 `Acquisition loop delayed`、`AO command missing` 或 `-200290`。若启动失败，核对弹窗原文和主日志 `Acquisition start failed` 后的异常栈。
+
+请发回覆盖整个运行时段的 `lda-YYYYMMDD.log`（跨午夜含两天）及同次进程的 `lda-YYYYMMDD-hang-PID.log`，附以上设置、操作时刻和现象。若意外停止，另附对应录制的 `events.jsonl`、文件名及同期 Windows 事件查看器的系统日志。
