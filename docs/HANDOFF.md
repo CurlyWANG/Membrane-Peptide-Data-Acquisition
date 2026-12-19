@@ -2,11 +2,11 @@
 
 ## 当前状态（2026-12-19）
 
-`main` 为 `4.2.0-alpha.17`，已推送，未打标签，Claude 审查一轮加修订，未经 Hydrogen。来由：12-18 实验三次采集停止（三次都未在录）为 AO 欠载，日志显示 gen2 垃圾回收停顿从约 56 ms 涨到约 300 ms，超过 250 ms 输出提前量；次因是录制文件表整表重建。已确认的一个增长源是 SICM 位置观测的 StageBuffer 保留全部历史，alpha.17 每 512 行压缩已处理部分，录制文件表改为增量刷新，开始 Monitoring 失败写完整异常，并加停采后对象类型统计（Object census）和 Resource usage 的 allocated_blocks。审查实测该源只解释实验室增长的约五分之一，可能还有其他来源，靠新日志定位。临时缓解：Output lead time 改 1000 ms，由用户决定。待实验室按 [alpha17-long-run](HARDWARE_VALIDATION.md#alpha17-long-run) 长时运行后发回日志。
+`main` 为 `4.2.0-alpha.18`，已推送，未打标签。alpha.18 = B1（新实验从 P01 开始；Pipette 文件夹首次录制才建，之前的事件暂存后补写；Metadata changed 加完整 fields；Qt 消息和 Python warnings 走日志队列；缺口换算统一到查看器、CSV 和报告；录后更正 metadata 改变后缀时数据目录和 Reports/Logs 同名目录一起改名，文件名不变，失败可按原请求重试）+ B2（导出先更新报告再调用 Windows 系统复制窗口；每个备份位置填数据、照片两个最终文件夹，新设置键 `data/export_targets2_sim|real`，旧键只读保留供回退；停用 lda-export/1）。两部分各经 Claude 审查两轮加修订，未经 Hydrogen；合并后 macOS 全量 2910 通过、1 项显微镜布局用例失败（单独复跑通过）。**alpha.18 进实验室前须 Director 确认 Notebook 的录制主键兼容版本已装好；已导入 Notebook 的实验先不要改 metadata。**已知限制：平铺布局下 Pipette 目录改名不触发旧名提示；Windows 复制的跳过、窗口归属和长路径行为留待真机确认。
 
-进行中（未合并）：alpha.18 = B1（新实验 P01、Pipette 文件夹首次录音才建、Metadata changed fields、Qt/warnings 走日志队列、缺口换算统一、录后更正 metadata 时文件夹改名）+ B2（导出改为先更新报告再调用 Windows 系统复制，设置改为数据、照片两个最终路径，停用 lda-export/1，Notebook 已确认无依赖；取代下文“不改用 Windows 系统复制”）。alpha.18 进实验室前须 Director 确认 Notebook 的录制主键兼容版本已装好；已导入 Notebook 的实验先不要改 metadata。
+alpha.17（已含在 main）：Claude 审查一轮加修订，未经 Hydrogen。来由：12-18 实验三次采集停止（三次都未在录）为 AO 欠载，日志显示 gen2 垃圾回收停顿从约 56 ms 涨到约 300 ms，超过 250 ms 输出提前量；次因是录制文件表整表重建。已确认的一个增长源是 SICM 位置观测的 StageBuffer 保留全部历史，alpha.17 每 512 行压缩已处理部分，录制文件表改为增量刷新，开始 Monitoring 失败写完整异常，并加停采后对象类型统计（Object census）和 Resource usage 的 allocated_blocks。审查实测该源只解释实验室增长的约五分之一，可能还有其他来源，靠新日志定位。临时缓解：Output lead time 改 1000 ms，由用户决定。待实验室按 [alpha17-long-run](HARDWARE_VALIDATION.md#alpha17-long-run) 长时运行后发回日志。
 
-alpha.16（相机断帧诊断日志，见开发待办相机一条）待 Hydrogen 补审。alpha.15：alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 仍直接写 stderr，选择状态下仍可能卡住所在线程，Director 定为并进 B 一起做（qInstallMessageHandler + logging.captureWarnings），若用户在 alpha.15 上点黑窗口仍卡住并发回 hang 日志再提前；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
+alpha.16（相机断帧诊断日志，见开发待办相机一条）待 Hydrogen 补审。alpha.15：alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 已在 alpha.18 改走日志队列；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
 
 alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydrogen 与 Claude 审查后合并，只做 macOS 合成数据验证；采集、TDMS 和报告结构不变。最近正式版为 `4.0.0`。逐版验证见 [CHANGELOG](../CHANGELOG.md)，历史审查进度见[未解决项](#2026-12-08-代码审查未解决项)。
 
@@ -16,7 +16,7 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 常驻开发工作区“LDA·开发”的分支为 `CurlyWANG/brant`。
 
-`4.2.0-alpha.11` 加入 Data → Export… 多目标导出，经 Gemini 4 Hydrogen 与 Claude 三轮审查后合并。新增内部清单 [lda-export/1](DATA_FORMAT.md#lda-export1)，请主管转告 Notebook，导入报告时忽略 `.lda-export/`，原件与副本沿用同一实验身份。未改报告、日志、TDMS。尚未打标签。
+`4.2.0-alpha.11` 的多目标导出已被 alpha.18 取代，[lda-export/1](DATA_FORMAT.md#lda-export1) 停用，旧备份里的 `.lda-export/` 保留不动。
 
 `4.2.0-alpha.12` 实现显微镜分层顶栏、满宽 Note、实时数字定宽和分频刷新，并修复退出等待期间相机重连、数据查看器切换文件或通道时遗留菜单的问题。经 Gemini 4 Hydrogen 与 Claude 三轮审查后合并，只做 macOS 仿真，待实验室验收。收起状态读数字号固定为能放下最长读数的大小（Mac 上 12 像素），较小；如需更大，可改为收起时 Current 和 Resistance 上下排列，待用户决定。未改依赖、数据或配置格式。
 
@@ -24,13 +24,13 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 等实验室验收
 
+- alpha.18（等 Director 确认 Notebook 兼容后再用）按[实验编号、事件、缺口和消息队列](HARDWARE_VALIDATION.md#alpha18-metadata)和[导出与 Windows 系统复制](HARDWARE_VALIDATION.md#alpha18-export)在 Windows 上用临时数据目录和合成实验验收；导出一节需两块测试盘。
 - alpha.17 按[长时运行](HARDWARE_VALIDATION.md#alpha17-long-run)开 SICM 连续运行数小时，发回当天全部日志（Side panels → Open log folder 整个文件夹打包），看 gen2 停顿是否仍增长及 Object census 指向什么。
 - alpha.15 按[日志队列](HARDWARE_VALIDATION.md#alpha15-logging)在 Windows 仿真模式下点黑色控制台进入“选择”，确认界面和采集继续、日志增长，Esc 恢复，正常退出末行为 exited normally；不需要硬件。实验电脑 12-18 实验已用 alpha.15（用户更正）；控制台“选择”检查仍按此节补做。
 - alpha.14 按[缺口后增益换算](HARDWARE_VALIDATION.md#alpha14-calibration-gaps)筛查 018–020 及后续实验，与 NPA 对照切换点电流。
 - alpha.13 按[报告条件](HARDWARE_VALIDATION.md#alpha13-report-conditions)核验 018–020、NPA 与旧版 Notebook 导入。
 
 - alpha.12 按[相机界面](HARDWARE_VALIDATION.md#alpha12-camera)核对 Windows 字体和布局、真实相机长短曝光、长录像、退出和数据查看器。
-- alpha.11 按[一键导出](HARDWARE_VALIDATION.md#alpha11-export)核对双目标、预览、断盘恢复及 Mac 读回。
 - alpha.10 按[大窗口与诊断日志](HARDWARE_VALIDATION.md#alpha10-view)验证 Windows 置顶、模态框、快捷键、退出和 3 小时以上运行日志。
 - alpha.9 按[AO 停止操作验收](HARDWARE_VALIDATION.md#ao-stop)核对末块停止、重新 Arm、安全值等待、停录和实测端口。
 - alpha.7 在本机和远程桌面分别验证 Live 时单击照片、点菜单外、按 Esc 关闭菜单，检查焦点、键鼠响应、布局和离线照片显示。
@@ -39,16 +39,15 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 开发待办
 
-- alpha.11 导出已知小问题（不影响数据安全）：Windows 长路径可能停掉整个目标而不是只失败单个文件，待真机确认后再决定是否按长度预检；数据根里任何无法归属的损坏文件夹会让所有扁平布局实验记为 partial；源文件在中断后被删除时，pending.json 和本程序的 .lda-part 会残留在目标上。
+- 批量 UI 调整（攒批）：报告行显示原管号、离线状态颜色、membrane.method 等未指定字段的显示；`tabs.py` 的 `_show_folder` 会 mkdir 出空目录，单独处理。
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
-- 定于并入 B 一起修（Director 12-17，CSV 时间列优先，沿用 alpha.14 扣缺口规则和同一份对照实现）：有写入缺口的文件中，数据查看器的标记列表、协议线和双击跳转把 `file_sample` 当作曲线行号，缺口后位置偏后；CSV 时间列按 start_sample 加存储行计算，缺口后时间偏早；报告 `iv_estimate` 协议区间和标记 telemetry 同样未扣缺口，但 data_lost 文件在报告中跳过这些估计。只影响位置和时间显示，不影响电流值。
 - 已知限制：崩溃未写完（incomplete）的文件没有 `gaps_json`，崩溃前若有缺口且之后换过增益，LDA 与 NPA 都无法正确定位切换点，无法补救。
 - 相机直连只出一帧就被帧看门狗断开（12-18，alpha.15；12-16 alpha.9 已有 3 次），开关一次 NIS 后正常。只读调查已报 Director：SDK 首帧后不再送帧，非进程崩溃或旧 DsU2 残留；连接前控制器分辨率为 640x480（断开时恢复原设置打印）。推测 A 控制器残留状态、B 自动曝光过长而看门狗按连接时曝光计时。用户补充 12-18 失败时画面正常且亮，之后自行断开，是 B 的反证（亮场下自动曝光不会拉到秒级）；方向按 A 准备。第一步诊断已作为 4.2.0-alpha.16 合并（只加日志不改行为：连接时原设置、断帧统计、后台日志经有界共享内存进主日志），Claude 两轮审查通过；按用户 12-18 决定未等 Hydrogen，**待 Hydrogen 补审**（额度 12-20 02:23 UTC 恢复）。待实验室按 [alpha.16 验收](HARDWARE_VALIDATION.md#alpha16-camera) 下次连相机后发回主日志；Windows 共享内存转发及其回退未在真机验证。第二步按 A 准备（连接时显式设已知状态，或首次超时在后台停开一次连续出图），等诊断日志确认后再开工。
 - INBOX #15 的 TDMS 完整性工具需考虑旧版写失败后标记超出已确认命令范围的情况。仅检查 Command 是否含 NaN 无法排除该问题。
 
 ## 待用户决定
 
-- 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（新实验 Pipette 回到 01：顶栏改成不存在的实验编号时同一次更新把 Pipette 设为 01、计数清零，回到已有实验保持编号，用户 12-18 确认，只做此项、不改记事件建文件夹，测试须证明首条事件记在 P01 且无旧编号文件夹和事件记录、已有实验编号不变，验收文档加人工检查；membrane.method、lipid.solutions、Size 隐藏、“无”的约定；Metadata changed 事件另加完整字段数组 fields，不截断，description 保持原样，Notebook 12-17 要求；一键导出（12-18 真机反馈，评估见给 Director 的回复）：目标改为每个备份位置填“数据目的地 + 照片目的地”两个最终路径并迁移旧目标（lda-export/2），检查、复制、生成报告三阶段都有进度，报告类文件冲突时旧文件改名保留，其余冲突提示改成大白话，Targets 为空时写明“先勾选上面的实验”，“Report missing — generate or continue”改直白；不改用 Windows 系统复制；合计约 5–7 人日；动手前先出设置页和导出进度的示意图给 Director 看，一眼能懂、不带术语）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“实验编号 + Pipette 号 + 文件名编号”（12-19 改：更正 metadata 时 Pipette 文件夹会跟着改名，不再用文件夹全名），后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，等 12-18 实验日志（alpha.15，含 alpha.10 诊断）回来确认无新问题后开工。
+- 实验总表（跨项目）：A 已作为 alpha.13 合并。其余待开工：B 元数据结构（新实验 P01、fields、一键导出已在 alpha.18 完成，导出改用 Windows 系统复制，下文“不改用 Windows 系统复制”及 lda-export/2 作废；以下为原需求记录：新实验 Pipette 回到 01：顶栏改成不存在的实验编号时同一次更新把 Pipette 设为 01、计数清零，回到已有实验保持编号，用户 12-18 确认，只做此项、不改记事件建文件夹，测试须证明首条事件记在 P01 且无旧编号文件夹和事件记录、已有实验编号不变，验收文档加人工检查；membrane.method、lipid.solutions、Size 隐藏、“无”的约定；Metadata changed 事件另加完整字段数组 fields，不截断，description 保持原样，Notebook 12-17 要求；一键导出（12-18 真机反馈，评估见给 Director 的回复）：目标改为每个备份位置填“数据目的地 + 照片目的地”两个最终路径并迁移旧目标（lda-export/2），检查、复制、生成报告三阶段都有进度，报告类文件冲突时旧文件改名保留，其余冲突提示改成大白话，Targets 为空时写明“先勾选上面的实验”，“Report missing — generate or continue”改直白；不改用 Windows 系统复制；合计约 5–7 人日；动手前先出设置页和导出进度的示意图给 Director 看，一眼能懂、不带术语）；C 每个 IV 文件保存拟合结果（电阻、拟合质量）进事件日志并在录制列表常驻，不写 Pipette 电阻、不判断状态，事件需带录制自身的样本区间和开始时间；D LDA 便签（events.jsonl 新 note_kind，快捷键 Ctrl+Alt+J，应用内快捷键）。录制主键定为“实验编号 + Pipette 号 + 文件名编号”（12-19 改：更正 metadata 时 Pipette 文件夹会跟着改名，不再用文件夹全名），后备为 TDMS 根属性 created + start_sample；编号只在文件名里，新 TDMS 根属性写入 file_sequence 和 recording_id，放在 C（Director 默认决定，A 保持只读 TDMS）。B–D 改采集操作，等 12-18 实验日志（alpha.15，含 alpha.10 诊断）回来确认无新问题后开工。
 - Axopatch telegraph：用户已定 Gain、Frequency 两路各自可选，13–19 人日，方案见 [AXOPATCH_TELEGRAPH_PLAN](AXOPATCH_TELEGRAPH_PLAN.md) 开头的最小改动版；1 秒内跳档超过 5 次按断线处理；下拉电阻待现场开路测试后由用户定。第一步已完成（分支 CurlyWANG/telegraph-第一步，5e61cec，两家两轮审查通过，未合进 main，已报 Director），第二步暂不开工，条件是第一步在实验室按方案 D.5 接线验证过（Director 通知）；12-18 已 rebase 到 main 2ff7305（562d6e6），全量 2905 项与关闭对照通过，经 Director 核对后推为远端测试分支 telegraph-step1，供用户在实验室模型电路上测接线（现场步骤存私有审计目录，不进仓库）；未合并 main，合并前再跟上 main 并重做对照。顺序：日志引出的修补 → B、C → telegraph 合并；实验室验收等 alpha.6–14 通过且 alpha.10 日志有结论。
 - 日志可能挡住采集（12-18 卡顿日志）：控制台 StreamHandler 写入被挡（推断为控制台快速编辑选择状态）时，主线程持有日志锁，采集线程写日志会被卡住。建议用 QueueHandler/QueueListener 修补，约 1.5–2 人日，已作为 alpha.15 合并推送。
 
