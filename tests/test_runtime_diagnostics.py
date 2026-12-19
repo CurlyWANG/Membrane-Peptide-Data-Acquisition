@@ -166,3 +166,48 @@ def test_failed_service_timing(failed_call, tmp_path, ui_sim_clock):
     else:
         assert float(refill) >= 55
         assert float(re.search(r"read_ms=(\S+)", line).group(1)) < float(refill)
+
+
+@pytest.mark.parametrize("stop", ["manual", "fault", "restart", "release_error"])
+def test_object_census_only_after_daq_cleanup(tmp_path, caplog, monkeypatch, stop):
+    from lda.core.workstation import Workstation
+
+    ws = Workstation(default_profile(), data_root=tmp_path / "data", library_dir=tmp_path / "lib")
+    caplog.set_level("INFO", logger="lda.diagnostics")
+    scans = []
+
+    def get_objects():
+        scans.append((ws.monitoring, ws.acquisition.worker_alive, ws.backend._running))
+        return [[], [], {}]
+
+    monkeypatch.setattr(gc, "get_objects", get_objects)
+    try:
+        ws.start_monitoring()
+        ws.poll()
+        diagnostics.resource_snapshot()
+        assert not scans
+        if stop == "manual":
+            ws.stop_monitoring()
+        elif stop == "release_error":
+            with monkeypatch.context() as patch:
+                patch.setattr(ws.backend, "stop", Mock(side_effect=RuntimeError("still running")))
+                ws.stop_monitoring()
+                ws.poll()
+                assert ws.acquisition.release_error and not scans
+            ws.start_monitoring()  # Release retry must succeed before scanning.
+        else:
+            ws.backend.inject_error()
+            deadline = time.monotonic() + 3
+            while ws.acquisition.worker_alive and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert not ws.acquisition.worker_alive and not ws.monitoring
+            if stop == "restart":
+                ws.start_monitoring()  # An immediate restart can precede the next UI poll.
+        ws.poll()
+        ws.poll()
+        assert scans == [(False, False, False)]
+        census = [line for line in caplog.messages if line.startswith("Object census:")]
+        assert len(census) == 1
+        assert re.fullmatch(r"Object census: tracked=3, top=\[list:2, dict:1\], took=[\d.]+ ms", census[0])
+    finally:
+        ws.shutdown()

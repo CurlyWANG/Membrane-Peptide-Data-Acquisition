@@ -216,8 +216,11 @@ Simulation mode never counts as validation of steps 3–10.
 
 ## 4.2.0-alpha.17 长时间采集与文件刷新（实验室 Windows）
 
+SICM 历史观测是已确认的一个增长源。39.6 万条观测使本机仿真的 gen2 耗时增加约 48 ms，12 月 18 日实验室增加约 244 ms。按现有测量只能解释部分增长，跨平台耗时不能直接相减。还需核实当日 SICM 连接情况，并从以下日志定位其他增长源。
+
 1. 在 PCI-6281 实验室电脑确认 About 显示本版本及提交号，记录采样率、通道、硬件设置里的 Output lead time、SICM 是否连接及观测周期。默认提前量仍为 250 ms。需要临时增加余量时可手动设为 1000 ms，输出响应也可能变慢。单独标注该次结果，不能据此判断 250 ms 是否通过。
 2. 按平时方式连续监测和录制数小时，尽量覆盖此前约 11 小时的运行时长。连接 SICM 时核对早期和晚期录制的 XE Stage 数据与位置变化事件。记录切换到文件多的 Pipette、完成录制、查看在写文件的时间和文件数，检查这些操作是否伴随延迟、停止或选中行与备注错位。
 3. 在 Side panels → Open log folder 打开主日志。按时间对照每 10 分钟的 `Resource usage`、`Slow GC gen2`（超过 50 ms 才记）及 `Scheduler jitter`。预期 gen2 耗时不持续升高，不出现 `Acquisition loop delayed`、`AO command missing` 或 `-200290`。若启动失败，核对弹窗原文和主日志 `Acquisition start failed` 后的异常栈。
+4. 记录 `Resource usage` 中的 `allocated_blocks`（Python 内存块数）随时间的变化。结束 Monitor 后查看 `Object census` 的 `tracked`（GC 跟踪对象总数）、`top`（数量最多的 15 类）及 `took`（统计耗时）。手动停止和故障停采均在采集线程退出、DAQ 任务成功释放后统计。只结束录制而继续监测时不会统计。若有多次停采，请保留每次结果，便于比较类型数量。
 
-请发回覆盖整个运行时段的 `lda-YYYYMMDD.log`（跨午夜含两天）及同次进程的 `lda-YYYYMMDD-hang-PID.log`，附以上设置、操作时刻和现象。若意外停止，另附对应录制的 `events.jsonl`、文件名及同期 Windows 事件查看器的系统日志。
+请发回覆盖整个运行时段的 `lda-YYYYMMDD.log`（跨午夜含两天）及同次进程的 `lda-YYYYMMDD-hang-PID.log`，主日志请保留全部 `Resource usage` 和停采后的 `Object census`，附以上设置、操作时刻和现象。若意外停止，另附对应录制的 `events.jsonl`、文件名及同期 Windows 事件查看器的系统日志。

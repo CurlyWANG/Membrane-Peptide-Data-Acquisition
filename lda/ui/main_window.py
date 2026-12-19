@@ -173,9 +173,9 @@ class MainWindow(QMainWindow):
             self.next_resource_log = now + 600
             memory, collections, threads = diagnostics.resource_snapshot()
             usage = " ".join(f"{key}={size}B" for key, size in memory.items())
-            log.info("Resource usage: events=%d table_rows=%d %s gc_collections=%s threads=%d",
+            log.info("Resource usage: events=%d table_rows=%d %s gc_collections=%s threads=%d allocated_blocks=%d",
                      len(self.ws.experiment.events), self.events.table.rowCount(),
-                     usage or "memory=n/a", collections, threads)
+                     usage or "memory=n/a", collections, threads, sys.getallocatedblocks())
 
     def changeEvent(self, event):
         if event.type() == QEvent.WindowStateChange:

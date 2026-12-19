@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from .. import APP_NAME, __version__
+from .. import APP_NAME, __version__, diagnostics
 from ..hardware import backend_class
 from ..hardware.xe_stage import StageBuffer
 from ..hardware.config import HardwareProfile, default_profile
@@ -78,6 +78,7 @@ class Workstation:
         self.sim_model = None                 # SimModel shared by simulated backends (set by the UI)
         self.device_info = None
         self.monitoring = False
+        self._census_pending = False
         self.last_error = ""
         self.disk_free: Optional[int] = None
         self.disk_total: Optional[int] = None
@@ -165,6 +166,7 @@ class Workstation:
             if self.output.outputs and not self.backend.emergency_safe(self.output.safe_raw()):
                 raise WorkstationError("Previous DAQ session released, but its static safe output write failed.")
             self.acquisition.release_error = ""
+        self._flush_census()  # A restart may precede the first poll after a fault.
         p = self.profile
         devices = self.discover()
         dev = next((d for d in devices if d.name == p.device), None)
@@ -200,6 +202,7 @@ class Workstation:
 
     def stop_monitoring(self, reason: str = "monitoring stopped") -> None:
         if not self.monitoring:
+            self._flush_census()
             return
         self._sweep_auto = None
         self._repeat = None
@@ -213,6 +216,7 @@ class Workstation:
         self.protocols.monitoring_stopped(reason)
         self.monitoring = False
         self.bus.publish("monitoring", False)
+        self._flush_census()
         if not stopped:
             self.last_error = STOP_PENDING
             log.error(STOP_PENDING)
@@ -462,7 +466,15 @@ class Workstation:
         self.recording.stop("stop all")
         self.add_event("Stop all", "Protocol and recording stop requested; safe output requested", internal=True)
 
+    def _flush_census(self) -> None:
+        # UI thread only. A fault clears monitoring before the backend stops.
+        if (self._census_pending and not self.monitoring and not self.acquisition.worker_alive
+                and not self.acquisition.release_error):
+            self._census_pending = False
+            diagnostics.log_object_census()
+
     def _on_acquisition_stopped(self, _topic, payload) -> None:
+        self._census_pending = True
         if self.acquisition.cleanup_warning:
             msg = self.acquisition.cleanup_warning
             self.last_error = f"{self.acquisition.error or ''} {msg}".strip()
@@ -604,6 +616,7 @@ class Workstation:
 
     def poll(self) -> None:
         """Housekeeping on the UI thread (~10 Hz). Nothing time-critical happens here."""
+        self._flush_census()
         if self.last_error == STOP_PENDING and not self.acquisition.worker_alive:
             self.last_error = self.acquisition.cleanup_warning or self.acquisition.error or ""
             self.add_event("DAQ cleanup finished", self.last_error or "DAQ tasks released", internal=True)

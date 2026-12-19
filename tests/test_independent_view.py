@@ -420,12 +420,18 @@ def test_diagnostics_and_screens(window, caplog, monkeypatch):
                 if r.message.startswith("Resource usage:")]
     assert window.diagnostic_timer.interval() == 1000 and window.diagnostic_timer.isActive()
     assert len(resources()) == 1 and "table_rows=" in resources()[0]
+    assert "allocated_blocks=" in resources()[0]
     start = window.next_resource_log - 600
+    window.ws.start_monitoring()
     with monkeypatch.context() as patch:
+        scan = Mock(return_value=[])
+        patch.setattr(gc, "get_objects", scan)
         patch.setattr("lda.ui.main_window.time", SimpleNamespace(monotonic=lambda: start + elapsed))
         for elapsed, expected in ((1, 1), (599, 1), (600, 2)):
             window._diagnostics()
             assert len(resources()) == expected
+        scan.assert_not_called()
+    window.ws.stop_monitoring()
     screen = window.screen()
     screen.geometryChanged.emit(screen.geometry())
     screen.logicalDotsPerInchChanged.emit(screen.logicalDotsPerInch())
@@ -545,6 +551,7 @@ def test_viewer_rebuild_releases_menus_on_gui_thread(window, tmp_path, monkeypat
 
 def test_recording_file_refresh_only_touches_changed_rows(window, monkeypatch):
     from dataclasses import replace
+    from PySide6.QtWidgets import QPushButton
     from lda.ui.panels.recording_files import FileSummary
 
     tab = window.recording_tab
@@ -578,8 +585,42 @@ def test_recording_file_refresh_only_touches_changed_rows(window, monkeypatch):
     tab.display_files([b, a])
     assert table.item(table.currentRow(), 0).data(Qt.UserRole) == str(b.path)
     assert tab.edit_note.isEnabled()
-    tab.display_files([a])
+    tab.display_files([a, b, c])
+    assert table.currentRow() == 1
+    tab.display_files([a, c])
     assert not table.selectedItems() and not tab.edit_note.isEnabled()
+    assert table.currentRow() == -1
+    button = next(b for b in tab.findChildren(QPushButton) if b.text() == "Open in Data")
+    open_row = Mock()
+    monkeypatch.setattr(tab, "_open_row", open_row)
+    button.click()
+    table.selectRow(0)
+    table.clearSelection()  # Qt retains a current row without a selection.
+    assert table.currentRow() == 0
+    button.click()
+    open_row.assert_not_called()
+    table.selectRow(1)
+    button.click()
+    open_row.assert_called_once_with(1)
+
+
+def test_recording_file_refresh_recovers_from_partial_update(window, monkeypatch):
+    from lda.ui.panels.recording_files import FileSummary
+
+    tab = window.recording_tab
+    folder = window.ws.experiment.folder()
+    a, b, c = [FileSummary(folder / name, "IV", "", 1., 100, 1234.) for name in ("a", "b", "c")]
+    tab.display_files([a, b])
+    tab.files.selectRow(1)
+    with monkeypatch.context() as patch:
+        patch.setattr(tab.files, "insertRow", Mock(side_effect=RuntimeError("insert failed")))
+        with pytest.raises(RuntimeError, match="insert failed"):
+            tab.display_files([a, c])
+    assert not tab._file_rows and tab.files.rowCount() == 0
+    tab.display_files([a, c])
+    for i, row in enumerate((a, c)):
+        assert tab.files.item(i, 0).data(Qt.UserRole) == str(row.path)
+        assert tab.files.item(i, tab.NOTE_COLUMN).data(Qt.UserRole).path == row.path
 
 
 def test_monitoring_start_error_logged_with_driver_traceback(window, monkeypatch, caplog):

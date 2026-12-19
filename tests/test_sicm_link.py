@@ -189,3 +189,20 @@ def test_long_history_releases_observations_without_losing_windows(monkeypatch):
         assert saved[0][3:6] == (f"{first}.png", {"Piezo Z": 1.5}, "a" * 32)
         assert saved[0][7].source_time == first / 10
         assert saved[0][7].half_delay == .002
+
+
+def test_stage_window_repeated_and_out_of_order_timestamps():
+    from lda.hardware.xe_stage import StageBuffer
+
+    trace = StageBuffer()
+    rows = [(i * 7 % 23, 1.0, "decoded", str(i)) for i in range(1536)]
+    for first in range(0, len(rows), 64):
+        with trace._changed:
+            trace._append_rows(rows[first:first + 64])
+        list(trace.position_changes())
+    trace.close()
+    assert trace._history and trace._rows
+    for start, end in [(0, 1), (22, 23), (11, 15), (0, 23), (7, 7), (23, 30)]:
+        selected, error = trace.window(start, end)
+        assert not error
+        assert selected == [row for row in rows if start <= row[0] < end]

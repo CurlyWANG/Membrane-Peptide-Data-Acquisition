@@ -169,6 +169,10 @@ Diagnostic Y8 and Y16 TIFF ImageDescription JSON also includes the gain fields a
 
 These fields are optional for readers of older or NIS events. Video presentation timestamps use the frame-number difference from the first submitted frame times the period fixed at recording start (median of recent arrival intervals normalized by frame-number gaps, with exposure + 60 ms as a startup estimate). Missing numbers leave gaps. MP4 encoder time-base rounding applies. Media index times remain host times. The timestamps do not establish hardware synchronization with DAQ samples.
 
+## Runtime diagnostics in the main log
+
+From 4.2.0-alpha.17, `Resource usage` includes `allocated_blocks`, the Python interpreter's allocated block count. After monitoring stops and DAQ cleanup succeeds, `Object census` gives the GC-tracked object count (`tracked`), up to 15 type names with counts (`top`), and elapsed milliseconds (`took`). These process diagnostics do not change TDMS or the experiment journals. See the [long-run checks](HARDWARE_VALIDATION.md#alpha17-long-run).
+
 ## lda-export/1
 
 Internal copy manifest introduced in 4.2.0-alpha.11. It records a local verified copy, without a transfer receipt. It does not define the future experiment package. TDMS, media databases, reports and journals retain their original bytes. Ignore `.lda-export/` when importing a report. Keep the original experiment ID, report-root and file identities.

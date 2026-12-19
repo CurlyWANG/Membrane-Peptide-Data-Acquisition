@@ -5,7 +5,7 @@ import logging
 import sys
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime
 
 log = logging.getLogger(__name__)
@@ -98,6 +98,18 @@ def resource_snapshot():
         log.warning("Process memory unavailable", exc_info=True)
         memory = {}
     return memory, tuple(item["collections"] for item in gc.get_stats()), threading.active_count()
+
+
+def log_object_census():
+    """Scan the tracked heap only after acquisition and DAQ cleanup have finished."""
+    try:
+        started = time.perf_counter()
+        counts = Counter(type(obj).__name__ for obj in gc.get_objects())
+        top = ", ".join(f"{name}:{count}" for name, count in counts.most_common(15))
+        log.info("Object census: tracked=%d, top=[%s], took=%.3f ms",
+                 sum(counts.values()), top, (time.perf_counter() - started) * 1000)
+    except Exception:
+        log.exception("Object census failed")
 
 
 class SchedulerJitterProbe(threading.Thread):

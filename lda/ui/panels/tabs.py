@@ -558,7 +558,7 @@ class RecordingTab(QWidget):
         files.body.addWidget(self.files, 1)
         fb = QHBoxLayout()
         o_b, f_b = QPushButton("Open in Data"), QPushButton("Show folder")
-        o_b.clicked.connect(lambda: self._open_row(self.files.currentRow()))
+        o_b.clicked.connect(self._open_selected_file)
         f_b.clicked.connect(self._show_folder)
         for b in (o_b, f_b):
             fb.addWidget(b)
@@ -589,6 +589,11 @@ class RecordingTab(QWidget):
     def refresh_files(self):
         self._preview_key = None
         self.files_requested.emit()
+
+    def _open_selected_file(self):
+        item = self.files.currentItem()
+        if item is not None and item.isSelected():
+            self._open_row(item.row())
 
     def _open_row(self, row):
         if row >= 0:
@@ -635,6 +640,15 @@ class RecordingTab(QWidget):
                 self._file_rows[target.path] = summary, target, note, recording
 
     def display_files(self, rows):
+        try:
+            self._update_file_rows(rows)
+        except Exception:
+            # A partial edit can leave row indices pointing at the wrong file.
+            self._file_rows.clear()
+            self.files.setRowCount(0)
+            raise
+
+    def _update_file_rows(self, rows):
         active = self.ws.recording.active
         exp = self.ws.experiment
         new = {}
@@ -681,6 +695,7 @@ class RecordingTab(QWidget):
         if selected is not None:
             if selected not in new:
                 self.files.clearSelection()
+                self.files.setCurrentCell(-1, -1)
             elif selected not in old:
                 self.files.selectRow(after.index(selected))
 
