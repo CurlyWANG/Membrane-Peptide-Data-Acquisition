@@ -13,7 +13,7 @@ The recording interval is half-open, `[start_sample, end_sample)`. A marker's `s
 
 Check `file_status`, `integrity`, `issues` and `gaps_json` alongside the stored channel lengths. A writer-queue gap is recorded as `[absolute_start_sample, missing_sample_count]`. After such a gap, a marker's `file_sample` can differ from its row index in a stored channel.
 
-The viewer plots compacted rows. A point inside a gap has no row and cannot be jumped to. An exclusive protocol end at the first missing sample still marks the preceding interval's end. CSV `time_s` uses the original session sample divided by the rate, so time advances across missing samples without inserting rows.
+The viewer plots compacted rows. In a contiguous file, a legacy marker uses `file_sample` when present, even if its two coordinates disagree. Otherwise it uses `sample - start_sample`. A point inside a gap has no row and cannot be jumped to. An exclusive protocol end at the first missing sample still marks the preceding interval's end. CSV `time_s` uses the original session sample divided by the rate, so time advances across missing samples without inserting rows.
 
 For a `calibration_json` switch at session sample *s*, subtract from *s* − `start_sample` the number of missing samples in [`start_sample`, *s*). The new scale and offset apply from the first stored sample at or after *s*. A switch inside a gap takes effect on the first row after it. A null switch or one at or before the file start applies from row zero. Switches after the last stored sample and gaps beginning at `end_sample` have no effect.
 
@@ -64,7 +64,9 @@ the `role` property (`Voltage`, `Current`, `Command`) rather than by name.
 
 ### Pipette journals
 
-The first recording creates the Pipette folder and writes earlier events in order to `Reports/Logs/<pipette folder>/events.jsonl`. Events from unrecorded pipettes follow the next recording in the same experiment and retain their original `pipette` and `wall_time`. Until recording, they remain in memory and in the local fallback and application logs. Pending entries are not replayed after exit. Protocol runs follow the same rule in `protocol_runs.jsonl`.
+The first recording creates the Pipette folder. Earlier events wait in memory until the next recording in the same experiment or the next write to an already recorded pipette in that experiment, whichever comes first. LDA appends them to that destination's `Reports/Logs/<pipette folder>/events.jsonl` before any new event, preserving order, `pipette` and `wall_time`. Protocol runs follow the same rule in `protocol_runs.jsonl`.
+
+Waiting entries are also copied to the application log and the local `unsaved-journal-entries.jsonl`. In the latter, `pending` names the journal awaiting a recording destination. It does not imply a disk error. The `unsaved` key identifies a failed write to a known path. Both use `entry` for the original serialized line. LDA does not automatically replay these copies after exit.
 
 From 4.2.0-alpha.18, `Metadata changed` includes `fields`, the full ordered array of changed `group.key` names. The comma-separated `description` still lists only the first 12. Older events may lack `fields`.
 
