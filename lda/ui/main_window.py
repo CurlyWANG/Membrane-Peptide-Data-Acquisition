@@ -1621,6 +1621,9 @@ class MainWindow(QMainWindow):
             return
         ws = self.ws
         details = self._active_acquisition_details()
+        if self._export_busy() and self.export_dialog.stage != "Scanning":
+            details = "\n".join(filter(None, [details, "Export in progress. The current Windows copy can finish "
+                                                      "after LDA closes. No further batches will start."]))
         if self.microscope.movie is not None:
             details = "\n".join(filter(None, [details, f"Microscope video: {self.microscope.movie.path.name} "
                                                         "(it will be saved before LDA closes)"]))

@@ -6,7 +6,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import shutil
 import stat
-from threading import get_ident
+from threading import Event, get_ident
 from types import SimpleNamespace
 
 from nptdms import RootObject, TdmsWriter
@@ -116,8 +116,6 @@ def test_nested_media_excludes_other_experiments(tmp_path):
 
 
 @pytest.mark.parametrize("filename", ["experiment.json", "pipette.json"])
-
-
 @pytest.mark.parametrize("bad", ["", "{", "null", "[]", "{}", '{"experiment": []}'])
 def test_bad_metadata_skips_only_affected_folder(tmp_path, filename, bad):
     layout = recording(tmp_path)
@@ -266,7 +264,8 @@ def test_old_settings_and_review(tmp_path, window):
     em = window.ws.experiment
     old = drive(tmp_path)
     row = dict(name="USB", relative=old.relative, volume=old.volume, id=old.id, checked=False)
-    window.settings.setValue(key(em), json.dumps([row]))
+    legacy_key = "data/export_targets_sim"
+    window.settings.setValue(legacy_key, json.dumps([row]))
     settings = SettingsDialog(window.ws, window.theme.name, window)
     editor = settings.exports
     editor.focus_target(old.id, None)
@@ -278,6 +277,11 @@ def test_old_settings_and_review(tmp_path, window):
     assert "样本" in card.example.text()
     editor.dismiss()
     editor.save()
+    from collections import namedtuple
+    LegacyTarget = namedtuple("LegacyTarget", "name id volume relative checked", defaults=(True,))
+    assert window.settings.value(legacy_key) == json.dumps([row])
+    assert LegacyTarget(**json.loads(window.settings.value(legacy_key))[0]).id == old.id
+    assert key(em) != legacy_key and window.settings.contains(key(em))
     assert not (old.folder / "课题").exists()
     em.set_media_root(str(tmp_path / "another"))
     assert targets(window.settings, em)[0].photos.path == old.folder / "课题-Media"
@@ -331,7 +335,12 @@ def test_export_dialog(tmp_path, monkeypatch, window, outcome):
         assert get_ident() not in events
         assert "up to date" in item.text()
         dlg.poll()
-        assert dlg.status.text() == ("Copied to A." if outcome == "success" else export.FAILED)
+        if outcome == "success":
+            assert dlg.status.text() == "Copied to A."
+        elif outcome == "error":
+            assert "shell" in dlg.status.text() and "cancelled" not in dlg.status.text()
+        else:
+            assert "cancelled" in dlg.status.text() and "skipped" in dlg.status.text()
     finally:
         dlg.shutdown()
 
@@ -381,7 +390,7 @@ def test_unresolvable_legacy_layout_can_be_edited(tmp_path):
     row = dict(name="USB", relative=old.relative, volume=old.volume, id=old.id)
     layout = Layout(PureWindowsPath("C:/Data"), PureWindowsPath("D:/Data"))
     backup = Target.load(row, layout)
-    with pytest.raises(ValueError, match="distinct"):
+    with pytest.raises(ValueError, match="automatically"):
         backup.relocated()
 
 
@@ -394,3 +403,198 @@ def test_unplug_after_prepare_skips_location(tmp_path, monkeypatch):
     monkeypatch.setattr(export.windows_copy, "copy_items", lambda items: calls.append(items) or True)
     assert export.execute(plan) == "Copied to B. Skipped unavailable locations: A."
     assert calls == [[(exp.root, b.data.path)], [(exp.media, b.photos.path)]]
+
+
+def test_external_references_are_only_warnings(tmp_path, monkeypatch):
+    old = tmp_path / "old/样本"
+    layout = recording(tmp_path, link=str(old / "media_index.sqlite"))
+    index = layout.media / "样本/media_index.sqlite"
+    register(index, "photo", old / "gone.jpg", "样本", 1, "Cell1")
+    warnings = []
+    exp, = discover(layout, warnings=warnings)
+    assert any(f"Media at {old} will not be exported" in w for w in warnings)
+    assert any("Temporarily set Media folder to " + str(old.parent) in w for w in warnings)
+    assert not old.exists() and not any(p.is_relative_to(old) for p in exp.sources())
+    monkeypatch.setattr(export.windows_copy, "copy_items", lambda items: True)
+    assert export.execute(export.prepare([target(tmp_path, "A")], [exp], lambda _: None)) == "Copied to A."
+
+
+def test_absolute_and_foreign_links(tmp_path):
+    media = tmp_path / "Media"
+    layout = recording(tmp_path, media=media, link=str(media / "样本/media_index.sqlite"))
+    recording(tmp_path, name="B", media=media, link=r"Z:\Elsewhere\B\media_index.sqlite")
+    warnings = []
+    discover(layout, warnings=warnings)
+    assert any("Absolute link" in w for w in warnings)
+    assert any("Z:" in w and "will not be exported" in w for w in warnings)
+
+
+def test_export_review_and_warnings(tmp_path, window, monkeypatch):
+    from lda.ui.dialogs import export_dialog as ui
+    from lda.ui.dialogs.settings_dialog import SettingsDialog
+    monkeypatch.setattr(ui, "WINDOWS", True)
+    old = drive(tmp_path)
+    row = dict(name="USB", relative=old.relative, volume=old.volume, id=old.id)
+    window.settings.setValue("data/export_targets_sim", json.dumps([row]))
+    register(window.ws.experiment.media_index(), "photo", tmp_path / "old/photo.png", "样本", 1, "Cell1")
+    dlg = ui.ExportDialog(window)
+    try:
+        dlg.future.result(timeout=10)
+        dlg.poll()
+        assert "Settings → Export" in dlg.status.text()
+        assert "will not be exported" in dlg.experiments.item(0).text()
+        assert dlg.start.isEnabled()
+        settings = SettingsDialog(window.ws, window.theme.name, window)
+        settings.exports.dismiss()
+        dlg.poll()
+        assert "Settings → Export" not in dlg.status.text()
+    finally:
+        dlg.shutdown()
+
+
+@pytest.mark.parametrize("failure", ["exception", "abort", "disconnect"])
+def test_completed_batches_survive_failure(tmp_path, monkeypatch, caplog, failure):
+    exp, = discover(recording(tmp_path))
+    a, b = target(tmp_path, "A"), target(tmp_path, "B")
+    plan = export.prepare([a, b], [exp], lambda _: None)
+    calls = []
+    def copy(items):
+        calls.append(items)
+        if len(calls) == 3 and failure == "disconnect":
+            shutil.rmtree(b.photos.path)
+        if len(calls) == 4:
+            if failure == "exception":
+                raise OSError("shell fault")
+            return False
+        return True
+    monkeypatch.setattr(export.windows_copy, "copy_items", copy)
+    result = export.execute(plan)
+    assert "Copied to A." in result and "B / 样本 / data" in result
+    if failure == "exception":
+        assert "shell fault" in result and "shell fault" in caplog.text
+        assert "B / 样本 / photos" in caplog.text and any(r.exc_info for r in caplog.records)
+    elif failure == "abort":
+        assert "cancelled" in result and "skipped" in result
+    else:
+        assert "unavailable" in result
+
+
+def test_close_during_copy(tmp_path, window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from lda.ui.dialogs import export_dialog as ui
+    from lda.ui.dialogs.export_targets import save_targets
+    monkeypatch.setattr(ui, "WINDOWS", True)
+    save_targets(window.settings, window.ws.experiment, [target(tmp_path, "A"), target(tmp_path, "B")])
+    calls, prompts = [], []
+    started, release = Event(), Event()
+    def copy(items):
+        calls.append(items)
+        started.set()
+        return release.wait(10)
+    answers = iter([QMessageBox.No, QMessageBox.Yes])
+    def question(parent, title, text, *args):
+        prompts.append(text)
+        return next(answers)
+    monkeypatch.setattr(export.windows_copy, "copy_items", copy)
+    monkeypatch.setattr(QMessageBox, "question", question)
+    dlg = window.export_dialog = ui.ExportDialog(window)
+    try:
+        dlg.future.result(timeout=10)
+        dlg.poll()
+        dlg.start.click()
+        dlg.future.result(timeout=10)
+        dlg.poll()
+        assert started.wait(5)
+        assert not window.close() and not dlg.cancel.is_set()
+        assert window.close() and dlg.cancel.is_set()
+        assert len(prompts) == 2 and "Windows" in prompts[0]
+    finally:
+        release.set()
+        dlg.future.result(timeout=10)
+        dlg.shutdown()
+        window.export_dialog = None
+    assert len(calls) == 1
+
+
+def test_report_error_identifies_experiment(tmp_path, window, monkeypatch, caplog):
+    from concurrent.futures import wait
+    from lda.ui.dialogs import export_dialog as ui
+    from lda.ui.dialogs.export_targets import save_targets
+    monkeypatch.setattr(ui, "WINDOWS", True)
+    save_targets(window.settings, window.ws.experiment, [target(tmp_path, "A")])
+    def fail(*args, **kwargs):
+        raise OSError("report locked")
+    monkeypatch.setattr(export, "generate_report", fail)
+    dlg = ui.ExportDialog(window)
+    try:
+        dlg.future.result(timeout=10)
+        dlg.poll()
+        dlg.start.click()
+        wait([dlg.future], timeout=10)
+        dlg.poll()
+        assert "样本" in dlg.status.text() and "Settings" not in dlg.status.text()
+        assert "report locked" in caplog.text and any(r.exc_info for r in caplog.records)
+    finally:
+        dlg.shutdown()
+
+
+def test_bad_conversion_does_not_block_settings(tmp_path, window, monkeypatch):
+    from lda.ui.dialogs.settings_dialog import SettingsDialog
+    from lda.ui.dialogs.export_targets import targets
+    old = drive(tmp_path)
+    row = dict(name="USB", relative=old.relative, volume=old.volume, id=old.id)
+    window.settings.setValue("data/export_targets_sim", json.dumps([row]))
+    def fail(self):
+        raise ValueError("same basename")
+    monkeypatch.setattr(Layout, "offsets", fail)
+    settings = SettingsDialog(window.ws, window.theme.name, window)
+    assert "automatically" in settings.exports.cards[0].example.text()
+    settings.exports.save()
+    backup, = targets(window.settings, window.ws.experiment)
+    layout = Layout(window.ws.experiment.data_root, window.ws.experiment.media_index().parent.parent)
+    a = target(tmp_path, "A")
+    same = replace(a, photos=a.data)
+    result = export.execute(export.prepare([backup, same], discover(layout), lambda _: None))
+    assert "automatically" in result and "distinct" in result and "unavailable" not in result
+
+
+@pytest.mark.parametrize("invalid", ["duplicate", "pattern", "second_path"])
+def test_validate_before_markers(tmp_path, window, monkeypatch, invalid):
+    from PySide6.QtWidgets import QMessageBox
+    from lda.ui.dialogs.settings_dialog import SettingsDialog
+    from lda.ui.dialogs.export_targets import key
+    settings = SettingsDialog(window.ws, window.theme.name, window)
+    data, photos = tmp_path / "Data", tmp_path / "Photos"
+    data.mkdir()
+    if invalid != "second_path":
+        photos.mkdir()
+    for i in range(2 if invalid == "duplicate" else 1):
+        card = settings.exports._insert(None, str(i))
+        for field, path in zip(card.fields, (data, photos)):
+            field.setText(str(path))
+    if invalid == "pattern":
+        settings.file_pattern.setText("constant")
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    settings._accept()
+    assert warnings and not window.settings.contains(key(window.ws.experiment))
+    assert not (data / MARKER).exists() and not (photos / MARKER).exists()
+
+
+def test_windows_import_does_not_load_com(monkeypatch):
+    import builtins
+    import runpy
+    import sys
+
+    original = builtins.__import__
+    def check(name, *args, **kwargs):
+        if name == "comtypes" or name.startswith("ctypes"):
+            raise ImportError("Shell support missing")
+        return original(name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        patch.setattr(builtins, "__import__", check)
+        module = runpy.run_path(export.windows_copy.__file__)
+        with pytest.raises(ImportError, match="Shell support"):
+            module["copy_items"]([])

@@ -176,10 +176,15 @@ class SettingsDialog(QDialog):
         if self.media_root.text() != em.custom_media_root and self.ws.recording.active:
             QMessageBox.warning(self, "Settings", "Finish the active data recording before changing the media folder.")
             return
+        folder = self.folder_pattern.text().strip() or em.folder_pattern
+        filename = self.file_pattern.text().strip() or em.file_pattern
+        errors = validate_patterns(folder, filename)
+        if errors:
+            QMessageBox.warning(self, "Settings", " ".join(errors))
+            return
         try:
             self.exports.save()
-            em.set_patterns(self.folder_pattern.text().strip() or em.folder_pattern,
-                            self.file_pattern.text().strip() or em.file_pattern)
+            em.set_patterns(folder, filename)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Settings", str(exc))
             return

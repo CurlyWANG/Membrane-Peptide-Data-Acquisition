@@ -1,21 +1,30 @@
 """Worker-side report update, backup checks and serial Shell operations."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import logging
 
 from ..reports.experiment import generate_report
 from . import windows_copy
 from .export_sources import discover, inventory, is_link
+from .export_targets import InvalidTarget
 from .recording_paths import pipette_number
 
-FAILED = "Copy cancelled or failed — see the Windows window."
+log = logging.getLogger(__name__)
+ABORTED = "Copy cancelled or some items were skipped — see the Windows window."
+
+
+class ReportError(RuntimeError):
+    """The report must be ready before any backup is started."""
 
 
 @dataclass
 class Plan:
-    targets: list
+    experiments: list
     sources: list
-    old_names: list
-    skipped: list
     updated: set
+    targets: list = field(default_factory=list)
+    old_names: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+    invalid: list = field(default_factory=list)
 
 
 def _old_names(exp, data):
@@ -46,12 +55,19 @@ def prepare(targets, experiments, progress):
     pending = [e for e in experiments if e.report in ("missing", "outdated")]
     for i, exp in enumerate(pending, 1):
         progress(f"Updating report {i} / {len(pending)} …")
-        _guard(exp.root / "Reports")
-        generate_report(exp.root, media_index=exp.media / "media_index.sqlite", experiment_name=exp.name)
-    plan = Plan([], [inventory(e) for e in experiments], [], [], {e.root for e in pending})
+        try:
+            _guard(exp.root / "Reports")
+            generate_report(exp.root, media_index=exp.media / "media_index.sqlite", experiment_name=exp.name)
+        except Exception as exc:
+            log.exception("Report generation failed for %s", exp.name)
+            raise ReportError(f"Report generation failed for {exp.name}: {exc}") from exc
+    plan = Plan(experiments, [inventory(e) for e in experiments], {e.root for e in pending})
     for target in targets:
         try:
             target = target.relocated()
+        except InvalidTarget as exc:
+            plan.invalid.append(f"Skipped {target.name}. {exc}")
+            continue
         except (OSError, ValueError):
             plan.skipped.append(target.name)
             continue
@@ -81,34 +97,51 @@ def _items(group, dest):
     return items
 
 
-def _batches(target, sources):
-    for data, photos in sources:
+def _batches(target, plan):
+    for exp, (data, photos) in zip(plan.experiments, plan.sources):
         if data:
-            yield data, target.data
+            yield f"{target.name} / {exp.name} / data", data, target.data
         if photos:
-            yield photos, target.photos
+            yield f"{target.name} / {exp.name} / photos", photos, target.photos
 
 
-def execute(plan):
-    copied = []
+def execute(plan, cancel=None):
+    copied, partial, skipped = [], [], list(plan.skipped)
+
+    def summary(message=""):
+        lines = [message]
+        if copied:
+            lines.append(f"Copied to {', '.join(copied)}.")
+        if partial:
+            lines.append(f"Completed batches: {', '.join(partial)}.")
+        if skipped:
+            lines.append(f"Skipped unavailable locations: {', '.join(skipped)}.")
+        return " ".join(filter(None, [*lines, *plan.invalid]))
+
     for target in plan.targets:
-        for group, location in _batches(target, plan.sources):
+        start = len(partial)
+        for label, group, location in _batches(target, plan):
+            if cancel and cancel.is_set():
+                return summary("Export stopped.")
             try:
                 dest = location.relocated().path
             except (OSError, ValueError):
-                plan.skipped.append(target.name)
+                skipped.append(target.name)
                 break
-            if dest != location.path:
-                raise ValueError("Backup location moved during export. Refresh before retrying.")
-            items = _items(group, dest)
             try:
+                if dest != location.path:
+                    raise ValueError("Backup location moved during export. Refresh before retrying.")
+                items = _items(group, dest)
+                if cancel and cancel.is_set():
+                    return summary("Export stopped.")
                 if not windows_copy.copy_items(items):
-                    return FAILED
-            except Exception:
-                return FAILED
+                    return summary(ABORTED)
+            except Exception as exc:
+                log.exception("Copy failed for %s", label)
+                return summary(f"Copy failed for {label}: {type(exc).__name__}: {exc}")
+            partial.append(label)
         else:
+            # A complete target replaces its individual batches in the summary.
+            del partial[start:]
             copied.append(target.name)
-    status = f"Copied to {', '.join(copied)}." if copied else ""
-    if plan.skipped:
-        status += f" Skipped unavailable locations: {', '.join(plan.skipped)}."
-    return status.strip()
+    return summary()

@@ -8,9 +8,9 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QMessageBox, QPushButton, QVBoxLayout)
 
-from ...storage.experiment_export import execute, prepare
+from ...storage.experiment_export import ReportError, execute, prepare
 from ...storage.export_sources import Layout, discover
-from .export_targets import targets, save_targets
+from .export_targets import needs_review, targets, save_targets
 
 WINDOWS = sys.platform == "win32"
 WINDOWS_ONLY = "Export uses the Windows copy window and is available on Windows only."
@@ -45,7 +45,7 @@ def _scan(layout, rows, cancel):
 def _title(exp):
     state = {"": "up to date", "media-only": "unavailable (photos only)", "missing": "missing — will be created first",
              "outdated": "out of date — will be updated first"}[exp.report]
-    return f"{exp.name} · report {state}"
+    return "\n".join((f"{exp.name} · report {state}", *exp.media_warnings))
 
 
 def _add(widget, title, obj, checked):
@@ -112,7 +112,9 @@ class ExportDialog(QDialog):
         status = (reason if idle else "") or self.message
         if not WINDOWS:
             status = " ".join(filter(None, (WINDOWS_ONLY, status)))
-        self.status.setText(status)
+        if needs_review(self.main.settings, self.main.ws.experiment):
+            status = "Old backup settings migrated. Check both folders in Settings → Export. " + status
+        self.status.setText(status.strip())
 
     def scan(self, *, replacements=None):
         em = self.main.ws.experiment
@@ -160,23 +162,29 @@ class ExportDialog(QDialog):
             if self.stage == "Scanning":
                 self._populate(*result)
             elif self.stage == "Generating reports":
+                refreshed = {e.root: e for e in result.experiments}
                 for i in range(self.experiments.count()):
                     item = self.experiments.item(i)
                     exp = item.data(Qt.UserRole)
+                    if exp.root not in refreshed:
+                        continue
+                    exp = refreshed[exp.root]
                     if exp.root in result.updated:
                         exp = replace(exp, report="")
-                        item.setData(Qt.UserRole, exp)
-                        item.setText(_title(exp))
+                    item.setData(Qt.UserRole, exp)
+                    item.setText(_title(exp))
                 if result.old_names:
                     self.timer.stop()
                     QMessageBox.information(self, "Export experiments",
                                             "备份盘上还有旧名字的文件夹：" + "、".join(map(str, result.old_names))
                                             + "。不会自动删除，需要的话请自己删。")
                     self.timer.start()
-                self._submit("Copying", execute, result)
+                self._submit("Copying", execute, result, self.cancel)
                 return
             else:
                 self.message = result
+        except ReportError as exc:
+            self.message = str(exc)
         except Exception as exc:
             self.message = f"{exc} Check folders in Settings and refresh."
         self.future = None
@@ -202,7 +210,8 @@ class ExportDialog(QDialog):
             warnings.append("No backup locations. Open Settings to add one.")
         elif not experiments:
             warnings.append("No experiments found. Check the data folder in Settings.")
-        self.message = "\n".join(warnings)
+        shown = {w for exp in experiments for w in exp.media_warnings}
+        self.message = "\n".join(w for w in warnings if w not in shown)
 
     def reject(self):
         if not self.future:

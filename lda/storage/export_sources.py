@@ -1,11 +1,15 @@
 """Read-only experiment inventory and portable paths. Never follow links from metadata."""
 from concurrent.futures import CancelledError
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 import json
 import os
 from pathlib import Path, PureWindowsPath
+import sqlite3
 import stat
+
+from nptdms import TdmsFile
 
 from .recording_paths import pipette_number, recording_paths
 from .report_files import safe_name
@@ -63,6 +67,7 @@ class Experiment:
     siblings: tuple
     today: bool
     report: str
+    media_warnings: tuple = ()
 
     @property
     def media(self):
@@ -173,7 +178,9 @@ def discover(layout, today=None, cancel=None, warnings=None):
                     warnings.append(msg)
         exp = Experiment(layout, root, name, (*others, *flat.get(name, ())), False, "")
         latest, recent = 0, False
+        files = set()
         for path in exp.sources():
+            files.add(path)
             if cancel and cancel.is_set():
                 raise CancelledError
             suffix = path.suffix.lower()
@@ -190,8 +197,53 @@ def discover(layout, today=None, cancel=None, warnings=None):
                 if journal or suffix == ".tdms":
                     latest = max(latest, stamp.st_mtime_ns)
         state = _report_state(exp, latest)
-        items.append(replace(exp, today=recent, report=state))
+        notices = _media_warnings(exp, files, cancel)
+        warnings.extend(notices)
+        items.append(replace(exp, today=recent, report=state, media_warnings=notices))
     return items
+
+
+def _media_warnings(exp, files, cancel):
+    """Inspect stored references lexically. Never open a path read from metadata."""
+    notices = set()
+    if exp.layout.data.anchor.casefold() != exp.layout.media.anchor.casefold():
+        notices.add("Different drives use absolute media links. Keep the original drive available.")
+
+    def check(src, link, *, index=False):
+        if not link:
+            return
+        windows = PureWindowsPath(link)
+        original = Path(os.path.normpath(src.parent / link))
+        foreign = windows.drive and not Path(link).drive
+        if foreign or not original.is_relative_to(exp.media):
+            folder = windows.parent if foreign else original.parent
+            experiment = next((p for p in (folder, *folder.parents) if p.name == exp.media.name), None)
+            old_root = folder.parent if index else experiment.parent if experiment else folder
+            notices.add(f"Media at {folder} will not be exported. Temporarily set Media folder to {old_root} and retry.")
+        elif Path(link).is_absolute() or windows.drive:
+            notices.add(f"Absolute link to {original} will not follow the copy. Keep the original drive available.")
+        elif original not in files:
+            notices.add(f"Broken media link to {original}. Restore the missing file or check Media folder in Settings.")
+
+    for src in files:
+        if cancel and cancel.is_set():
+            raise CancelledError
+        if src.suffix.lower() == ".tdms":
+            try:
+                with TdmsFile.open(src) as tdms:
+                    md = json.loads(tdms.properties.get("metadata_json") or "{}")
+                    check(src, md.get("media", {}).get("index"), index=True)
+            except Exception:
+                notices.add(f"Cannot verify links in {src.name}. Check the TDMS before relying on the copy.")
+        elif src.name == "media_index.sqlite":
+            try:
+                with closing(sqlite3.connect(src.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+                    query = "SELECT path FROM files WHERE experiment=? AND kind != 'tdms'"
+                    for (path,) in db.execute(query, (exp.name,)):
+                        check(src, path)
+            except (sqlite3.Error, TypeError, ValueError, OSError):
+                notices.add(f"Cannot check {src}. Verify the media index before relying on the copy.")
+    return tuple(sorted(notices))
 
 
 def _report_state(exp, latest):

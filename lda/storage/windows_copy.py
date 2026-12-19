@@ -1,7 +1,11 @@
 """Windows Explorer copy UI. Call copy_items on the export worker only."""
+from functools import cache
 import sys
 
-if sys.platform == "win32":
+
+@cache
+def _shell_copy():
+    """Declare the COM interfaces once, only when the worker needs them."""
     from ctypes import HRESULT, POINTER, byref, c_void_p, oledll
     from ctypes.wintypes import BOOL, DWORD, HWND, LPCWSTR
     from comtypes import (CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COMMETHOD,
@@ -52,20 +56,25 @@ if sys.platform == "win32":
         _parse(str(path), None, byref(IShellItem._iid_), byref(item))
         return item
 
+    def run(items):
+        CoInitializeEx(COINIT_APARTMENTTHREADED)
+        operation = None
+        try:
+            operation = CoCreateInstance(_file_operation, interface=IFileOperation, clsctx=CLSCTX_INPROC_SERVER)
+            # Leave Explorer's default conflict and progress UI enabled.
+            for source, folder in items:
+                operation.CopyItem(_shell_item(source), _shell_item(folder), None, None)
+            operation.PerformOperations()
+            return not operation.GetAnyOperationsAborted()
+        finally:
+            del operation
+            CoUninitialize()
+
+    return run
+
 
 def copy_items(items):
     """Queue (source, destination directory) pairs. False means Windows aborted."""
     if sys.platform != "win32":
         raise OSError("Export requires Windows.")
-    CoInitializeEx(COINIT_APARTMENTTHREADED)
-    operation = None
-    try:
-        operation = CoCreateInstance(_file_operation, interface=IFileOperation, clsctx=CLSCTX_INPROC_SERVER)
-        # Leave Explorer's default conflict and progress UI enabled.
-        for source, folder in items:
-            operation.CopyItem(_shell_item(source), _shell_item(folder), None, None)
-        operation.PerformOperations()
-        return not operation.GetAnyOperationsAborted()
-    finally:
-        del operation
-        CoUninitialize()
+    return _shell_copy()(items)

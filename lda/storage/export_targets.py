@@ -59,7 +59,7 @@ class Location:
         return Path(self.volume) / self.relative
 
     @classmethod
-    def select(cls, folder, name):
+    def select(cls, folder, name, *, create=True):
         if any(is_link(p) for p in (folder, *folder.parents)):
             raise ValueError("Linked target. Select the original folder in Settings.")
         folder = folder.resolve(strict=True)
@@ -70,6 +70,8 @@ class Location:
         try:
             info = marker(folder)
         except FileNotFoundError:
+            if not create:
+                return cls(name, "", str(volume), folder.relative_to(volume).as_posix())
             info = dict(id=uuid4().hex, name=name, created_at=datetime.now().astimezone().isoformat())
             with (folder / MARKER).open("x", encoding="utf-8") as f:
                 json.dump(info, f, ensure_ascii=False)
@@ -108,6 +110,10 @@ class Location:
         return replace(self, volume=str(root))
 
 
+class InvalidTarget(ValueError):
+    """A folder choice needs attention even when the drive is available."""
+
+
 @dataclass(frozen=True)
 class Target:
     name: str
@@ -115,6 +121,7 @@ class Target:
     data: Location
     photos: Location
     checked: bool = True
+    needs_selection: bool = False
 
     @classmethod
     def load(cls, row, layout):
@@ -129,10 +136,14 @@ class Target:
             data = photos = Path(".")
         base = Location(row["name"], row["id"], row["volume"], row["relative"])
         return cls(row["name"], row["id"], replace(base, suffix=str(data)),
-                   replace(base, suffix=str(photos)), row.get("checked", True))
+                   replace(base, suffix=str(photos)), row.get("checked", True), data == photos)
 
     def relocated(self):
+        if self.needs_selection:
+            raise InvalidTarget("Could not convert automatically. Select both folders again in Settings.")
+        if self.data.path == self.photos.path:
+            raise InvalidTarget("Choose distinct data and photo folders in Settings.")
         current = replace(self, data=self.data.relocated(), photos=self.photos.relocated())
         if current.data.path == current.photos.path:
-            raise ValueError("Choose distinct data and photo folders in Settings.")
+            raise InvalidTarget("Choose distinct data and photo folders in Settings.")
         return current

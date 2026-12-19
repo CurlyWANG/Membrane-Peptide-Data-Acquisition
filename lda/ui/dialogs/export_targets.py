@@ -14,17 +14,23 @@ from ...storage.report_files import safe_name
 
 
 def key(em):
-    return "data/export_targets_" + ("sim" if em.simulated else "real")
+    return "data/export_targets2_" + ("sim" if em.simulated else "real")
 
 
 def save_targets(settings, em, rows):
     settings.setValue(key(em), json.dumps([asdict(t) for t in rows], ensure_ascii=False))
 
 
+def needs_review(settings, em):
+    return bool(settings and settings.value(key(em) + "_review", False, type=bool))
+
+
 def targets(settings, em):
     if settings is None:
         return []
-    raw = json.loads(settings.value(key(em)) or "[]")
+    # alpha.16 still reads the original key on rollback. An empty new list is intentional.
+    legacy = "data/export_targets_" + ("sim" if em.simulated else "real")
+    raw = json.loads(settings.value(key(em) if settings.contains(key(em)) else legacy) or "[]")
     layout = Layout(em.data_root.absolute(), em.media_index().parent.parent)
     rows = [Target.load(row, layout) for row in raw]
     if any("data" not in row for row in raw):
@@ -68,8 +74,9 @@ class BackupCard(QFrame):
                 self.target = target.relocated()
             except (OSError, ValueError) as exc:
                 self.offline = f"{exc} This location will be skipped."
-            for field, loc in zip(self.fields, (self.target.data, self.target.photos)):
-                field.setText(str(loc.path))
+            if not target.needs_selection:
+                for field, loc in zip(self.fields, (self.target.data, self.target.photos)):
+                    field.setText(str(loc.path))
         for field in self.fields:
             field.textChanged.connect(self.preview)
         self.preview()
@@ -95,16 +102,18 @@ class BackupCard(QFrame):
             if data and photos else "Choose both folders. Saving creates an ID marker in each new location."))
 
     def value(self):
+        if self.target and self.target.needs_selection and not any(f.text().strip() for f in self.fields):
+            return replace(self.target, name=self.name.text(), checked=self.name.isChecked())
         locations = []
         for field, old in zip(self.fields, (self.target.data, self.target.photos) if self.target else (None, None)):
             path = Path(field.text().strip())
-            if old and old.path == path and field not in self.reselected:
+            if old and not self.target.needs_selection and old.path == path and field not in self.reselected:
                 locations.append(old)
             elif not path.is_absolute() or not path.is_dir():
                 field.setFocus()
                 raise ValueError("Select an existing absolute folder for data and for photos.")
             else:
-                locations.append(Location.select(path, self.name.text()))
+                locations.append(Location.select(path, self.name.text(), create=False))
         if locations[0].path == locations[1].path:
             raise ValueError("Choose different folders for data and photos.")
         return Target(self.name.text(), self.id, *locations, self.name.isChecked())
@@ -127,10 +136,11 @@ class TargetEditor(QWidget):
         rows = targets(settings, self.em)
         self.review = QWidget()
         notice = QHBoxLayout(self.review)
-        notice.addWidget(QLabel("We converted your old backup locations. Please check both folders.", wordWrap=True))
+        notice.addWidget(QLabel("Check both folders for each old backup location. "
+                                "Reselect them if automatic conversion failed.", wordWrap=True))
         notice.addWidget(QPushButton("Got it", clicked=self.dismiss))
         self.body.addWidget(self.review)
-        self.review.setVisible(bool(settings and settings.value(key(self.em) + "_review", False, type=bool)))
+        self.review.setVisible(needs_review(settings, self.em))
         self.body.addWidget(QPushButton("Add backup location…", clicked=self.add))
         self.body.addWidget(QLabel("Ticked locations are selected by default when you open Export.", wordWrap=True))
         for target in rows:
@@ -172,6 +182,12 @@ class TargetEditor(QWidget):
     def save(self):
         if self.settings is not None:
             rows = [card.value() for card in self.cards]
-            if len({(t.data.path, t.photos.path) for t in rows}) != len(rows):
+            pairs = [(t.data.path, t.photos.path) for t in rows if not t.needs_selection]
+            if len(set(pairs)) != len(pairs):
                 raise ValueError("This backup location is already listed.")
-            save_targets(self.settings, self.em, rows)
+            # Only new folders need markers. Validate every card before the first write.
+            def marked(location):
+                return location if location.id else Location.select(location.path, location.name)
+
+            save_targets(self.settings, self.em, [replace(t, data=marked(t.data), photos=marked(t.photos))
+                                                  for t in rows])
