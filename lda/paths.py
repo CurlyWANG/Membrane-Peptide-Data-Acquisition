@@ -60,6 +60,7 @@ def default_data_root(simulated: bool) -> Path:
 _LOG_FORMAT = "%(asctime)s %(levelname)-7s %(threadName)-12s %(name)s: %(message)s"
 _CONSOLE_LIMIT = 1024
 _CONSOLE_TIMEOUT = 0.2
+_QT_WARNING_WINDOW = 5.0
 _logging_lock = threading.Lock()
 
 
@@ -167,7 +168,8 @@ class _LogQueue(QueueHandler):
         self.console = _ConsoleListener(self.queue)
         self.file = _LogFile(path, self.console)
         self.writer = QueueListener(self.queue, self.file)
-        self.qt_warnings = {}
+        self.qt_warnings: dict[str, tuple[float, int]] = {}
+        self.qt_timer = None
         self.deferred = None
         self.late_file = None
         self.writer.start()
@@ -178,14 +180,49 @@ class _LogQueue(QueueHandler):
     def enqueue(self, record):
         # QueueHandler.prepare freezes the message (including exception and
         # stack text) once. Only listeners add the timestamp and thread prefix.
-        if record.name == "lda.qt" and record.levelno == logging.WARNING:
-            # Serialized by Handler.handle. Bound both repetition and cache size.
+        if self.deferred is None and record.name == "lda.qt" and record.levelno == logging.WARNING:
+            # Handler.handle serializes producers. Use one timer for all messages,
+            # so even a burst followed by silence gets a summary.
             now = time.monotonic()
-            if now < self.qt_warnings.get(record.msg, 0):
+            deadline, count = self.qt_warnings.get(record.msg, (0, 0))
+            if now < deadline:
+                self.qt_warnings[record.msg] = deadline, count + 1
+                if self.qt_timer is None:
+                    self._schedule_summary()
                 return
-            if len(self.qt_warnings) >= 256:
-                self.qt_warnings.pop(next(iter(self.qt_warnings)))
-            self.qt_warnings[record.msg] = now + 5
+            if record.msg in self.qt_warnings:
+                self._end_window(record.msg)
+            elif len(self.qt_warnings) >= 256:
+                self._end_window(next(iter(self.qt_warnings)))
+            self.qt_warnings[record.msg] = now + _QT_WARNING_WINDOW, 0
+        self._deliver(record)
+
+    def _schedule_summary(self):
+        deadline = min(end for end, _ in self.qt_warnings.values())
+        self.qt_timer = threading.Timer(max(0, deadline - time.monotonic()), self._expire_warnings)
+        self.qt_timer.daemon = True
+        self.qt_timer.start()
+
+    def _expire_warnings(self):
+        self.acquire()
+        try:
+            self.qt_timer = None
+            now = time.monotonic()
+            for message, (end, _) in list(self.qt_warnings.items()):
+                if end <= now:
+                    self._end_window(message)
+            if any(count for _, count in self.qt_warnings.values()):
+                self._schedule_summary()
+        finally:
+            self.release()
+
+    def _end_window(self, message):
+        _, count = self.qt_warnings.pop(message)
+        if count:
+            self._deliver(logging.LogRecord("lda.qt", logging.WARNING, __file__, 0,
+                                            f"suppressed {count} repeats of {message}", (), None))
+
+    def _deliver(self, record):
         if self.late_file is not None:
             # A producer may have selected this handler just before handover.
             self.late_file.handle(record)
@@ -206,6 +243,11 @@ class _LogQueue(QueueHandler):
         # records until the exit marker is on disk, without blocking callers.
         self.acquire()
         try:
+            if self.qt_timer is not None:
+                self.qt_timer.cancel()
+                self.qt_timer = None
+            for message in list(self.qt_warnings):
+                self._end_window(message)
             self.deferred = []
             # Timestamp the shutdown summary before the final marker. Its
             # counts are only known after the bounded wait for the console.
@@ -256,6 +298,12 @@ def _capture_messages(handler):
     logger = logging.getLogger("lda.qt")
 
     def enqueue(kind, context, message):
+        if kind == QtMsgType.QtFatalMsg:
+            # Qt aborts when this callback returns. Leave a synchronous copy
+            # without acquiring a logging lock or the buffered stderr lock.
+            line = " ".join(message.splitlines())
+            with suppress(OSError):
+                os.write(2, f"Qt fatal: {line}\n".encode("utf-8", errors="replace"))
         logger.log(levels[kind], "%s", message)
 
     previous = qInstallMessageHandler(enqueue)

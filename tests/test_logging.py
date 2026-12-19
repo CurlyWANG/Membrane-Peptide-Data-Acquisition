@@ -321,7 +321,7 @@ def test_camera_worker_file_and_console_once(console, monkeypatch):
         assert "CameraWorker" in line and "nikon_backend: OnNewImage event 1 frame_number=0" in line
 
 
-def test_qt_and_warnings_queue_while_stderr_blocked(console, monkeypatch):
+def test_qt_and_warnings_queue_while_stderr_blocked(console, monkeypatch, capfd):
     import warnings
     from PySide6.QtCore import QtMsgType, qInstallMessageHandler, qWarning
 
@@ -358,8 +358,10 @@ def test_qt_and_warnings_queue_while_stderr_blocked(console, monkeypatch):
         release.set()
         paths.shutdown_logging()
     assert warnings.showwarning is original
+    assert "Qt fatal: QtFatalMsg\n" in capfd.readouterr().err
     lines = path.read_text().splitlines()
-    assert sum("repeat %s" in line for line in lines) == 1
+    assert sum("lda.qt: repeat %s" in line for line in lines) == 1
+    assert sum("suppressed 100 repeats of repeat %s" in line for line in lines) == 1
     for kind, level in zip(QtMsgType, ("DEBUG", "WARNING", "ERROR", "CRITICAL", "INFO")):
         assert any(kind.name in line and level in line for line in lines)
     assert any("py.warnings" in line and "python queued" in line for line in lines)
@@ -380,3 +382,41 @@ paths.shutdown_logging()
     proc = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, LDA_HOME=str(tmp_path)),
                           capture_output=True, text=True, check=True, timeout=10)
     assert "nested Qt" in proc.stderr and "nested Python" in proc.stderr
+
+
+def test_qfatal_reaches_fd2_before_process_abort(tmp_path):
+    script = """
+import sys
+from PySide6.QtCore import qFatal
+from lda import paths
+sys.stderr = None  # Disable the asynchronous console to isolate the direct fd 2 write.
+paths.setup_logging()
+qFatal("fatal test marker")
+"""
+    env = dict(os.environ, LDA_HOME=str(tmp_path), PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    proc = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, env=env,
+                          capture_output=True, timeout=10)
+    assert proc.returncode != 0
+    # PySide6 can replace the Python argument with its own diagnostic before
+    # dispatching QtFatalMsg. The handler must preserve whichever Qt supplied.
+    assert any(line in proc.stderr.splitlines() for line in (
+        b"Qt fatal: fatal test marker", b"Qt fatal: [A qFatal() call was made from Python code]"))
+
+
+def test_qt_warning_summary_without_another_message(console, monkeypatch):
+    from PySide6.QtCore import qWarning
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(sys, "stderr", console)
+    monkeypatch.setattr(paths, "_QT_WARNING_WINDOW", .15)
+    path = paths.setup_logging()
+    for _ in range(4):
+        qWarning("busy reader")
+    wait_for(lambda: path.read_text(), "suppressed 3")
+    qWarning("busy reader")
+    qWarning("busy reader")
+    paths.shutdown_logging()
+    for text in path.read_text(), console.getvalue():
+        assert text.count("lda.qt: busy reader\n") == 2
+        assert text.count("suppressed 3") == 1
+        assert text.count("suppressed 1") == 1
