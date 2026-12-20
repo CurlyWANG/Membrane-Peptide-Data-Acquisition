@@ -16,3 +16,4 @@ markers = ["slow: large synthetic storage checks"]
 
 [tool.setuptools.package-data]
 "lda.reports" = ["*.css", "*.js"]
+"lda.ui" = ["assets/lda-studio.svg", "assets/lda-studio.ico"]
