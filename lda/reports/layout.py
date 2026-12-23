@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 
+from .condition_display import condition_summary, pipette_peptides
 from .language import Phrase, h, ui
 from .observations import clock as stamp
 from .timeline import localized, measurement_groups, pipette_facts, result_parts, timeline
@@ -246,19 +247,19 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
         conditions = sorted({str(f["lipid"]) for f in p["files"] if f["lipid"]})
         if not conditions and (lipid := info.get("lipid") or (md.get("lipid") or {}).get("type")):
             conditions.append(str(lipid))
-        if info.get("peptide"):
-            conditions.append(str(info["peptide"]))
+        peptides = pipette_peptides(p["files"], correction.get("pipettes", {}).get(p["label"], {}))
         trials = Counter(f["trial"] for f in p["files"])
         opts = ''.join(f'<option value="{v}" data-en="{LABELS[v]}">{v}</option>' for v in ("待初筛","优先回看","保留","可跳过"))
         legacy_id = info.get("legacy_id", "")
         mark = legacy_id.replace("pip", "p") if legacy_id else key
         mark_key = f"{mark}.flag" if legacy_id else f"{key}.mark"
         times = clock_range(f["stamp"] for f in p["files"])
-        context, measured = pipette_facts(p, correction.get("estimate_columns", []), pcs, conditions, events, measurements[key])
-        key_facts = " · ".join(measured)
+        context, measured, resistances = pipette_facts(
+            p, correction.get("estimate_columns", []), pcs, [*conditions, peptides], events, measurements[key])
+        key_facts = " · ".join(resistances)
         review.append(f'<tr><th scope="row"><a class="pip-link" href="#{key}">{label} ↗</a><small>{times or "—"}</small></th>'
                       f'<td>{h(", ".join(sorted(pcs))) or "—"}<small>{h(" · ".join(conditions)) or "—"}</small></td>'
-                      f'<td class="pip-measures">{key_facts or "—"}</td><td>{len(p["files"])}<small>{trials["IV"]} / {trials["EP"]} / {trials["DT"]}</small></td>'
+                      f'<td class="pip-measures">{key_facts or "—"}<small>{h(peptides) or "—"}</small></td><td>{len(p["files"])}<small>{trials["IV"]} / {trials["EP"]} / {trials["DT"]}</small></td>'
                       f'<td><select class="flag-select" aria-label="{label} 初筛标记" data-en-aria-label="{label} review flag" data-draft="{mark_key}">{opts}</select></td>'
                       f'<td><input class="brief" aria-label="{label} 简述" data-en-aria-label="{label} summary" data-draft="{mark}.brief" placeholder="写一句判断依据" data-en-placeholder="Brief reason for your assessment"></td></tr>')
         rows = media_by_pip[key]
@@ -299,17 +300,10 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
         warn_rows.append(f'<li>{h(issue)}{jump}</li>')
     warn = ''.join(warn_rows) or f'<li>{ui("暂无待核实项。","No outstanding items.")}</li>'
     facts = []
-    for label, group_name, fields in [('电解液','electrolyte',('concentration','composition','ph')),('脂质','lipid',('type','concentration','solvent')),
-                                      ('肽','peptide',('type','concentration','unit')),('放大器','amplifier',('model','alpha','beta','filter'))]:
-        obj = md.get(group_name) or {}
-        values = [("pH " if k=="ph" else k+" " if k in ("alpha","beta") else "")+str(obj[k])
-                  for k in fields if obj.get(k) not in (None,"") and not (k=="unit" and not obj.get("concentration"))]
-        sub = h(obj["prepared"]) if obj.get("prepared") else ""
-        if sub:
-            sub = ui("配于", "Prepared") + " " + sub
-        if group_name == "amplifier":
-            sub = h(" / ".join(sorted({f["rate_label"] for f in files if f.get("rate_label")})))
-        facts.append(f'<div><div class="lbl">{label_text(label) if label!="放大器" else ui("放大器 / 采集","Amplifier / acquisition")}</div>{h(" · ".join(values)) or "—"}<div class="lbl">{sub}</div></div>')
+    labels = {"electrolyte": label_text("电解液"), "lipid": label_text("脂质"), "peptide": label_text("肽"),
+              "amplifier": ui("放大器 / 采集", "Amplifier / acquisition")}
+    for group_name, main, sub in condition_summary(files, md):
+        facts.append(f'<div><div class="lbl">{labels[group_name]}</div>{main}<div class="lbl">{sub}</div></div>')
     trials = Counter(f["trial"] for f in files)
     total_time = sum(f.get("duration", 0) for f in files)
     length = duration_text(total_time) if any("duration" in f for f in files) else "—"
@@ -356,7 +350,7 @@ def render_page(name, md, pips, events, processing, media, issues, logs, protoco
 <div class="wrap"><nav aria-label="本页"><span class="h" data-en="On this page">本页</span>{nav}</nav><main><section class="pad" id="top"><div class="title-row"><h1>{h(name)}</h1><span class="sub">{subtitle}</span><a id="npa-launch" class="npa-launch" href="#npa-help" data-en="Open NPA to process data ↗">打开 NPA 处理数据 ↗</a></div>
 <div class="concl"><label for="experiment-conclusion" data-en="Conclusions">本次结论</label><textarea id="experiment-conclusion" rows="2" data-draft="conclusion" placeholder="本次实验最重要的发现是什么？哪些记录值得回看？" data-en-placeholder="What did you find, and which recordings should you revisit?"></textarea></div>
 <div class="grid4">{"".join(facts)}</div><div class="kpis">{stats}</div>{context}{("<p>"+h(exp["notes"])+"</p>") if exp.get("notes") else ""}</section>
-<section id="pips"><div class="pad overview-head"><h2 data-en="Pipette overview">Pipette 总览</h2>{conclusion_link}</div><div class="overview-scroll"><table class="review-table"><thead><tr><th>Pipette</th><th>Cell<small>Lipid Membrane</small></th><th>{ui("电阻 / 击穿","Resistance / breakdown")}</th><th>{ui("文件数","Files")}<small>IV / EP / DT</small></th><th data-en="Review flag">初筛标记</th><th data-en="Summary">简述</th></tr></thead><tbody>{"".join(review)}</tbody></table></div>{estimates_html}</section>
+<section id="pips"><div class="pad overview-head"><h2 data-en="Pipette overview">Pipette 总览</h2>{conclusion_link}</div><div class="overview-scroll"><table class="review-table"><thead><tr><th>Pipette</th><th>Cell<small>Lipid Membrane</small></th><th>{ui("电阻 / 肽","Resistance / Peptide")}</th><th>{ui("文件数","Files")}<small>IV / EP / DT</small></th><th data-en="Review flag">初筛标记</th><th data-en="Summary">简述</th></tr></thead><tbody>{"".join(review)}</tbody></table></div>{estimates_html}</section>
 <section id="check" class="warn"><h2>{ui("待核实","Items to verify")} · {len(issues)}</h2><ul>{warn}</ul></section>
 <section id="tl"><div class="filters"><h2 data-en="Recordings &amp; timeline">记录与时间线</h2>{"".join(filters)}</div>{"".join(groups)}{details}</section>
 <section id="proc" class="pad" data-history-count="{hist_count}"><div class="proc-heading"><div><h2 data-en="Processing &amp; analysis">处理与分析</h2><div class="proc-sub"><span id="result-summary"></span> <span id="npa-status"></span></div></div><div class="proc-tools"><button id="show-processing-log" data-en="Processing events">处理事件</button><button id="npa-sync" data-en="Refresh records">刷新记录</button></div></div><div id="npa-results"></div>{history}

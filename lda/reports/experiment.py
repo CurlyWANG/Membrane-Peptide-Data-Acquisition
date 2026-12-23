@@ -25,11 +25,12 @@ from ..storage.tdms_reader import RecordingFile
 from ..storage.file_notes import apply_file_note
 from ..storage.report_files import REPORTS, safe_name, archive_legacy, journal_dir, journal_paths
 from ..storage.recording_paths import pipette_number, recording_paths
-from .curation import read_curation
+from .curation import overlay, read_curation
 from .legacy import inspect_legacy, tiff_photo
 from .file_action import report_json
 from .language import Phrase, h, ui
 from .layout import render_page
+from .condition_display import FIELDS
 from .conditions import append_folder, json_values, new_payload, recording_snapshot, unreadable_snapshot
 
 
@@ -183,6 +184,8 @@ def recording(path, output, root, indices, issues, note, correction, zone):
                 item["meta"].append(rec.status)
             # Invalid rates can hide otherwise readable rows from the display.
             collect_snapshot(item, rec, selected or raw[:2])
+            item["display_metadata"] = overlay({key: md.get(key) for key in FIELDS},
+                                               correction.get("conditions", {}))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, IndexError, EOFError, struct.error) as exc:
         issues.append(Phrase(f"{path.name} · 无法读取录制 · {exc}",
                              f"{path.name} · Could not read recording · {exc}"))

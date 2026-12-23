@@ -380,7 +380,7 @@ def test_ep_staircase_threshold_is_distinct_from_marked_breakdown(tmp_path):
 
 def test_estimates_follow_recording_identity_and_keep_repeats():
     from lda.reports.layout import estimate_tables
-    from lda.reports.timeline import measurement_groups
+    from lda.reports.timeline import measurement_groups, pipette_facts
 
     def file(key, trial="IV", filename="IV site", **facts):
         return dict(id=key, trial=trial, filename=filename, observations=facts, estimate=key)
@@ -394,13 +394,19 @@ def test_estimates_follow_recording_identity_and_keep_repeats():
     pips = [dict(id="p1", label="P01", info={}, files=files),
             dict(id="p2", label="P02", info={}, files=[file("other", filename="IV bare", resistance="7 MΩ")])]
     measurements = {p["id"]: measurement_groups(p["files"]) for p in pips}
+    _, measured, resistances = pipette_facts(pips[0], [], [], [], [], measurements["p1"])
+    assert len(resistances) == 2 and "6 MΩ" in resistances[0] and "2 GΩ" in resistances[1]
+    assert "-210 mV" in " ".join(measured) and "-220 mV" in " ".join(measured)
     summary, detail = estimate_tables(pips, measurements, {}, "").split('<details class="estimate-files">')
     assert summary.count(">2 GΩ</a>") == 2
     assert summary.count('href="#ep"') == 2 and 'href="#below"' in summary
     assert 'href="#unknown"' not in summary and 'href="#unknown"' in detail
     assert summary.index('href="#formed1"') < summary.index('href="#formed2"') < summary.index('href="#p2"')
     assert 'href="#other"' in summary.split('href="#p2"')[1]
-    pips[0]["info"]["estimates"] = ["7.7 GΩ"]
+    pips[0]["info"].update(estimates=["7.7 GΩ"], resistance=4)
+    _, _, curated = pipette_facts(pips[0], ["成膜后电阻"], [], [], [], measurements["p1"])
+    assert len(curated) == 2 and "7.7 GΩ" in curated[0] and "4 MΩ" in curated[1]
+    assert " ".join(curated).count("成膜后电阻") == 1
     mixed = estimate_tables(pips, measurements, {"estimate_columns": ["最高电阻"]}, "")
     assert "最高电阻" in mixed and "7.7 GΩ" in mixed and 'href="#other"' in mixed
 

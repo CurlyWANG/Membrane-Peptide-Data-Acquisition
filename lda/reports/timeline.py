@@ -117,29 +117,48 @@ def measurement_groups(files):
     return groups
 
 
+def is_resistance_column(column):
+    name = str(column)
+    if re.search(r"击穿|阈值|breakdown|threshold|\bBV\b", name, re.I):
+        return False
+    return bool(re.search(r"电阻|管阻|\b(?:resistance|R)\b", name, re.I))
+
+
 def pipette_facts(pip, columns, cells, conditions, events, groups):
     info = pip["info"]
-    context = [h(", ".join(sorted(cells))), h(" · ".join(conditions))]
-    measured = [localized(k)+" "+localized(v) for k, v in zip(columns, info.get("estimates", []))
-                if v not in ("", "—", "-", None)]
+    context = [h(", ".join(sorted(cells))), h(" · ".join(filter(None, conditions)))]
+    measured, resistances = [], []
+    for column, value in zip(columns, info.get("estimates", [])):
+        if value in ("", "—", "-", None):
+            continue
+        fact = localized(column)+" "+localized(value)
+        measured.append(fact)
+        if is_resistance_column(column):
+            resistances.append(fact)
     states = {e["kind"] for e in events if e["pip"] == pip["label"]}
     states.update(t["kind"] for f in pip["files"] for t in f.get("telemetry", []))
     for kind in ("Membrane formed", "Membrane breakdown"):
         if kind in states:
             context.append(ui(KINDS[kind]+"标记", kind+" marked"))
+    registered = []
     if info.get("bare_resistance_mohm") not in ("", None):
-        measured.append(ui("裸管电阻（登记）", "Registered bare R")+" "+h(info["bare_resistance_mohm"])+" MΩ")
+        registered.append(ui("裸管电阻（登记）", "Registered bare R")+" "+h(info["bare_resistance_mohm"])+" MΩ")
     if info.get("resistance") not in ("", None):
-        measured.append(ui("登记管阻", "Registered pipette R")+" "+h(info["resistance"])+" MΩ")
+        registered.append(ui("登记管阻", "Registered pipette R")+" "+h(info["resistance"])+" MΩ")
+    measured.extend(registered)
+    resistances.extend(registered)
     if not info.get("estimates"):
         for key, name in (("bare", "裸管电阻"), ("formed", "成膜后电阻"), ("marked", "EP 击穿")):
             vals = list(dict.fromkeys(value for _, value in groups[key]))
             if vals:
-                measured.append(localized(name)+" "+h(" / ".join(vals)))
+                fact = localized(name)+" "+h(" / ".join(vals))
+                measured.append(fact)
+                if key != "marked":
+                    resistances.append(fact)
         crossings = list(dict.fromkeys(value for _, value in groups["threshold"] if value != "below"))
         if crossings:
             measured.append(ui("EP 1 nA 阈值", "EP 1 nA crossing")+" "+h(" / ".join(crossings)))
-    return [v for v in context if v], measured
+    return [v for v in context if v], measured, resistances
 
 
 @dataclass
