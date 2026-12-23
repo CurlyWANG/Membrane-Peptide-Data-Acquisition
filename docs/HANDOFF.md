@@ -1,10 +1,12 @@
 # 项目状态与交接
 
-## 当前状态（2026-12-19）
+## 当前状态（2026-12-22）
 
-`main` 为 `4.2.0-alpha.18`，已推送，未打标签。alpha.18 = B1（新实验从 P01 开始；Pipette 文件夹首次录制才建，之前的事件暂存后补写；Metadata changed 加完整 fields；Qt 消息和 Python warnings 走日志队列；缺口换算统一到查看器、CSV 和报告；录后更正 metadata 改变后缀时数据目录和 Reports/Logs 同名目录一起改名，文件名不变，失败可按原请求重试）+ B2（导出先更新报告再调用 Windows 系统复制窗口；每个备份位置填数据、照片两个最终文件夹，新设置键 `data/export_targets2_sim|real`，旧键只读保留供回退；停用 lda-export/1）。两部分各经 Claude 审查两轮加修订，未经 Hydrogen；合并后 macOS 全量 2910 通过、1 项显微镜布局用例失败（单独复跑通过）。**alpha.18 进实验室前须 Director 确认 Notebook 的录制主键兼容版本已装好；已导入 Notebook 的实验先不要改 metadata。**已知限制：平铺布局下 Pipette 目录改名不触发旧名提示；Windows 复制的跳过、窗口归属和长路径行为留待真机确认。
+`main` 为 `4.2.0-alpha.19`，已推送，未打标签，实验室 Windows 尚未验证。alpha.19 只改报告页面：顶部电解液、脂质、肽、放大器四栏改按各 TDMS 的 metadata_json 统计（叠加 curation.json 的条件更正），只有 1 种照旧显示，多种显示“多个（N 种）”并指向 Pipette 总览，配制日期不同时不显示日期，没有可读 TDMS 才退回 experiment.json；Pipette 总览一栏改为“电阻 / 肽”，时间线在脂质后补肽；日期显示为 YYYY-MM-DD，浓度单位以文本内单位为准。隐藏的条件数据和 TDMS 不变。Claude 审查一轮加两轮复审后合并，未经 Hydrogen。合并后 macOS 全量 2932 通过、4 项失败：显微镜布局 `test_live_readout_geometry` 三个宽度（已知，合并前后配对重跑失败频率相同），以及 `test_video_encoder_runs_in_child_process_without_stalling_acquisition`（界面等待编码器实测 0.124 秒，门槛 0.1 秒，单独重跑 9 次全过；合并未涉及视频和采集代码，记为负载下偶发失败，原因未完全证实，门槛不放宽）。已知限制：新旧混合实验里旧格式文件不参与表头汇总；“1:100”会被补上单位、自由文本里 µ/μ 混用算作两种，两项并入界面批次。同批推送新应用图标（db9102d，Hydrogen 审查通过），**Windows 任务栏、窗口和安装包里的图标未验证**；标准 wheel 构建因 lda 与 legacy 两个顶层包失败，图标改动前已存在，未处理。
 
-alpha.17（已含在 main）：Claude 审查一轮加修订，未经 Hydrogen。来由：12-18 实验三次采集停止（三次都未在录）为 AO 欠载，日志显示 gen2 垃圾回收停顿从约 56 ms 涨到约 300 ms，超过 250 ms 输出提前量；次因是录制文件表整表重建。已确认的一个增长源是 SICM 位置观测的 StageBuffer 保留全部历史，alpha.17 每 512 行压缩已处理部分，录制文件表改为增量刷新，开始 Monitoring 失败写完整异常，并加停采后对象类型统计（Object census）和 Resource usage 的 allocated_blocks。审查实测该源只解释实验室增长的约五分之一，可能还有其他来源，靠新日志定位。临时缓解：Output lead time 改 1000 ms，由用户决定。待实验室按 [alpha17-long-run](HARDWARE_VALIDATION.md#alpha17-long-run) 长时运行后发回日志。
+alpha.18 = B1（新实验从 P01 开始；Pipette 文件夹首次录制才建，之前的事件暂存后补写；Metadata changed 加完整 fields；Qt 消息和 Python warnings 走日志队列；缺口换算统一到查看器、CSV 和报告；录后更正 metadata 改变后缀时数据目录和 Reports/Logs 同名目录一起改名，文件名不变，失败可按原请求重试）+ B2（导出先更新报告再调用 Windows 系统复制窗口；每个备份位置填数据、照片两个最终文件夹，新设置键 `data/export_targets2_sim|real`，旧键只读保留供回退；停用 lda-export/1）。两部分各经 Claude 审查两轮加修订，未经 Hydrogen；合并后 macOS 全量 2910 通过、1 项显微镜布局用例失败（单独复跑通过）。**alpha.18 进实验室前须 Director 确认 Notebook 的录制主键兼容版本已装好；已导入 Notebook 的实验先不要改 metadata。**已知限制：平铺布局下 Pipette 目录改名不触发旧名提示；Windows 复制的跳过、窗口归属和长路径行为留待真机确认。
+
+alpha.17（已含在 main）：Claude 审查一轮加修订，未经 Hydrogen。来由：12-18 实验三次采集停止（三次都未在录）为 AO 欠载，日志显示 gen2 垃圾回收停顿从约 56 ms 涨到约 300 ms，超过 250 ms 输出提前量；次因是录制文件表整表重建。已确认的一个增长源是 SICM 位置观测的 StageBuffer 保留全部历史，alpha.17 每 512 行压缩已处理部分，录制文件表改为增量刷新，开始 Monitoring 失败写完整异常，并加停采后对象类型统计（Object census）和 Resource usage 的 allocated_blocks。审查实测该源只解释实验室增长的约五分之一，可能还有其他来源，靠新日志定位。临时缓解：Output lead time 改 1000 ms，由用户决定。待实验室按 [alpha17-long-run](HARDWARE_VALIDATION.md#alpha17-long-run) 长时运行后发回日志。用户 12-19 报告一次约 35,800 秒（近 10 小时）运行没有报错、没有开相机；用户说用的是 alpha.18，Director 台账记为 alpha.17，**版本待用户核对**，日志未取回，不算验收通过。
 
 alpha.16（相机断帧诊断日志，见开发待办相机一条）待 Hydrogen 补审。alpha.15：alpha.15 把日志改为文件、控制台两路队列写出，控制台进入“选择”状态时不再挡住采集和界面线程，经 Gemini 4 Hydrogen 与 Claude 两轮审查后合并，只做 macOS 验证。已知限制：强杀、关闭控制台或原生崩溃时队尾几条运行日志可能丢失（hang 文件不受影响）；Qt 消息和 Python warnings 已在 alpha.18 改走日志队列；在持有控制台锁时同一线程重入写日志（析构函数、信号处理器里写日志）会死锁，目前 lda 内没有这类写法，今后不要在 gc 回调、析构或信号处理器里直接写日志。
 
@@ -24,6 +26,8 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 等实验室验收
 
+- alpha.19 更新后打开一份有多次录制、条件不同的实验报告，核对顶部四栏、Pipette 总览“电阻 / 肽”和时间线的肽；顺便看 Windows 任务栏和窗口左上角是否为新图标。
+- **开相机的长时间运行仍未测**：按 [alpha17-long-run](HARDWARE_VALIDATION.md#alpha17-long-run) 运行数小时，全程连接 Nikon 相机并保持 Live，中间录一小段视频并留意录像时界面是否卡顿，同时按 [alpha.16 相机诊断](HARDWARE_VALIDATION.md#alpha16-camera) 留意断帧，结束后发回整个日志文件夹。
 - alpha.18（等 Director 确认 Notebook 兼容后再用）按[实验编号、事件、缺口和消息队列](HARDWARE_VALIDATION.md#alpha18-metadata)和[导出与 Windows 系统复制](HARDWARE_VALIDATION.md#alpha18-export)在 Windows 上用临时数据目录和合成实验验收；导出一节需两块测试盘。
 - alpha.17 按[长时运行](HARDWARE_VALIDATION.md#alpha17-long-run)开 SICM 连续运行数小时，发回当天全部日志（Side panels → Open log folder 整个文件夹打包），看 gen2 停顿是否仍增长及 Object census 指向什么。
 - alpha.15 按[日志队列](HARDWARE_VALIDATION.md#alpha15-logging)在 Windows 仿真模式下点黑色控制台进入“选择”，确认界面和采集继续、日志增长，Esc 恢复，正常退出末行为 exited normally；不需要硬件。实验电脑 12-18 实验已用 alpha.15（用户更正）；控制台“选择”检查仍按此节补做。
@@ -39,8 +43,8 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 开发待办
 
-- alpha.19 报告条件汇总（Director 12-19 定，**等 Director 把示意转给用户、用户点头后再开工**）：顶部电解液、脂质、肽、放大器四栏现只读 experiment.json，每次开始录制被整份覆盖，只显示最后一次录制的条件。改为按各 TDMS 的 metadata_json 统计，按条件和配制日期去重、按首次出现排序：1 种照旧；2–6 种逐行列出并注明 Pipette（连续管号合并为区间）；7 种及以上只写种数并指向各 Pipette 一节；无 TDMS 时退回 experiment.json。Pipette 总览和各 Pipette 一节补上该管用过的肽。报告里的日期能识别的统一显示为 YYYY-MM-DD（存储原值不改），浓度与单位用空格连接（“10 µM”）。只改报告页面显示，隐藏的条件数据和 TDMS 不变。估算源码净增约 40 行。顶栏日期输入框改日期选择留到之后的界面批次。
-- 批量 UI 调整（攒批）：报告行显示原管号、离线状态颜色、membrane.method 等未指定字段的显示；`tabs.py` 的 `_show_folder` 会 mkdir 出空目录，单独处理。
+- 顶栏日期输入框改日期选择，留到界面批次。
+- 批量 UI 调整（攒批）：报告条件汇总“1:100”不补单位、µ/μ 混用归一；报告行显示原管号、离线状态颜色、membrane.method 等未指定字段的显示；`tabs.py` 的 `_show_folder` 会 mkdir 出空目录，单独处理。
 - 已知、不处理：Quick Control 未显示过的面板跳转按钮没有父对象，每次销毁主窗口残留一个隐藏按钮（`lda/ui/panels/quick_control.py` 的 `add_jump_buttons`）。两家审查判断不属于退出时菜单互等的风险，只在退出时发生。
 - 已知限制：崩溃未写完（incomplete）的文件没有 `gaps_json`，崩溃前若有缺口且之后换过增益，LDA 与 NPA 都无法正确定位切换点，无法补救。
 - 相机直连只出一帧就被帧看门狗断开（12-18，alpha.15；12-16 alpha.9 已有 3 次），开关一次 NIS 后正常。只读调查已报 Director：SDK 首帧后不再送帧，非进程崩溃或旧 DsU2 残留；连接前控制器分辨率为 640x480（断开时恢复原设置打印）。推测 A 控制器残留状态、B 自动曝光过长而看门狗按连接时曝光计时。用户补充 12-18 失败时画面正常且亮，之后自行断开，是 B 的反证（亮场下自动曝光不会拉到秒级）；方向按 A 准备。第一步诊断已作为 4.2.0-alpha.16 合并（只加日志不改行为：连接时原设置、断帧统计、后台日志经有界共享内存进主日志），Claude 两轮审查通过；按用户 12-18 决定未等 Hydrogen，**待 Hydrogen 补审**（额度 12-20 02:23 UTC 恢复）。待实验室按 [alpha.16 验收](HARDWARE_VALIDATION.md#alpha16-camera) 下次连相机后发回主日志；Windows 共享内存转发及其回退未在真机验证。第二步按 A 准备（连接时显式设已知状态，或首次超时在后台停开一次连续出图），等诊断日志确认后再开工。
