@@ -1,10 +1,26 @@
 # 项目状态与交接
 
-## 当前状态（2026-12-24，阶段暂停）
+## 当前状态（2026-12-24）
 
-**本阶段已结束，没有进行中的开发。** 远端 `main` = 2eee603 = `4.2.0-alpha.19`；本地另有几个只改 HANDOFF 的提交未推送，按惯例随下次代码推送。下次从“等实验室验收”接：先看用户在实验室电脑更新到 alpha.19 后的报告与图标检查，以及开相机长时间运行的日志；再按日志决定 alpha.17 GC 增长、alpha.16 相机断帧第二步和 telegraph 第二步。保留的工作区：`brant`（常驻开发）、`telegraph-第一步`（第一步待实验室 D.5 接线验证，远端测试分支 telegraph-step1）。缩略图原型工作区 `thumb-fable` 已于 12-24 移除（方案已关闭），分支 `CurlyWANG/thumb-fable` 保留。
+`main` 为 `4.2.0-alpha.20`，已推送，未打标签，实验室 Windows 尚未验证。用户 12-24 凌晨要求 Voltage Cycling 允许拖动调整顺序、管理已存项目，并要求推送后由用户在实验电脑上测试。改动：
+- 齿轮窗口左侧新增 Saved protocols 列表，只列 kind=cycle，可载入、改名、复制、确认后删除、拖动排序；
+- 级别表可拖动、可用 ↑ ↓ 或 Alt+↑/↓ 移动行；
+- 列表顺序存在协议库文件夹的 `cycle-order.txt`，每行一个 id，旧版本看不到这个文件，协议 JSON 不变；
+- 名称校验更严格（重名不分大小写、文件名冲突、Windows 保留名、60 字以内）。
+设计由 Fable 5.2 出 A（左栏）和 B（弹出层）两版，PM 选 A；Astra 6.3 额度未恢复，缺稿未补。样图在主检出目录被忽略的 `.lda-home/alpha20-design/`，不入库。实现用 Claude Opus 5.5。验证：
+- Gemini 4 Hydrogen 审查一轮、复审一轮；
+- Fable 5.2 另开会话做仿真实测，179/181 通过，2 项失败同源（同 id 协议无提示），已修；
+- 修复后 macOS 全量 2971 全部通过。
+运行安全已核实：引擎开始时深拷贝协议，有测试证明运行中改界面或库不改变仿真输出。已知限制：
+- 同一 id 的协议（导出后又导入）之间顺序不能改，列表底部会说明，需先复制；
+- 主界面卡片上的小表不能拖动；
+- 拖到表格边缘时，自动滚动要晃动鼠标才继续；
+- 旧问题：手写协议 JSON 的 name 为数字时主窗口启动失败（alpha.20 之前就有，未处理）。
+**未在 Windows 真机验证**：拖动手感、150% 缩放布局、列表真实鼠标拖放、改名时焦点切换。
 
-`main` 为 `4.2.0-alpha.19`，已推送，未打标签，实验室 Windows 尚未验证。alpha.19 只改报告页面：顶部电解液、脂质、肽、放大器四栏改按各 TDMS 的 metadata_json 统计（叠加 curation.json 的条件更正），只有 1 种照旧显示，多种显示“多个（N 种）”并指向 Pipette 总览，配制日期不同时不显示日期，没有可读 TDMS 才退回 experiment.json；Pipette 总览一栏改为“电阻 / 肽”，时间线在脂质后补肽；日期显示为 YYYY-MM-DD，浓度单位以文本内单位为准。隐藏的条件数据和 TDMS 不变。Claude 审查一轮加两轮复审后合并，未经 Hydrogen。合并后 macOS 全量 2932 通过、4 项失败：显微镜布局 `test_live_readout_geometry` 三个宽度（已知，合并前后配对重跑失败频率相同），以及 `test_video_encoder_runs_in_child_process_without_stalling_acquisition`（界面等待编码器实测 0.124 秒，门槛 0.1 秒，单独重跑 9 次全过；合并未涉及视频和采集代码，记为负载下偶发失败，原因未完全证实，门槛不放宽）。已知限制：新旧混合实验里旧格式文件不参与表头汇总；“1:100”会被补上单位、自由文本里 µ/μ 混用算作两种，两项并入界面批次。同批推送新应用图标（db9102d，Hydrogen 审查通过），**Windows 任务栏、窗口和安装包里的图标未验证**；标准 wheel 构建因 lda 与 legacy 两个顶层包失败，图标改动前已存在，未处理。
+保留的工作区：`brant`（常驻开发）、`telegraph-第一步`（第一步待实验室 D.5 接线验证，远端测试分支 telegraph-step1）。alpha.20 的设计、实现、审查、实测工作区在推送后移除，分支保留。之后从“等实验室验收”接。
+
+alpha.19（已含在 main）只改报告页面：顶部电解液、脂质、肽、放大器四栏改按各 TDMS 的 metadata_json 统计（叠加 curation.json 的条件更正），只有 1 种照旧显示，多种显示“多个（N 种）”并指向 Pipette 总览，配制日期不同时不显示日期，没有可读 TDMS 才退回 experiment.json；Pipette 总览一栏改为“电阻 / 肽”，时间线在脂质后补肽；日期显示为 YYYY-MM-DD，浓度单位以文本内单位为准。隐藏的条件数据和 TDMS 不变。Claude 审查一轮加两轮复审后合并，未经 Hydrogen。合并后 macOS 全量 2932 通过、4 项失败：显微镜布局 `test_live_readout_geometry` 三个宽度（已知，合并前后配对重跑失败频率相同），以及 `test_video_encoder_runs_in_child_process_without_stalling_acquisition`（界面等待编码器实测 0.124 秒，门槛 0.1 秒，单独重跑 9 次全过；合并未涉及视频和采集代码，记为负载下偶发失败，原因未完全证实，门槛不放宽）。已知限制：新旧混合实验里旧格式文件不参与表头汇总；“1:100”会被补上单位、自由文本里 µ/μ 混用算作两种，两项并入界面批次。同批推送新应用图标（db9102d，Hydrogen 审查通过），**Windows 任务栏、窗口和安装包里的图标未验证**；标准 wheel 构建因 lda 与 legacy 两个顶层包失败，图标改动前已存在，未处理。
 
 alpha.18 = B1（新实验从 P01 开始；Pipette 文件夹首次录制才建，之前的事件暂存后补写；Metadata changed 加完整 fields；Qt 消息和 Python warnings 走日志队列；缺口换算统一到查看器、CSV 和报告；录后更正 metadata 改变后缀时数据目录和 Reports/Logs 同名目录一起改名，文件名不变，失败可按原请求重试）+ B2（导出先更新报告再调用 Windows 系统复制窗口；每个备份位置填数据、照片两个最终文件夹，新设置键 `data/export_targets2_sim|real`，旧键只读保留供回退；停用 lda-export/1）。两部分各经 Claude 审查两轮加修订，未经 Hydrogen；合并后 macOS 全量 2910 通过、1 项显微镜布局用例失败（单独复跑通过）。**alpha.18 进实验室前须 Director 确认 Notebook 的录制主键兼容版本已装好；已导入 Notebook 的实验先不要改 metadata。**已知限制：平铺布局下 Pipette 目录改名不触发旧名提示；Windows 复制的跳过、窗口归属和长路径行为留待真机确认。
 
@@ -28,6 +44,7 @@ alpha.14 修复读取器在写入缺口后的增益换算，经 Gemini 4 Hydroge
 
 ## 等实验室验收
 
+- alpha.20 更新后先用仿真（run_simulation.bat）打开 Quick Control → Voltage Cycling 齿轮窗口，试拖动级别、左侧列表的载入／改名／复制／删除／排序，重启后看顺序是否保留；真机使用前断开样品和电极。
 - alpha.19 更新后打开一份有多次录制、条件不同的实验报告，核对顶部四栏、Pipette 总览“电阻 / 肽”和时间线的肽；顺便看 Windows 任务栏和窗口左上角是否为新图标。
 - **开相机的长时间运行仍未测**：按 [alpha17-long-run](HARDWARE_VALIDATION.md#alpha17-long-run) 运行数小时，全程连接 Nikon 相机并保持 Live，中间录一小段视频并留意录像时界面是否卡顿，同时按 [alpha.16 相机诊断](HARDWARE_VALIDATION.md#alpha16-camera) 留意断帧，结束后发回整个日志文件夹。
 - alpha.18（等 Director 确认 Notebook 兼容后再用）按[实验编号、事件、缺口和消息队列](HARDWARE_VALIDATION.md#alpha18-metadata)和[导出与 Windows 系统复制](HARDWARE_VALIDATION.md#alpha18-export)在 Windows 上用临时数据目录和合成实验验收；导出一节需两块测试盘。
