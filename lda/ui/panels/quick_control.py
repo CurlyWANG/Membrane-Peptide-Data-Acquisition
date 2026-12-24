@@ -879,15 +879,18 @@ class CyclePanel(QuickPanel):
             end.addItem(label, key)
         end.setCurrentIndex(max(0, end.findData(self.end_behavior)))
         editor.add_settings(trial, end, buttons, save_default)
-        layout = QVBoxLayout(dlg)
+        layout = QHBoxLayout(dlg)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(editor)
+        layout.setSpacing(0)
+        layout.addWidget(editor.saved)
+        layout.addWidget(editor, 1)
         dlg.setObjectName("cycleOptions")
         dlg.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         screen = self.screen().availableGeometry()
         row_height = editor.table.verticalHeader().defaultSectionSize()
         height = max(610, 280 + row_height * editor.table.rowCount())
-        dlg.resize(min(740, int(screen.width() * 0.90)), min(height, int(screen.height() * 0.93)))
+        dlg.resize(min(740 + editor.saved.width(), int(screen.width() * 0.90)),
+                   min(height, int(screen.height() * 0.93)))
         return {"levels": editor}
 
     def options_valid(self, widgets):

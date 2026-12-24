@@ -1,15 +1,138 @@
 """Two-column level table shared by the cycling card and its options dialog."""
 import math
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialogButtonBox, QFrame, QGridLayout, QHeaderView,
-                               QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QSizePolicy,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QPointF, QRect, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QApplication, QCheckBox, QComboBox,
+                               QDialogButtonBox, QFrame, QGridLayout, QHeaderView, QHBoxLayout, QInputDialog, QLabel,
+                               QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from ...protocols.models import cycle_sequence, cycling
 from ..theme import icon
-from .common import ispin, mini_plot
+from .common import draw_grip, ispin, mini_plot
+from .cycle_saved import SavedCycleList, confirm
+
+# Fields that decide whether the editor still matches the protocol it was loaded from
+# (the same ones CyclePanel.build compares).
+SOURCE_FIELDS = ("segments", "output_channel", "record", "trial_type", "end_behavior", "end_value")
+
+
+class LevelGripHeader(QHeaderView):
+    """Row-number header that doubles as the drag handle of the level table.
+
+    Mouse handling is our own instead of Qt's row drag-and-drop, which can drop a row's
+    items onto the target row instead of inserting it. A drag only ever calls
+    CycleLevelsTable.move_level once, on release.
+    """
+
+    def __init__(self, table, theme):
+        super().__init__(Qt.Vertical, table)
+        self.table, self.theme = table, theme
+        self.setSectionsClickable(True)
+        self.setHighlightSections(False)
+        self.setCursor(Qt.OpenHandCursor)
+        self.setToolTip("Drag to reorder")
+        self.press = None       # (row, y) of the mouse press on a section
+        self.drag_row = None    # row being dragged, once the mouse has moved far enough
+        self.gap = None         # drop position 0..rowCount: insert before this row
+        self.overlay = _DropOverlay(table, self)
+
+    def paintSection(self, painter, rect, index):
+        painter.save()
+        super().paintSection(painter, rect, index)
+        painter.restore()
+        draw_grip(painter, rect.left() + 7, rect.center().y() + 0.5,
+                  self.theme["muted" if self.count() > 1 else "faint"])
+
+    def gap_at(self, y):
+        """Drop position for a y in header coordinates (same vertical axis as the viewport)."""
+        if y < 0:
+            return 0
+        row = self.logicalIndexAt(y)
+        if row < 0:
+            return self.count()
+        return row if y < self.sectionViewportPosition(row) + self.sectionSize(row) / 2 else row + 1
+
+    def mousePressEvent(self, event):
+        row = self.logicalIndexAt(event.position().toPoint())
+        if event.button() == Qt.LeftButton and row >= 0 and self.count() > 1:
+            self.press = (row, event.position().y())
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        y = event.position().y()
+        if self.drag_row is None:
+            if self.press is None or abs(y - self.press[1]) < QApplication.startDragDistance():
+                return super().mouseMoveEvent(event) if self.press is None else None
+            self.table.commit_edit()
+            self.drag_row = self.press[0]
+            self.setCursor(Qt.ClosedHandCursor)
+        bar = self.table.verticalScrollBar()
+        if y < 8:
+            bar.setValue(bar.value() - 1)
+        elif y > self.height() - 8:
+            bar.setValue(bar.value() + 1)
+        self.gap = self.gap_at(y)
+        self.overlay.refresh()
+
+    def mouseReleaseEvent(self, event):
+        drag, gap = self.drag_row, self.gap
+        self.cancel_drag()
+        if drag is None:
+            return super().mouseReleaseEvent(event)
+        if gap is not None:
+            self.table.move_level(drag, gap if gap <= drag else gap - 1)
+
+    def cancel_drag(self):
+        self.press = self.drag_row = self.gap = None
+        self.setCursor(Qt.OpenHandCursor)
+        self.overlay.refresh()
+
+
+class _DropOverlay(QWidget):
+    """Paints the dragged row's outline and the blue drop line above the level table."""
+
+    def __init__(self, table, header):
+        super().__init__(table)
+        self.table, self.header = table, header
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def refresh(self):
+        active = self.header.drag_row is not None
+        self.setVisible(active)
+        if active:
+            self.setGeometry(self.table.rect())
+            self.raise_()
+            self.update()
+
+    def paintEvent(self, _event):
+        header, theme = self.header, self.header.theme
+        row, gap = header.drag_row, header.gap
+        if row is None:
+            return
+        top = header.geometry().top()
+        left, right = header.geometry().left(), self.table.viewport().geometry().right()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        y = top + header.sectionViewportPosition(row)
+        p.fillRect(QRect(left, y, right - left, header.sectionSize(row)), QColor(255, 255, 255, 140))
+        p.setPen(QPen(QColor(theme["border_strong"]), 1, Qt.DashLine))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRect(left + 1, y, right - left - 2, header.sectionSize(row) - 1))
+        if gap is not None:
+            if gap < header.count():
+                line = header.sectionViewportPosition(gap)
+            else:
+                line = header.sectionViewportPosition(gap - 1) + header.sectionSize(gap - 1)
+            line = min(max(top + line, top + 1), self.table.viewport().geometry().bottom())
+            accent = QColor(theme["accent"])
+            p.setPen(QPen(accent, 2))
+            p.drawLine(QPoint(left + 8, line), QPoint(right, line))
+            p.setBrush(QColor(theme["surface"]))
+            p.drawEllipse(QPointF(left + 4, line), 3, 3)
+        p.end()
 
 
 class CycleLevelsTable(QTableWidget):
@@ -17,6 +140,7 @@ class CycleLevelsTable(QTableWidget):
 
     def __init__(self, unit=""):
         super().__init__(0, 2)
+        self.reorderable = False
         self.setHorizontalHeaderLabels([f"Level ({unit})" if unit else "Level", "Duration (s)"])
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.verticalHeader().setDefaultSectionSize(22)
@@ -48,6 +172,58 @@ class CycleLevelsTable(QTableWidget):
         self.scrollToItem(self.currentItem())
         self.setFocus()
         self.levelsChanged.emit()
+
+    def enable_reordering(self, theme):
+        """Grip header for dragging rows, and Alt+Up / Alt+Down (options window only)."""
+        self.reorderable = True
+        header = LevelGripHeader(self, theme)
+        self.setVerticalHeader(header)
+        header.setSectionResizeMode(QHeaderView.Fixed)
+        return header
+
+    def commit_edit(self):
+        """Write the text being typed into its cell and close the cell editor."""
+        if self.state() != QAbstractItemView.EditingState:
+            return
+        editor = self.indexWidget(self.currentIndex())
+        if editor is not None:
+            self.commitData(editor)
+            self.closeEditor(editor, QAbstractItemDelegate.NoHint)
+
+    def move_level(self, src, dst):
+        """Move row src so that it ends up at row dst, keeping both cells' text as typed.
+
+        Returns False (and emits nothing) when the row would stay where it is.
+        """
+        self.commit_edit()
+        n = self.rowCount()
+        if not (0 <= src < n and 0 <= dst < n) or src == dst:
+            return False
+        column = max(0, self.currentColumn())
+        levels = self.levels()
+        levels.insert(dst, levels.pop(src))
+        with QSignalBlocker(self):
+            for row in range(min(src, dst), max(src, dst) + 1):
+                self.write_row(row, levels[row])
+        self.setCurrentCell(dst, column)
+        self.scrollToItem(self.currentItem())
+        self.levelsChanged.emit()
+        return True
+
+    def move_current(self, step):
+        row = self.currentRow()
+        return row >= 0 and self.move_level(row, row + step)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if self.reorderable and event.modifiers() == Qt.AltModifier and key in (Qt.Key_Up, Qt.Key_Down):
+            self.move_current(-1 if key == Qt.Key_Up else 1)
+            return
+        if key == Qt.Key_Escape and isinstance(self.verticalHeader(), LevelGripHeader) \
+                and self.verticalHeader().drag_row is not None:
+            self.verticalHeader().cancel_drag()
+            return
+        super().keyPressEvent(event)
 
     def numeric_levels(self):
         if not self.rowCount():
@@ -84,19 +260,25 @@ class CycleLevelsEditor(QWidget):
         heading = QHBoxLayout()
         heading.setContentsMargins(18, 8, 18, 5)
         heading.addWidget(QLabel("Voltage Cycling", objectName="cycleTitle"))
+        heading.addSpacing(10)
+        self.source_chip = QLabel(objectName="cycleChip")
+        self.source_chip.setToolTip("The saved protocol these levels were loaded from")
+        self.source_chip.hide()
+        heading.addWidget(self.source_chip)
         heading.addStretch()
         self.summary = QLabel(objectName="muted")
         heading.addWidget(self.summary)
         layout.addLayout(heading)
 
         self.table = CycleLevelsTable(unit)
+        self.table.enable_reordering(theme)
         self.table.setObjectName("cycleSequence")
         self.table.setAccessibleName("Level sequence")
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setDefaultSectionSize(21)
-        self.table.verticalHeader().setMinimumWidth(40)
-        self.table.verticalHeader().setDefaultAlignment(Qt.AlignCenter)
+        self.table.verticalHeader().setMinimumWidth(46)
+        self.table.verticalHeader().setDefaultAlignment(Qt.AlignRight | Qt.AlignVCenter)
         for col in range(2):
             self.table.horizontalHeaderItem(col).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.table.set_levels(panel.table.levels())
@@ -121,6 +303,14 @@ class CycleLevelsEditor(QWidget):
         update_count()
         actions.addWidget(count)
         actions.addStretch()
+        self.move_buttons = []
+        for kind, step, tip in (("up", -1, "Move level up (Alt+↑)"), ("down", 1, "Move level down (Alt+↓)")):
+            button = QPushButton()
+            button.setIcon(icon(kind, theme["muted"]))
+            button.setToolTip(tip)
+            button.setAccessibleName(tip.split(" (")[0])
+            button.clicked.connect(lambda _=False, step=step: self.table.move_current(step))
+            self.move_buttons.append(button)
         add = QPushButton("Add level")
         add.setIcon(icon("plus", theme["muted"]))
         add.clicked.connect(self.table.add_level)
@@ -129,6 +319,15 @@ class CycleLevelsEditor(QWidget):
         remove.clicked.connect(lambda: self.table.removeRow(self.table.currentRow()))
         remove.setEnabled(False)
         self.table.currentCellChanged.connect(lambda row, *_: remove.setEnabled(row >= 0))
+
+        def update_move_buttons(*_):
+            row, n = self.table.currentRow(), self.table.rowCount()
+            self.move_buttons[0].setEnabled(row > 0)
+            self.move_buttons[1].setEnabled(0 <= row < n - 1)
+
+        self.table.currentCellChanged.connect(update_move_buttons)
+        self.table.levelsChanged.connect(update_move_buttons)
+        update_move_buttons()
         paste = QPushButton("Paste levels")
         paste.setIcon(icon("paste", theme["muted"]))
         paste.setToolTip("Paste two spreadsheet columns (level, duration in seconds) over rows "
@@ -137,7 +336,12 @@ class CycleLevelsEditor(QWidget):
         shortcut = QShortcut(QKeySequence.StandardKey.Paste, self.table)
         shortcut.setContext(Qt.WidgetShortcut)
         shortcut.activated.connect(self.paste_levels)
-        for button in (add, remove, paste):
+        for button in (*self.move_buttons, None, add, remove, paste):
+            if button is None:
+                separator = QFrame(objectName="vsep")
+                separator.setFixedSize(1, 16)
+                actions.addWidget(separator)
+                continue
             button.setAutoDefault(False)
             button.setObjectName("cycleTool")
             button.setIconSize(QSize(14, 14))
@@ -198,15 +402,18 @@ class CycleLevelsEditor(QWidget):
         footer = QFrame(objectName="cycleFooter")
         actions = QHBoxLayout(footer)
         actions.setContentsMargins(16, 7, 16, 7)
-        self.saved = QComboBox()
-        self.saved.setAccessibleName("Saved cycling protocols")
-        self.saved.setToolTip("Load a saved cycle for editing. Save protocol writes the draft to the library.")
-        self.saved.setPlaceholderText("Load protocol…")
-        self.saved.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.saved.setMinimumContentsLength(12)
-        self.refresh_names()
-        self.saved.activated.connect(self.load_protocol)
-        actions.addWidget(self.saved, 1)
+        # The left column replaces the former "Load protocol…" box; CyclePanel places it.
+        self.saved = SavedCycleList(self.library, self.panel.theme)
+        self.saved.set_loaded(self.source_protocol.name if self.source_protocol else "")
+        self.saved.refresh(select=self.source_protocol.name if self.source_protocol else "")
+        self.saved.loadRequested.connect(self.request_load)
+        self.saved.renamed.connect(self._source_renamed)
+        self.saved.deleted.connect(self._source_deleted)
+        self.saved.libraryChanged.connect(self.panel.stored.emit)
+        for signal in (self.table.levelsChanged, self.cycles.valueChanged, self.record.toggled,
+                       trial.currentIndexChanged, end.currentIndexChanged):
+            signal.connect(self.update_source_chip)
+        self.update_source_chip()
         save = QPushButton("Save protocol…")
         save.setAutoDefault(False)
         save.clicked.connect(self.save_protocol)
@@ -224,17 +431,66 @@ class CycleLevelsEditor(QWidget):
         actions.addWidget(buttons)
         self.layout().addWidget(footer)
 
-    def refresh_names(self):
-        self.saved.clear()
-        self.saved.addItems(self.library.names(kind="cycle"))
-        self.saved.setCurrentIndex(self.saved.findText(self.source_protocol.name) if self.source_protocol else -1)
+    def draft_protocol(self):
+        """The editor's values as a cycling protocol (raises ValueError when a cell is invalid)."""
+        return cycling(self.channel_id, self.table.numeric_levels(), self.cycles.value(),
+                       record=self.record.isChecked(), trial_type=self.trial.currentData() or "",
+                       end_behavior=self.end.currentData(), end_value=self.end_value)
+
+    def is_edited(self):
+        """True when the editor differs from the saved protocol it was loaded from."""
+        if self.source_protocol is None:
+            return False
+        try:
+            draft = self.draft_protocol()
+        except (ValueError, OverflowError):
+            return True
+        return any(getattr(draft, key) != getattr(self.source_protocol, key) for key in SOURCE_FIELDS)
+
+    def has_unsaved_changes(self):
+        # A draft that was never saved, or no longer has its source, is kept nowhere else.
+        return self.source_protocol is None or self.is_edited()
+
+    def update_source_chip(self, *_):
+        chip = self.source_chip
+        if self.source_protocol is None:
+            chip.hide()
+            return
+        edited = self.is_edited()
+        name = chip.fontMetrics().elidedText(self.source_protocol.name, Qt.ElideRight, 220)
+        chip.setText(name + ("  ·  edited" if edited else ""))
+        chip.setObjectName("cycleChipEdited" if edited else "cycleChip")
+        chip.style().unpolish(chip)
+        chip.style().polish(chip)
+        chip.show()
+
+    def request_load(self, name):
+        """Load a saved protocol, asking first when that would discard unsaved changes."""
+        if self.has_unsaved_changes() and not confirm(
+                self, "Load cycling protocol",
+                f"Load “{name}”? The levels in the editor have unsaved changes. Loading this protocol replaces them.",
+                "Load and discard changes"):
+            return
+        self.load_protocol(name)
+
+    def _source_renamed(self, old, new):
+        if self.source_protocol is not None and self.source_protocol.name == old:
+            source = self.source_protocol.copy()
+            source.name = new
+            self.source_protocol = source
+            self.update_source_chip()
+
+    def _source_deleted(self, name):
+        # The levels stay in the editor; they simply no longer come from a saved protocol.
+        if self.source_protocol is not None and self.source_protocol.name == name:
+            self.source_protocol = None
+            self.update_source_chip()
 
     def _show_end_value(self, unit):
         i = self.end.findData("defined")
         self.end.setItemText(i, f"Return to {self.end_value:g} {unit}".strip() + " (defined)")
 
-    def load_protocol(self, index):
-        name = self.saved.itemText(index)
+    def load_protocol(self, name):
         try:
             protocol = self.library.load(name)
             if protocol.name != name:
@@ -245,7 +501,7 @@ class CycleLevelsEditor(QWidget):
             if self.panel.channel.findData(protocol.output_channel) < 0:
                 raise ValueError(f"Output channel '{protocol.output_channel}' is unavailable in this hardware profile.")
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            self.refresh_names()
+            self.saved.refresh()
             QMessageBox.warning(self, "Load cycling protocol", str(exc))
             return
         self.source_protocol = protocol
@@ -265,6 +521,9 @@ class CycleLevelsEditor(QWidget):
         self.table.setCurrentCell(0, 0)
         self.table.scrollToTop()
         self.error.hide()
+        self.saved.set_loaded(name)
+        self.saved.refresh(select=name)
+        self.update_source_chip()
 
     def save_protocol(self):
         if not self.valid():
@@ -274,12 +533,13 @@ class CycleLevelsEditor(QWidget):
         name = name.strip()
         if not ok or not name:
             return
-        protocol = cycling(self.channel_id, self.table.numeric_levels(), self.cycles.value(),
-                           record=self.record.isChecked(), trial_type=self.trial.currentData() or "",
-                           end_behavior=self.end.currentData(), end_value=self.end_value)
+        protocol = self.draft_protocol()
         protocol.name = name
         try:
             replace = self.library.exists(name)
+            problem = "" if replace else self.library.name_problem(name)
+            if problem:
+                raise ValueError(problem)
             if replace:
                 old = self.library.load(name)
                 if old.kind != "cycle":
@@ -293,7 +553,8 @@ class CycleLevelsEditor(QWidget):
             QMessageBox.warning(self, "Save cycling protocol", str(exc))
             return
         self.source_protocol = protocol
-        self.refresh_names()
+        self.saved.add_saved(name)
+        self.update_source_chip()
         self.panel.stored.emit(name)
 
     def paste_levels(self):

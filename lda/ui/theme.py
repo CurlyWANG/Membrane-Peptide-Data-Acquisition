@@ -256,6 +256,12 @@ QTableWidget#cycleSequence QHeaderView::section:horizontal {{ padding: 4px 14px;
 QTableWidget#cycleSequence QHeaderView::section:vertical {{ padding: 0 3px; background: {c['surface_alt']};
     color: {c['muted']}; border: none; border-right: 1px solid {c['border']}; }}
 QTableWidget#cycleSequence QTableCornerButton::section {{ background: {c['header']}; border: 1px solid {c['border']}; }}
+QFrame#cycleSide {{ background: {c['surface_alt']}; border: none; border-right: 1px solid {c['border']}; }}
+QListWidget#cycleSaved {{ border: none; background: transparent; outline: none; }}
+QFrame#cycleStrip {{ border-top: 1px solid {c['border']}; background: transparent; }}
+QLabel#cycleChip {{ background: {c['accent_soft']}; color: {c['accent']}; border-radius: 9px; padding: 2px 9px; font-weight: 600; }}
+QLabel#cycleChipEdited {{ background: {c['armed_soft']}; color: {c['armed']}; border-radius: 9px; padding: 2px 9px; font-weight: 600; }}
+QDialog#cycleOptions QPushButton#cycleSmall {{ padding: 3px 10px; }}
 QFrame#cycleFooter {{ background: {c['surface_alt']}; border-top: 1px solid {c['border']}; }}
 QHeaderView::section {{ background: {c['surface_alt']}; color: {c['muted']}; border: none; border-bottom: 1px solid {c['border']};
     padding: 4px 6px; }}
@@ -422,6 +428,20 @@ def icon(kind: str, color: str, size: int = 16) -> QIcon:
         p.drawEllipse(QRectF(s * 0.3, s * 0.3, s * 0.4, s * 0.4))
     elif kind == "check":
         poly([(0.2, 0.52), (0.42, 0.74), (0.82, 0.28)], fill=False)
+    elif kind in ("up", "down"):
+        tip, tail = (.24, .78) if kind == "up" else (.76, .22)
+        wing = tip + (.26 if kind == "up" else -.26)
+        poly([(.5, tail), (.5, tip)], fill=False)
+        poly([(.26, wing), (.5, tip), (.74, wing)], fill=False)
+    elif kind == "copy":
+        p.drawRoundedRect(QRectF(s * .34, s * .34, s * .50, s * .52), 1.5, 1.5)
+        poly([(.24, .66), (.16, .66), (.16, .14), (.66, .14), (.66, .24)], fill=False)
+    elif kind == "trash":
+        poly([(.16, .28), (.84, .28)], fill=False)
+        poly([(.38, .28), (.40, .14), (.60, .14), (.62, .28)], fill=False)
+        poly([(.25, .28), (.30, .88), (.70, .88), (.75, .28)], fill=False)
+        poly([(.42, .44), (.43, .72)], fill=False)
+        poly([(.58, .44), (.57, .72)], fill=False)
     p.end()
     pm.setDevicePixelRatio(sc)
     return QIcon(pm)

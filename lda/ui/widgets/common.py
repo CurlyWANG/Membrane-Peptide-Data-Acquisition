@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QEasingCurve, QEvent, QRect, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRect, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette
 from PySide6.QtWidgets import (QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox, QStackedWidget,
                                QWidget)
@@ -227,6 +227,18 @@ class OutputValueLabel(QLabel):
 
     def minimumSizeHint(self):
         return self.sizeHint()
+
+
+def draw_grip(painter, x, cy, color):
+    """Six-dot drag handle (2 columns x 3 rows) centred vertically on cy."""
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(color))
+    for dx in (0, 4.5):
+        for dy in (-4.5, 0, 4.5):
+            painter.drawEllipse(QPointF(x + dx, cy + dy), 1.15, 1.15)
+    painter.restore()
 
 
 def fmt_value(v, unit: str = "", digits: int = 4) -> str:
