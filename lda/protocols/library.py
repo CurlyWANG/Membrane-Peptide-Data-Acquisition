@@ -9,10 +9,23 @@ from pathlib import Path
 
 from .models import Protocol
 
+# User order of the cycling protocols in the Voltage Cycling options window: one protocol id per
+# line. Not a .json file, so older LDA versions (which read every *.json here as a protocol and
+# use "any *.json" to decide whether the library is empty) never see it.
+CYCLE_ORDER_FILE = "cycle-order.txt"
+MAX_NAME_LENGTH = 60
+# Windows refuses these as file names, with or without an extension.
+_RESERVED_STEMS = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
 
 def _slug(name: str) -> str:
     s = re.sub(r"[^\w\-. ]+", "_", name, flags=re.UNICODE).strip() or "protocol"
     return s[:80]
+
+
+def _protocol_id(data: dict) -> str:
+    value = data.get("id")
+    return value if isinstance(value, str) else ""
 
 
 class ProtocolLibrary:
@@ -39,6 +52,79 @@ class ProtocolLibrary:
         items = [(not d.get("favorite", False), n.lower(), n) for n, (_p, d) in self._index().items()
                  if kind is None or d.get("kind") == kind]
         return [n for _, _, n in sorted(items)]
+
+    def cycle_order(self) -> list[tuple[str, dict]]:
+        """kind=cycle protocols as (name, raw data) in the order of CYCLE_ORDER_FILE.
+
+        Protocols the file does not list follow in names() order; ids no longer in the library are
+        ignored. Several protocols can share an id (an imported copy keeps it): the k-th line with
+        that id places the k-th of them in names() order, so their relative order is always names()
+        order. A missing or unreadable file gives plain names() order.
+        """
+        index = self._index()
+        # Same order as names(kind="cycle"), but a file whose name is not text is left out
+        # instead of breaking the whole list.
+        names = [n for _, _, n in sorted((not d.get("favorite", False), n.lower(), n) for n, (_p, d) in index.items()
+                                         if isinstance(n, str) and d.get("kind") == "cycle")]
+        pending: dict[str, list[str]] = {}
+        for name in names:
+            pending.setdefault(_protocol_id(index[name][1]), []).append(name)
+        ordered = []
+        for line in self._read_cycle_order():
+            group = pending.get(line)
+            if line and group:
+                ordered.append(group.pop(0))
+        placed = set(ordered)
+        ordered += [n for n in names if n not in placed]
+        return [(n, index[n][1]) for n in ordered]
+
+    def _read_cycle_order(self) -> list[str]:
+        try:
+            text = (self.folder / CYCLE_ORDER_FILE).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return []
+        return [line.strip() for line in text.splitlines()]
+
+    def save_cycle_order(self, names: list[str]) -> None:
+        """Write the cycling-protocol order (names in display order) as protocol ids."""
+        index = self._index()
+        ids = [_protocol_id(index[n][1]) for n in names if n in index]
+        path = self.folder / CYCLE_ORDER_FILE
+        tmp = path.with_name(CYCLE_ORDER_FILE + ".tmp")
+        tmp.write_text("".join(f"{i}\n" for i in ids if i), encoding="utf-8")
+        tmp.replace(path)
+
+    def name_problem(self, name: str, current: str | None = None) -> str:
+        """Why `name` cannot be used for a new or renamed protocol ("" if it can).
+
+        `current` is the protocol being renamed; it does not count as a clash with itself.
+        Names are compared without case against every protocol kind, and two names that map to
+        the same file name are refused, because one file holds one protocol.
+        """
+        if not name.strip():
+            return "Enter a name."
+        if name != name.strip():
+            return "Remove the spaces at the start or end of the name."
+        if len(name) > MAX_NAME_LENGTH:
+            return f"Use at most {MAX_NAME_LENGTH} characters."
+        if current is not None and name != current and name.casefold() == str(current).casefold():
+            # On Windows and macOS the new file name is the old file: refuse instead of guessing.
+            return "Changing only the letter case is not supported. Choose a different name."
+        index = self._index()
+        own = index.get(current)
+        for other, (path, _data) in index.items():
+            if other == current:
+                continue
+            if str(other).casefold() == name.casefold():
+                return f"A protocol named “{other}” already exists."
+        slug = _slug(name)
+        if slug.split(".")[0].strip().upper() in _RESERVED_STEMS:
+            return "This name cannot be used. Choose a different name."
+        target = f"{slug}.json".casefold()
+        for path in self.folder.glob("*.json"):
+            if path.name.casefold() == target and not (own and path == own[0] and name == current):
+                return "This name cannot be used. Choose a different name."
+        return ""
 
     def favorites(self) -> set[str]:
         return {n for n, (_p, d) in self._index().items() if d.get("favorite")}

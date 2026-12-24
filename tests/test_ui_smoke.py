@@ -440,7 +440,7 @@ def test_named_cycling_protocol_survives_restart(tmp_path, monkeypatch):
         editor.record.setChecked(False)
         save = next(b for b in editor.findChildren(QPushButton) if b.text() == "Save protocol…")
         save.click()
-        assert editor.saved.currentText() == name
+        assert editor.saved.current_name() == name and editor.saved.names() == [name]
         original = editor.library.load(name)
         assert original.trial_type == ""  # Follow the session's trial type when run.
         editor.table.item(0, 0).setText("-150")
@@ -476,12 +476,16 @@ def test_named_cycling_protocol_survives_restart(tmp_path, monkeypatch):
         initial = panel.state()
 
         def recall(dialog, editor):
-            assert editor.saved.findText("Not a cycle") == -1
-            for protocol_name in ("Builder cycle", name):
-                i = editor.saved.findText(protocol_name)
-                editor.saved.setCurrentIndex(i)
-                editor.saved.activated.emit(i)
+            assert editor.saved.names() == [name, "Builder cycle"]  # saved here first, Builder file after
+            editor.saved.list.setCurrentRow(1)
+            assert not editor.saved.load_b.isEnabled()  # listed, greyed out, cannot be loaded
+            editor.load_protocol("Builder cycle")
             assert len(messages) == 1 and "Builder" in messages[0]
+            # The draft has no saved source, so loading asks before replacing it.
+            monkeypatch.setattr(QMessageBox, "exec", lambda box: next(
+                b for b in box.buttons() if b.text() == "Load and discard changes").click())
+            editor.saved.list.setCurrentRow(0)
+            editor.saved.load_b.click()
             assert editor.cycles.value() == 7 and not editor.record.isChecked()
             assert editor.table.numeric_levels() == [(-150.0, pairs[0][1]), *pairs[1:]]
             assert panel.state() == initial
