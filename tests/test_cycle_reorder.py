@@ -115,7 +115,7 @@ def test_name_problems(library):
     assert problem("CON") and problem("nul.txt")                  # Windows device names
     library.save(cycle("a/b", [(1, 1)]))
     assert "cannot be used" in problem("a:b")                     # same file name a_b.json
-    assert "cannot be used" in problem("Alpha", current="alpha")  # case-only rename: same file
+    assert "letter case" in problem("Alpha", current="alpha")  # case-only rename: same file
 
 
 # ---- Qt ----------------------------------------------------------------------
@@ -144,12 +144,15 @@ def options(tmp_path, monkeypatch, qapp):
     stored = []
     panel.stored.connect(stored.append)
 
-    def open_(interact):
+    def open_(interact, settle=True):
+        # settle=False returns straight after the dialog closes, as QDialog.exec does: events
+        # queued while closing are not processed before the panel applies the result.
         def run(dialog):
             dialog.show()
             qapp.processEvents()
             interact(dialog, dialog.findChild(CycleLevelsEditor))
-            qapp.processEvents()
+            if settle:
+                qapp.processEvents()
             return dialog.result()
         monkeypatch.setattr(QDialog, "exec", run)
         panel.options()
@@ -568,3 +571,308 @@ def test_running_cycle_is_a_snapshot(options, monkeypatch, ui_sim_clock, qapp):
     assert len(written) == len(expected)
     assert np.allclose(written, expected, atol=1e-6)
     ws.arm_output(False)
+
+
+# ---- review round (alpha.20 fixes) -----------------------------------------
+def settle(qapp, rounds=5):
+    for _ in range(rounds):
+        qapp.processEvents()
+
+
+def load_into_panel(options, monkeypatch, name):
+    """Load a saved protocol in the options window and press OK, so the card refers to it."""
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    def interact(dialog, editor):
+        answer(monkeypatch, "Load and discard changes")
+        editor.request_load(name)
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+    options.open(interact)
+    assert options.panel.source_protocol.name == name
+
+
+@pytest.mark.parametrize("focus", ["list", "cycles"])
+def test_escape_during_header_drag_only_cancels_drag(options, qapp, focus):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    options.ws.library.save(cycle("Kept", [(1, 1)]))
+    seen = {}
+
+    def interact(dialog, editor):
+        table = editor.table
+        table.set_levels(ROWS)
+        dialog.activateWindow()
+        (editor.saved.list if focus == "list" else editor.cycles).setFocus()
+        settle(qapp)
+        header = table.verticalHeader()
+        drag(header, 0, header_point(header, 4, 0.9), release=False)
+        assert header.drag_row == 0
+        QTest.keyClick(dialog.focusWidget() or dialog, Qt.Key_Escape)
+        seen["visible"] = dialog.isVisible()
+        seen["drag"] = header.drag_row
+        release(header, header_point(header, 4, 0.9))
+        seen["levels"] = table.levels()
+        dialog.reject()
+
+    options.open(interact)
+    assert seen == {"visible": True, "drag": None, "levels": ROWS}
+
+
+def test_open_rename_is_applied_by_ok(options, monkeypatch, qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialogButtonBox
+    lib = options.ws.library
+    lib.save(cycle("Old", [(5, 1)]))
+    load_into_panel(options, monkeypatch, "Old")
+
+    def interact(dialog, editor):
+        saved = editor.saved
+        saved.list.setCurrentRow(0)
+        QTest.keyClick(saved.list, Qt.Key_F2)
+        saved.list.indexWidget(saved.list.currentIndex()).setText("New")
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()  # no Enter
+
+    options.open(interact, settle=False)
+    assert lib.names() == ["New"] and options.panel.source_protocol.name == "New"
+
+
+def test_refused_open_rename_keeps_window_open(options, monkeypatch, qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialogButtonBox
+    lib = options.ws.library
+    lib.save(cycle("Old", [(5, 1)]))
+    lib.save(cycle("Other", [(6, 1)]))
+    seen = {}
+
+    def interact(dialog, editor):
+        saved = editor.saved
+        saved.list.setCurrentRow(0)
+        QTest.keyClick(saved.list, Qt.Key_F2)
+        saved.list.indexWidget(saved.list.currentIndex()).setText("other")
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        settle(qapp)
+        seen["visible"] = dialog.isVisible()
+        seen["error"] = saved.error.text()
+        seen["editor"] = saved.list.indexWidget(saved.list.currentIndex()).text()
+        dialog.reject()
+
+    options.open(interact)
+    assert seen["visible"] and "already exists" in seen["error"] and seen["editor"] == "other"
+    assert sorted(lib.names()) == ["Old", "Other"]
+
+
+def test_rename_commits_when_focus_leaves(options, qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    lib = options.ws.library
+    lib.save(cycle("Old", [(5, 1)]))
+    seen = {}
+
+    def interact(dialog, editor):
+        saved = editor.saved
+        dialog.activateWindow()
+        QTest.qWaitForWindowActive(dialog)
+        saved.list.setCurrentRow(0)
+        saved.list.setFocus()
+        QTest.keyClick(saved.list, Qt.Key_F2)
+        entry = saved.list.indexWidget(saved.list.currentIndex())
+        entry.setFocus()
+        entry.setText("Moved focus")
+        editor.cycles.setFocus()
+        settle(qapp)
+        seen["names"] = saved.names()
+        dialog.reject()
+
+    options.open(interact)
+    assert seen["names"] == ["Moved focus"] and lib.names() == ["Moved focus"]
+
+
+@pytest.mark.parametrize("action", ["rename", "delete"])
+def test_library_change_then_cancel_updates_card_source(options, monkeypatch, qapp, action):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    lib = options.ws.library
+    lib.save(cycle("Source", [(5, 1), (7, 2)], 3))
+    load_into_panel(options, monkeypatch, "Source")
+    panel = options.panel
+
+    def interact(dialog, editor):
+        saved = editor.saved
+        saved.list.setCurrentRow(0)
+        if action == "rename":
+            QTest.keyClick(saved.list, Qt.Key_F2)
+            entry = saved.list.indexWidget(saved.list.currentIndex())
+            entry.setText("Renamed")
+            QTest.keyClick(entry, Qt.Key_Return)
+            settle(qapp)
+        else:
+            answer(monkeypatch, "Delete")
+            saved.delete_selected()
+        dialog.reject()
+
+    options.open(interact)
+    if action == "rename":
+        assert panel.source_protocol.name == "Renamed" and panel.build().name == "Renamed"
+    else:
+        assert panel.source_protocol is None and panel.table.numeric_levels() == [(5, 1), (7, 2)]
+
+    def reopen(dialog, editor):
+        assert (editor.source_protocol.name if editor.source_protocol else None) == \
+            ("Renamed" if action == "rename" else None)
+        dialog.reject()
+    options.open(reopen)
+
+
+def test_delete_finishes_when_order_write_fails(options, monkeypatch, qapp):
+    lib = options.ws.library
+    lib.save(cycle("Gone", [(5, 1)]))
+    lib.save(cycle("Stay", [(6, 1)]))
+    load_into_panel(options, monkeypatch, "Gone")
+    deleted = []
+
+    def interact(dialog, editor):
+        saved = editor.saved
+        saved.deleted.connect(deleted.append)
+        saved.list.setCurrentRow(0)
+        answer(monkeypatch, "Delete")
+        with monkeypatch.context() as patch:
+            patch.setattr(type(lib), "save_cycle_order",
+                          lambda *_: (_ for _ in ()).throw(PermissionError(13, "Permission denied", "/x/y.tmp")))
+            saved.delete_selected()
+        assert saved.error.text() == "Could not update the protocol library: Permission denied"
+        assert saved.names() == ["Stay"] and saved.loaded_name == ""
+        assert editor.source_protocol is None and not editor.source_chip.isVisible()
+        dialog.reject()
+
+    options.open(interact)
+    assert deleted == ["Gone"] and options.stored[-1] == "" and options.panel.source_protocol is None
+    assert lib.names() == ["Stay"]
+
+
+def test_list_drop_event_end_to_end(options, monkeypatch, qapp):
+    """A QDropEvent sent to the list view goes through dropEvent, drop_gap and drop_at."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QDropEvent
+    lib = options.ws.library
+    for name in ("A", "B", "C", "D"):
+        lib.save(cycle(name, [(1, 1)]))
+
+    def interact(dialog, editor):
+        view = editor.saved.list
+        monkeypatch.setattr(QDropEvent, "source", lambda event: view)
+
+        def drop(row, target_row, frac):
+            view.setCurrentRow(row)
+            rect = view.visualItemRect(view.item(target_row))
+            point = QPointF(rect.center().x(), rect.top() + rect.height() * frac)
+            mime = view.mimeData([view.item(row)])
+            event = QDropEvent(point, Qt.CopyAction | Qt.MoveAction, mime, Qt.LeftButton, Qt.NoModifier)
+            # QApplication only delivers Drop to the target of a live drag, so call the handler directly.
+            view.dropEvent(event)
+            settle(qapp)
+            return event
+
+        drop(3, 0, 0.2)                                 # last to first
+        assert editor.saved.names() == ["D", "A", "B", "C"] and editor.saved.current_name() == "D"
+        event = drop(0, 3, 0.8)                         # first to last
+        assert editor.saved.names() == ["A", "B", "C", "D"] and event.dropAction() == Qt.CopyAction
+        drop(1, 1, 0.8)                                 # in place
+        drop(1, 2, 0.2)                                 # just below itself: in place
+        assert editor.saved.names() == ["A", "B", "C", "D"] and view.count() == 4
+        dialog.reject()
+
+    options.open(interact)
+    assert [n for n, _ in ProtocolLibrary(lib.folder).cycle_order()] == ["A", "B", "C", "D"]
+
+
+def test_moves_that_cannot_be_kept_are_explained(options, tmp_path, qapp):
+    lib = options.ws.library
+    lib.save(cycle("Mine", [(1, 1)]))
+    lib.save(cycle("Zed", [(2, 1)]))
+    lib.export_file("Mine", tmp_path / "mine.json")
+    twin = lib.import_file(tmp_path / "mine.json")
+    no_id = cycle("Hand made", [(3, 1)]).to_dict()
+    no_id.pop("id")
+    (lib.folder / "hand.json").write_text(json.dumps(no_id), encoding="utf-8")
+
+    def interact(dialog, editor):
+        saved = editor.saved
+        assert saved.names() == ["Hand made", "Mine", twin, "Zed"]   # no order file yet: by name
+        saved.list.setCurrentRow(2)
+        assert saved.tools["up"].isEnabled()
+        saved.run_action("up")
+        # Once an order file exists the file without an ID goes last; the twins keep their relative order.
+        assert saved.names() == ["Mine", twin, "Zed", "Hand made"]
+        assert saved.error.text() == (
+            "This protocol shares its ID with “Mine” (likely an imported copy), so their "
+            "order cannot be changed. Duplicate it to get a separate copy.")
+        saved.list.setCurrentRow(2)
+        saved.run_action("up")                          # an ordinary move still works and clears the note
+        assert saved.names() == ["Mine", "Zed", twin, "Hand made"] and not saved.error.isVisible()
+        saved.list.setCurrentRow(3)
+        assert saved.tools["up"].isEnabled()
+        saved.run_action("up")
+        assert saved.names()[-1] == "Hand made"
+        assert saved.error.text() == ("This protocol file has no ID, so its position cannot be saved. "
+                                      "Duplicate it to get a copy that can be moved.")
+        saved.list.setCurrentRow(2)
+        saved.run_action("down")                        # past the file without an ID: blocked by that file
+        assert saved.names() == ["Mine", "Zed", twin, "Hand made"]
+        assert saved.error.text() == ("“Hand made” has no ID, so its position cannot be saved. "
+                                      "Duplicate it to get a copy that can be moved.")
+        dialog.reject()
+
+    options.open(interact)
+    assert lib.load(twin).id == lib.load("Mine").id and "id" not in json.loads(
+        (lib.folder / "hand.json").read_text(encoding="utf-8"))
+
+
+def test_escape_after_refused_rename_clears_message(options, qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    lib = options.ws.library
+    lib.save(cycle("One", [(1, 1)]))
+    lib.save(cycle("Two", [(2, 1)]))
+    seen = {}
+
+    def interact(dialog, editor):
+        saved = editor.saved
+        saved.list.setCurrentRow(0)
+        QTest.keyClick(saved.list, Qt.Key_F2)
+        entry = saved.list.indexWidget(saved.list.currentIndex())
+        entry.setText("TWO")
+        QTest.keyClick(entry, Qt.Key_Return)
+        settle(qapp)
+        assert saved.error.isVisible()
+        QTest.keyClick(saved.list.indexWidget(saved.list.currentIndex()), Qt.Key_Escape)
+        settle(qapp)
+        seen["error"] = (saved.error.isVisible(), saved.error.text())
+        seen["editing"] = saved.list.indexWidget(saved.list.currentIndex())
+        dialog.reject()
+
+    options.open(interact)
+    assert seen == {"error": (False, ""), "editing": None} and lib.names() == ["One", "Two"]
+
+
+def test_case_only_rename_says_why(library):
+    assert library.name_problem("ALPHA", current="alpha") == (
+        "Changing only the letter case is not supported. Choose a different name.")
+    assert "already exists" in library.name_problem("ALPHA", current="Bravo")
+
+
+def test_save_failure_message_matches_list_format(options, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: warnings.append(text))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Fresh", True))
+    monkeypatch.setattr(type(options.ws.library), "save", lambda *a, **k: (_ for _ in ()).throw(
+        PermissionError(13, "Permission denied", "/private/lib/Fresh.json.tmp")))
+
+    def interact(dialog, editor):
+        editor.save_protocol()
+        dialog.reject()
+
+    options.open(interact)
+    assert warnings == ["Could not update the protocol library: Permission denied"]

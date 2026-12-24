@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QApplic
 from ...protocols.models import cycle_sequence, cycling
 from ..theme import icon
 from .common import draw_grip, ispin, mini_plot
-from .cycle_saved import SavedCycleList, confirm
+from .cycle_saved import SavedCycleList, confirm, file_problem
 
 # Fields that decide whether the editor still matches the protocol it was loaded from
 # (the same ones CyclePanel.build compares).
@@ -66,6 +66,9 @@ class LevelGripHeader(QHeaderView):
             if self.press is None or abs(y - self.press[1]) < QApplication.startDragDistance():
                 return super().mouseMoveEvent(event) if self.press is None else None
             self.table.commit_edit()
+            # The header takes no focus; give it to the table so Esc cancels this drag
+            # instead of reaching the dialog and closing the window.
+            self.table.setFocus(Qt.MouseFocusReason)
             self.drag_row = self.press[0]
             self.setCursor(Qt.ClosedHandCursor)
         bar = self.table.verticalScrollBar()
@@ -238,6 +241,17 @@ class CycleLevelsTable(QTableWidget):
                 raise ValueError(f"Row {row}: enter a finite level and a finite duration of 0 s or more.")
             levels.append((level, duration))
         return levels
+
+
+def follow_library(source, old, new):
+    """The source protocol after the library renamed `old` to `new` (new=None: deleted)."""
+    if source is None or source.name != old:
+        return source
+    if new is None:
+        return None
+    source = source.copy()
+    source.name = new
+    return source
 
 
 class CycleLevelsEditor(QWidget):
@@ -474,17 +488,13 @@ class CycleLevelsEditor(QWidget):
         self.load_protocol(name)
 
     def _source_renamed(self, old, new):
-        if self.source_protocol is not None and self.source_protocol.name == old:
-            source = self.source_protocol.copy()
-            source.name = new
-            self.source_protocol = source
-            self.update_source_chip()
+        self.source_protocol = follow_library(self.source_protocol, old, new)
+        self.update_source_chip()
 
     def _source_deleted(self, name):
         # The levels stay in the editor; they simply no longer come from a saved protocol.
-        if self.source_protocol is not None and self.source_protocol.name == name:
-            self.source_protocol = None
-            self.update_source_chip()
+        self.source_protocol = follow_library(self.source_protocol, name, None)
+        self.update_source_chip()
 
     def _show_end_value(self, unit):
         i = self.end.findData("defined")
@@ -550,7 +560,8 @@ class CycleLevelsEditor(QWidget):
                 protocol.id, protocol.favorite, protocol.notes = old.id, old.favorite, old.notes
             self.library.save(protocol, overwrite=replace)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Save cycling protocol", str(exc))
+            message = file_problem(exc) if isinstance(exc, OSError) else str(exc)
+            QMessageBox.warning(self, "Save cycling protocol", message)
             return
         self.source_protocol = protocol
         self.saved.add_saved(name)

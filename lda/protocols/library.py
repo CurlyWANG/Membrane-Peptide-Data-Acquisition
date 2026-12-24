@@ -107,6 +107,9 @@ class ProtocolLibrary:
             return "Remove the spaces at the start or end of the name."
         if len(name) > MAX_NAME_LENGTH:
             return f"Use at most {MAX_NAME_LENGTH} characters."
+        if current is not None and name != current and name.casefold() == str(current).casefold():
+            # On Windows and macOS the new file name is the old file: refuse instead of guessing.
+            return "Changing only the letter case is not supported. Choose a different name."
         index = self._index()
         own = index.get(current)
         for other, (path, _data) in index.items():

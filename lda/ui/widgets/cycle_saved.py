@@ -6,15 +6,16 @@ library at once through ProtocolLibrary; the window's Cancel does not undo it, a
 """
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter
-from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QPushButton, QStyle, QStyledItemDelegate, QToolButton,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QStyle, QStyledItemDelegate,
+                               QToolButton, QVBoxLayout)
 
 from ...protocols.models import Protocol, cycle_sequence
 from ..theme import icon
 from .common import draw_grip
 
 ROLE_NAME, ROLE_META, ROLE_LOADED, ROLE_BROKEN = Qt.UserRole + 1, Qt.UserRole + 2, Qt.UserRole + 3, Qt.UserRole + 4
+ROLE_ID = Qt.UserRole + 5  # protocol id in the file ("" when missing)
 LOAD_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
 
 
@@ -110,6 +111,7 @@ class SavedCycleListView(QListWidget):
     """
     keyAction = Signal(str)
     dropRequested = Signal(int, int)
+    editCancelled = Signal()
 
     KEYS = {(Qt.NoModifier, Qt.Key_Return): "load", (Qt.NoModifier, Qt.Key_Enter): "load",
             (Qt.KeypadModifier, Qt.Key_Enter): "load", (Qt.NoModifier, Qt.Key_F2): "rename",
@@ -123,6 +125,11 @@ class SavedCycleListView(QListWidget):
             self.keyAction.emit(action)
             return
         super().keyPressEvent(event)
+
+    def closeEditor(self, editor, hint):
+        super().closeEditor(editor, hint)
+        if hint == QAbstractItemDelegate.RevertModelCache:  # Esc in the name editor
+            self.editCancelled.emit()
 
     def drop_gap(self, pos):
         """Insert-before position 0..count for a drop at pos (viewport coordinates)."""
@@ -154,6 +161,7 @@ class SavedCycleList(QFrame):
         super().__init__(parent, objectName="cycleSide")
         self.library, self.theme = library, theme
         self.loaded_name = ""
+        self.pending_rename = None  # (old, new) committed by the name editor, not yet applied
         self.setFixedWidth(236)
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -169,7 +177,7 @@ class SavedCycleList(QFrame):
         self.list = SavedCycleListView(objectName="cycleSaved")
         self.list.setAccessibleName("Saved cycling protocols")
         self.delegate = SavedCycleDelegate(theme, self.list)
-        self.delegate.renameRequested.connect(self.rename_to, Qt.QueuedConnection)
+        self.delegate.renameRequested.connect(self.queue_rename)
         self.list.setItemDelegate(self.delegate)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -180,6 +188,7 @@ class SavedCycleList(QFrame):
         self.list.itemDoubleClicked.connect(lambda *_: self.load_selected())
         self.list.currentRowChanged.connect(lambda *_: self.update_tools())
         self.list.keyAction.connect(self.run_action)
+        self.list.editCancelled.connect(lambda: self.show_error(""))
         col.addWidget(self.list, 1)
         self.empty = QLabel("No saved cycles yet. Use Save protocol… to keep the current levels.",
                             objectName="muted")
@@ -245,6 +254,7 @@ class SavedCycleList(QFrame):
             item.setData(ROLE_NAME, name)
             item.setData(ROLE_META, meta)
             item.setData(ROLE_BROKEN, bool(problem))
+            item.setData(ROLE_ID, data.get("id") if isinstance(data.get("id"), str) else "")
             item.setData(ROLE_LOADED, name == self.loaded_name)
             item.setToolTip(problem or name)
             item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
@@ -306,11 +316,36 @@ class SavedCycleList(QFrame):
         if editor is not None and text:
             editor.setText(text)
 
+    def queue_rename(self, old, new):
+        """The name editor was committed (Enter, or focus moved elsewhere).
+
+        The rename runs on the next event-loop turn, after the view has closed the editor,
+        because it rebuilds the list. finish_rename() applies it at once when the window closes.
+        """
+        self.pending_rename = (old, new)
+        QTimer.singleShot(0, self.apply_pending_rename)
+
+    def apply_pending_rename(self):
+        pending, self.pending_rename = self.pending_rename, None
+        return self.rename_to(*pending) if pending else True
+
+    def finish_rename(self):
+        """Commit a name that is still being typed and apply any rename that is waiting.
+
+        Called before OK or Cancel closes the window, so the card sees the library as it is.
+        Returns False when the name was refused (the reason is shown and the editor reopens).
+        """
+        editor = self.list.indexWidget(self.list.currentIndex())
+        if self.list.state() == QAbstractItemView.EditingState and editor is not None:
+            self.list.commitData(editor)
+            self.list.closeEditor(editor, QAbstractItemDelegate.NoHint)
+        return self.apply_pending_rename()
+
     def rename_to(self, old, new):
-        """Called when the in-place editor is committed (Enter or focus change)."""
+        """Rename in the library. Returns False when the name is refused."""
         if new == old:
             self.show_error("")
-            return
+            return True
         problem = self.library.name_problem(new, current=old)
         if not problem:
             try:
@@ -323,13 +358,14 @@ class SavedCycleList(QFrame):
             self.show_error(problem)
             if item is not None:  # keep the editor open on the refused name
                 QTimer.singleShot(0, lambda: self.list.isVisible() and self.start_rename(item, new))
-            return
+            return False
         self.show_error("")
         if self.loaded_name == old:
             self.loaded_name = new
         self.refresh(select=new)
         self.renamed.emit(old, new)
         self.libraryChanged.emit(new)
+        return True
 
     def duplicate_selected(self):
         name = self.current_name()
@@ -339,7 +375,7 @@ class SavedCycleList(QFrame):
             order.insert(order.index(name) + 1, copy)
             self.library.save_cycle_order(order)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            self.show_error(_file_problem(exc))
+            self.show_error(file_problem(exc))
             self.refresh()
             return
         self.show_error("")
@@ -356,12 +392,17 @@ class SavedCycleList(QFrame):
         order.remove(name)
         try:
             self.library.delete(name)
-            self.library.save_cycle_order(order)
         except OSError as exc:
-            self.show_error(_file_problem(exc))
+            self.show_error(file_problem(exc))
             self.refresh()
             return
-        self.show_error("")
+        # The protocol is gone: the order file only affects the list, so a failure there is
+        # reported but the rest of the deletion still happens.
+        try:
+            self.library.save_cycle_order(order)
+            self.show_error("")
+        except OSError as exc:
+            self.show_error(file_problem(exc))
         following = order[min(row, len(order) - 1)] if order else ""
         self.refresh(select=following)
         if self.loaded_name == name:
@@ -390,10 +431,33 @@ class SavedCycleList(QFrame):
     def write_order(self, order, select):
         try:
             self.library.save_cycle_order(order)
-            self.show_error("")
         except OSError as exc:
-            self.show_error(_file_problem(exc))
+            self.show_error(file_problem(exc))
+            self.refresh(select=select)
+            return
         self.refresh(select=select)
+        # The order file stores protocol IDs, so two protocols with the same ID (an exported
+        # file imported again) keep their relative order, and a file without an ID stays last.
+        self.show_error("" if self.names() == order else self.unkept_move_reason(select, order))
+
+    def unkept_move_reason(self, name, wanted):
+        """Why moving `name` to give the order `wanted` did not stick (the list now shows the kept order)."""
+        shown = self.names()
+        ids = {self.list.item(i).data(ROLE_NAME): self.list.item(i).data(ROLE_ID) for i in range(self.list.count())}
+        pid = ids.get(name, "")
+        if not pid:
+            return ("This protocol file has no ID, so its position cannot be saved. "
+                    "Duplicate it to get a copy that can be moved.")
+        for twin, other in ids.items():
+            swapped = (wanted.index(name) < wanted.index(twin)) != (shown.index(name) < shown.index(twin))
+            if other == pid and twin != name and swapped:
+                return (f"This protocol shares its ID with “{twin}” (likely an imported copy), so their order "
+                        "cannot be changed. Duplicate it to get a separate copy.")
+        blocker = next((n for n, other in ids.items() if not other), None)
+        if blocker is not None:
+            return (f"“{blocker}” has no ID, so its position cannot be saved. "
+                    "Duplicate it to get a copy that can be moved.")
+        return "The new order could not be kept."
 
     def add_saved(self, name):
         """A protocol was saved from the editor: a new name goes to the end of the list."""
@@ -402,7 +466,7 @@ class SavedCycleList(QFrame):
             try:
                 self.library.save_cycle_order([*order, name])
             except OSError as exc:
-                self.show_error(_file_problem(exc))
+                self.show_error(file_problem(exc))
         self.loaded_name = name
         self.refresh(select=name)
 
@@ -411,5 +475,6 @@ def _reason(exc):
     return (exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)) or type(exc).__name__
 
 
-def _file_problem(exc):
+def file_problem(exc):
+    """Short message for a failed library write, without the full path of the file."""
     return f"Could not update the protocol library: {_reason(exc)}"

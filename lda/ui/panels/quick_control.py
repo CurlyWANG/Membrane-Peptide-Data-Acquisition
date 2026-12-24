@@ -20,7 +20,7 @@ from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, cycling, function
 from ...protocols.waveform_generator import render_segment, segment_samples
 from ..theme import icon, shape_icon
 from ..widgets.common import Card, StateButton, ispin, mini_plot, spin
-from ..widgets.cycle_levels import CycleLevelsEditor, CycleLevelsTable
+from ..widgets.cycle_levels import CycleLevelsEditor, CycleLevelsTable, follow_library
 
 
 class QuickPanel(Card):
@@ -879,6 +879,11 @@ class CyclePanel(QuickPanel):
             end.addItem(label, key)
         end.setCurrentIndex(max(0, end.findData(self.end_behavior)))
         editor.add_settings(trial, end, buttons, save_default)
+        # Renames and deletions in the list are written at once, whether the window ends
+        # with OK or Cancel, so the card follows them directly.
+        editor.saved.renamed.connect(lambda old, new: self._follow_library(old, new))
+        editor.saved.deleted.connect(lambda name: self._follow_library(name, None))
+        dlg.rejected.connect(editor.saved.finish_rename)
         layout = QHBoxLayout(dlg)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -894,7 +899,11 @@ class CyclePanel(QuickPanel):
         return {"levels": editor}
 
     def options_valid(self, widgets):
-        return widgets["levels"].valid()
+        editor = widgets["levels"]
+        return editor.saved.finish_rename() and editor.valid()
+
+    def _follow_library(self, old, new):
+        self.source_protocol = follow_library(self.source_protocol, old, new)
 
     def apply_options(self, w):
         editor = w["levels"]
