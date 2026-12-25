@@ -150,7 +150,7 @@ class RecordingFiles(QObject):
                 self.cache[path] = key, row
                 files.append(row)
             if discover:
-                files = self._with_notes(files)
+                files = RecordingFiles._with_notes(files)
             groups[folder] = sorted(files, key=lambda row: row.modified, reverse=True)
         return current, root, experiments, groups
 
