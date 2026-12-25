@@ -1281,7 +1281,8 @@ class MainWindow(QMainWindow):
         cmd = p.channel(p.amplifier.command_channel) or (p.outputs()[0] if p.outputs() else None)
         self.ao_caption.setText("Command voltage" if cmd and cmd.id == p.amplifier.command_channel else (cmd.name if cmd else "AO"))
         self.ao_value.set_range(cmd.out_min if cmd else 0, cmd.out_max if cmd else 0, cmd.unit if cmd else "")
-        self.arm_b.setMinimumWidth(self.arm_b.fontMetrics().horizontalAdvance(f"Arm · {-max(abs(cmd.out_min), abs(cmd.out_max)) if cmd else 0:.1f} {cmd.unit if cmd else ""}") + 30)
+        widest = f"{-max(abs(cmd.out_min), abs(cmd.out_max)):.1f} {cmd.unit}" if cmd else "0.0 "
+        self.arm_b.setMinimumWidth(self.arm_b.fontMetrics().horizontalAdvance(f"Arm · {widest}") + 30)
         self._sync_rate_combo()
         self.session.refresh()
 
