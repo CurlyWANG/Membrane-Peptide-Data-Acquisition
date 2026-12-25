@@ -153,7 +153,7 @@ def test_viewer_and_file_list_follow_folder(tmp_path):
         while time.monotonic() < deadline:
             app.processEvents()
             ws.poll()
-            if em.folder() != path.parent and window.recording_tab.files.rowCount():
+            if em.folder() != path.parent and window.recording_tab.files.rowCount() and window.viewer.file:
                 break
             time.sleep(.01)
         assert em.folder() != path.parent

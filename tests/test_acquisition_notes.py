@@ -68,7 +68,7 @@ def test_edit_during_rollover_and_review_specific_file(tmp_path, monkeypatch):
         monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("", True))
         tab.files.cellDoubleClicked.emit(row, 1)
         tab.files.cellDoubleClicked.emit(row, 0)
-        assert w.viewer.file.path == first.path
+        assert w.viewer.path == first.path
         ws.experiment.new_pipette()
         session.refresh()
         assert session.note_target == last

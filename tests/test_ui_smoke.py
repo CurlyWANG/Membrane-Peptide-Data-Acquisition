@@ -588,12 +588,12 @@ def test_data_overview_after_amplifier_change(tmp_path, ui_sim_clock):
         w.open_in_viewer(path)
         for _ in range(100):
             QTest.qWait(20)
-            if w.viewer.overview_key == path and w.data_files.currentItem() is not None:
+            if w.viewer.file and w.data_files.currentItem() is not None:
                 break
-        assert w.viewer.overview_key == path
+        assert w.viewer.file.path == path
         assert ws.monitoring
         assert w.data_files.currentItem().data(256) == str(path)
-        assert w.viewer.overview_curve.xData.size > 1
+        assert w.viewer.plots[0][2].xData.size > 1
     finally:
         ws.stop_all()
         ws.stop_monitoring()

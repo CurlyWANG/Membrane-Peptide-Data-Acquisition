@@ -60,7 +60,7 @@ def enter(w):
 
 
 def listed(w):
-    wait(lambda: w.file_catalog.future is None and w.viewer.future is None)
+    wait(lambda: w.file_catalog.future is None and not w.viewer.busy)
 
 
 def shown(w):

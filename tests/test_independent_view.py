@@ -499,27 +499,42 @@ assert diagnostics.gc_monitor.callback not in gc.callbacks
 
 
 def test_viewer_rebuild_releases_menus_on_gui_thread(window, tmp_path, monkeypatch):
-    from nptdms import ChannelObject, TdmsWriter
     import numpy as np
+    from PySide6.QtTest import QTest
+    from tools.dev.data_page_samples import write_recording
 
     viewer = window.viewer
     files = [tmp_path / f"test{i}.tdms" for i in range(2)]
     for path in files:
-        with TdmsWriter(path) as writer:
-            writer.write_segment([ChannelObject("Raw", name, np.arange(50.)) for name in ("a", "b")])
+        write_recording(path, np.zeros(50), np.arange(50.), rate=1000, stage=([0., .01], [2., 3.]))
+
+    def until_read():
+        for _ in range(500):
+            if not viewer.busy:
+                return
+            QTest.qWait(10)
+        raise AssertionError("the viewer is still reading")
+
+    def reopen():
+        viewer.open(files[1])
+        until_read()
+
     viewer.open(files[0])
-    # Stage plots are not in viewer.plots (only sampled channels are).
-    monkeypatch.setattr(viewer.file, "stage_points", lambda channel: ([0., 1.], [2., 3.]))
-    viewer.channels.item(0).setCheckState(Qt.Unchecked)
-    assert len(viewer.gw.ci.items) == 3
+    until_read()
+    stage = next(viewer.channels.item(i) for i in range(viewer.channels.count())
+                 if viewer.channels.item(i).text().startswith("Motor Z"))
+    stage.setCheckState(Qt.Checked)
+    # Current, command and the stage position, which is not in viewer.plots (only sampled channels are).
+    assert len(viewer.gw.ci.items) == 3 and len(viewer.plots) == 2
     destroyed = []
 
     def observe():
         destroyed.append(threading.get_ident())
 
     def watch():
+        # Current and command keep their plots for every file; the extra plots are rebuilt.
         menus = []
-        for plot in viewer.gw.ci.items:
+        for plot in viewer.charts.extras:
             menus.extend((plot.getViewBox().menu, plot.ctrlMenu))
         for menu in menus:
             assert menu.parent() is None and shiboken6.isValid(menu)
@@ -528,8 +543,9 @@ def test_viewer_rebuild_releases_menus_on_gui_thread(window, tmp_path, monkeypat
         return menus
 
     gc.collect()
-    for rebuild in (lambda: viewer.channels.item(0).setCheckState(Qt.Checked),
-                    lambda: viewer.open(files[1])):
+    for rebuild in (reopen, lambda: next(
+            viewer.channels.item(i) for i in range(viewer.channels.count())
+            if viewer.channels.item(i).text().startswith("Motor Z")).setCheckState(Qt.Unchecked)):
         menus = watch()
         with monkeypatch.context() as patch:
             collect = Mock(wraps=gc.collect)

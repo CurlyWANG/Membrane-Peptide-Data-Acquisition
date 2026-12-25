@@ -92,6 +92,16 @@ def test_csv_inverts_compaction_for_partial_chunks(tmp_path):
             np.testing.assert_array_equal(data[:, 1], np.arange(first, len(expected)))
 
 
+def until_read(viewer):
+    """The viewer reads files on its worker thread."""
+    from PySide6.QtTest import QTest
+    for _ in range(500):
+        if not viewer.busy:
+            return
+        QTest.qWait(10)
+    raise AssertionError("the viewer is still reading")
+
+
 def test_viewer_marker_jump_and_protocol_lines(tmp_path):
     import pyqtgraph as pg
     from PySide6.QtWidgets import QApplication
@@ -106,6 +116,7 @@ def test_viewer_marker_jump_and_protocol_lines(tmp_path):
     write_tdms(path, np.arange(20), start=START, gaps=[[104, 3]], markers=marks)
     try:
         viewer.open(path)
+        until_read(viewer)
         assert [viewer.markers.item(i).data(256) for i in range(3)] == [2, None, 6]
         assert "gap" in viewer.markers.item(1).text()
         assert "0.0060 s" in viewer.markers.item(2).text()
@@ -158,12 +169,14 @@ def test_legacy_contiguous_marker_prefers_file_sample_in_viewer_and_iv(tmp_path)
     viewer = DataViewer(Theme("light"))
     try:
         viewer.open(path)
+        until_read(viewer)
         assert [viewer.markers.item(i).data(256) for i in range(2)] == [20, 84]
         plot = viewer.plots[0][0]
         plot.setXRange(.001, .003, padding=0)
         viewer._goto_marker(viewer.markers.item(0))
         assert np.mean(plot.viewRange()[0]) == pytest.approx(.020)
-        fit = iv_estimate(viewer.file, *viewer.file.channels)[1]()
+        with RecordingFile(path) as rec:
+            fit = iv_estimate(rec, *rec.channels)[1]()
         assert (fit["v_min_mv"], fit["v_max_mv"]) == (21., 82.)
     finally:
         viewer.close()

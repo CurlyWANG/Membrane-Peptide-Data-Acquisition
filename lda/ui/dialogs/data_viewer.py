@@ -1,19 +1,57 @@
-"""Data Viewer: open a TDMS file, browse channels with on-demand reading, export a range."""
+"""Quick viewer of the Data page: one recording at full length, read on a worker thread."""
 from __future__ import annotations
 
 import json
+import logging
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
-import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-                               QSplitter, QTabWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ...storage.tdms_reader import RecordingFile
-from ..widgets.plot_area import release_plot_menus
-from ..widgets.common import file_label, fmt_duration, label, pill, set_state
+from ...storage.trace_overview import ReadCancelled
+from ..panels.data_browser import fault_text, recording_title, short_duration
+from ..widgets.common import ElidedLabel, file_label, label, pill, set_state
+from ..widgets.trace_plots import TracePlots
+from .recording_view import RecordingView, load_recording, read_range, read_whole, value_at
+
+log = logging.getLogger(__name__)
+OPEN_DELAY_MS = 120         # holding an arrow key opens only the file it stops at
+RANGE_DELAY_MS = 80
+POLL_MS = 20
+PROGRESS_AFTER_S = .3       # shorter reads show no progress text
+MIN_BINS = 1500
+NARROW = 900                # below this width the I–V plot and Details go under the traces
+NAME = Qt.UserRole + 1      # channel name; Qt.UserRole holds the channel key, None for stage positions
+NO_FILE = "Select a recording on the left to view it.\nOpen other… browses files outside this experiment."
+
+
+@dataclass
+class _Job:
+    """One read for the worker. `call` gets should_stop and progress."""
+    kind: str
+    call: object
+    stop: threading.Event = field(default_factory=threading.Event)
+    started: float = field(default_factory=time.monotonic)
+    fraction: float = 0.
+
+    def run(self):
+        return self.call(should_stop=self.stop.is_set, progress=partial(setattr, self, "fraction"))
+
+
+def _amount(value, unit):
+    """'152.5 pA', or '−3.1…152.5 pA' where one pixel holds several samples."""
+    if value is None:
+        return "—"
+    low, high = (f"{v:.4g}" if unit == "mV" else f"{v:.1f}" for v in value)
+    return (low if low == high else f"{low}…{high}").replace("-", "−") + (f" {unit}" if unit else "")
 
 
 class DataViewer(QWidget):
@@ -22,218 +60,318 @@ class DataViewer(QWidget):
         self.setWindowTitle("Data viewer")
         self.resize(1200, 760)
         self.theme = theme
-        self.file: RecordingFile | None = None
-        self.plots = []
-        self.region = None
+        self.path: Path | None = None       # what the operator chose; `view` follows when it has been read
+        self.view: RecordingView | None = None
+        self.row = None                     # summary from the file list, shown until the file is read
+        self.error = ""
+        self.recording = None               # path of the file being recorded
+        self.partial = False                # read while it was still being recorded
+        self.missing = False
+        self.dialog = False                 # chosen in Open other…: a failure may show a message box
+        self.ticked = set()                 # extra channels by name, remembered for this run
+        self.main_key = None
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="TDMS-view")
         self.future = None
-        self.request = None
+        self.job = None
         self.pending = None
-        self.generation = 0
-        self.poll = QTimer(self, interval=40, timeout=self._finish_read)
-        self.overview_key = None
+        self.poll = QTimer(self, interval=POLL_MS, timeout=self._finish_read)
+        self._open_timer = QTimer(self, singleShot=True, interval=OPEN_DELAY_MS, timeout=self._load)
+        self._range_timer = QTimer(self, singleShot=True, interval=RANGE_DELAY_MS, timeout=self._read_curves)
 
-        open_b = QPushButton("Open file…")
-        open_b.setObjectName("primary")
-        open_b.clicked.connect(self.open_dialog)
-        self.title = label("No file open", "")
-        self.title.setStyleSheet("font-weight: 600;")
+        self.title = ElidedLabel("No file open")
+        self.title.setObjectName("pageTitle")
+        self.simulated = pill("Simulated", "sim")
         self.status = pill("", "idle")
-        self.info = label("", "muted")
-        self.sel_b = QToolButton(text="Select range", checkable=True)
-        self.sel_b.toggled.connect(self._toggle_region)
-        self.export_b = QPushButton("Export selection to CSV…")
-        self.export_b.clicked.connect(self._export)
-        self.export_b.setEnabled(False)
-        top = QHBoxLayout()
-        top.addWidget(open_b)
-        top.addSpacing(10)
+        self.info = ElidedLabel("")
+        self.info.setObjectName("muted")
+        open_b = QPushButton("Open file…", clicked=self.open_dialog)
         open_b.setVisible(not embedded)       # the Data page has its own "Open other…" next to the file list
-        top.addWidget(self.title)
-        top.addWidget(self.status)
-        top.addWidget(self.info, 1)
-        top.addWidget(self.sel_b)
-        top.addWidget(self.export_b)
+        self.top = QHBoxLayout()
+        for widget, stretch in ((open_b, 0), (self.title, 0), (self.simulated, 0), (self.status, 0), (self.info, 1)):
+            self.top.addWidget(widget, stretch)
+
+        self.readout = label("—", "")
+        self.readout.setTextFormat(Qt.RichText)
+        self.readout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.readout.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.measured = QCheckBox("Measured V")
+        self.measured.setToolTip("Show the measured voltage with the command")
+        self.measured.toggled.connect(self._measured_toggled)
+        self.fit_b = QToolButton(text="Fit", clicked=self.fit)
+        self.fit_b.setToolTip("Show the whole recording (or double-click the plot)")
+        self.details_b = QToolButton(text="Details", checkable=True)
+        self.details_b.setToolTip("Channels, metadata and markers")
+        self.export_b = QToolButton(text="Export ▾")
+        self.export_b.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self.export_b)
+        self.export_visible = menu.addAction("Visible range to CSV…", lambda: self._export(True))
+        self.export_whole = menu.addAction("Whole file to CSV…", lambda: self._export(False))
+        self.export_b.setMenu(menu)
+        self.tools = QHBoxLayout()
+        self.tools.addWidget(self.readout, 1)
+        for button in (self.measured, self.fit_b, self.details_b, self.export_b):
+            button.setFocusPolicy(Qt.TabFocus)          # a click leaves the arrow keys with the file list
+            if button is not self.measured:
+                button.setObjectName("bar")
+            self.tools.addWidget(button)
+
+        self.charts = TracePlots(theme)
+        self.charts.range_changed.connect(self._range_changed)
+        self.charts.hovered.connect(self._show_values)
+        self.charts.fit_requested.connect(self.fit)
+        self.empty = label(NO_FILE, "")
+        self.empty.setObjectName("emptyState")
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.chart_stack = QStackedWidget()
+        self.chart_stack.addWidget(self.empty)
+        self.chart_stack.addWidget(self.charts)
 
         self.channels = QListWidget()
-        self.channels.itemChanged.connect(lambda *_: self._build_plots())
+        self.channels.itemChanged.connect(self._channel_changed)
         self.meta = QTreeWidget()
         self.meta.setHeaderLabels(["Property", "Value"])
         self.meta.setColumnWidth(0, 170)
-        side = QTabWidget()
-        side.setDocumentMode(True)
-        side.addTab(self.channels, "Channels")
-        side.addTab(self.meta, "Metadata")
+        self.meta_of = None
         self.markers = QListWidget()
         self.markers.itemDoubleClicked.connect(self._goto_marker)
-        side.addTab(self.markers, "Markers")
+        self.details = QTabWidget()
+        self.details.setDocumentMode(True)
+        for widget, name in ((self.channels, "Channels"), (self.meta, "Metadata"), (self.markers, "Markers")):
+            self.details.addTab(widget, name)
+        self.details.currentChanged.connect(lambda _: self._fill_metadata())
+        self.details.hide()
+        self.details_b.toggled.connect(self._show_details)
+        self.split = QSplitter()
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(self.chart_stack)
+        self.split.addWidget(self.details)
+        self.split.setStretchFactor(0, 1)
+        self.split.setSizes([900, 300])
 
-        self.gw = pg.GraphicsLayoutWidget()
-        self.gw.setBackground(theme["plot_bg"])
-        split = QSplitter()
-        charts = QWidget()
-        column = QVBoxLayout(charts)
-        column.setContentsMargins(0, 0, 0, 0)
-        self.overview = pg.PlotWidget(background=theme["surface_alt"])
-        self.overview.setFixedHeight(76)
-        self.overview.hideAxis("left")
-        self.overview.setMouseEnabled(False, False)
-        self.overview.hideButtons()
-        self.overview_curve = self.overview.plot(pen=theme["trace_i"])
-        self.visible_range = pg.LinearRegionItem((0, 1))
-        self.overview.addItem(self.visible_range, ignoreBounds=True)
-        self.visible_range.sigRegionChangeFinished.connect(self._zoom_overview)
-        column.addWidget(label("Whole file · drag the range to zoom", "muted"))
-        column.addWidget(self.overview)
-        column.addWidget(self.gw, 1)
-        from PySide6.QtWidgets import QLabel, QStackedWidget
-        self.empty = QLabel("Select a recording on the left to view it.\n"
-                            "Open other… browses files outside this experiment.")
-        self.empty.setObjectName("emptyState")
-        self.empty.setAlignment(Qt.AlignCenter)
-        self.chart_stack = QStackedWidget()
-        self.chart_stack.addWidget(self.empty)
-        self.chart_stack.addWidget(charts)
-        split.addWidget(self.chart_stack)
-        split.addWidget(side)
-        split.setStretchFactor(0, 1)
-        split.setSizes([900, 300])
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
-        lay.addLayout(top)
-        lay.addWidget(split, 1)
-        self._timer = QTimer(self, singleShot=True, interval=80, timeout=self._redraw)
+        lay.addLayout(self.top)
+        lay.addLayout(self.tools)
+        lay.addWidget(self.split, 1)
+        self._show_header()
 
+    # ---- state -----------------------------------------------------------
+    @property
+    def file(self):
+        """Header, channels and markers of the drawn recording (already closed), or None."""
+        return self.view.file if self.view else None
+
+    @property
+    def plots(self):
+        """[(plot, channel, curve)] of the drawn sampled channels, the main plot first."""
+        return self.charts.plots if self.view else []
+
+    @property
+    def gw(self):
+        return self.charts.gw
+
+    @property
+    def busy(self):
+        return self._open_timer.isActive() or self._range_timer.isActive() or self.future is not None \
+            or self.pending is not None
+
+    # ---- opening ---------------------------------------------------------
     def open_dialog(self):
         fn, _ = QFileDialog.getOpenFileName(self, "Open TDMS file", "", "TDMS files (*.tdms)")
         if fn:
-            self.open(Path(fn))
+            self.open(Path(fn), dialog=True)
 
-    def open(self, path: Path):
+    def open(self, path: Path, row=None, dialog=False):
+        """Show path. The header changes at once; the traces follow from the worker thread."""
+        path = Path(path)
+        if path == self.path and not self._outdated():
+            self.dialog |= dialog
+            return
+        self._cancel()
+        self.path, self.row, self.view, self.error, self.dialog = path, row, None, "", dialog
+        self.partial = self.missing = False
+        self.charts.set_dimmed(True)            # the previous traces stay, but clearly not as this file
+        self.charts.show_cursor(None)
+        if self.chart_stack.currentWidget() is self.empty:
+            self.empty.setText("")
+        self._fill_details()
+        self._show_header()
+        self._open_timer.start()
+
+    def _outdated(self):
+        """Whether the chosen file has to be read again."""
+        if self.error:
+            return True
+        if self.view is None:
+            return False                        # still being read
         try:
-            opened = RecordingFile(path)
-        except Exception as exc:
-            QMessageBox.warning(self, "Open file", f"Could not open {path.name}: {exc}")
+            stat = self.path.stat()
+        except OSError:
+            return True
+        return self.view.signature != (stat.st_mtime, stat.st_size)
+
+    def _bins(self):
+        return max(MIN_BINS, self.gw.width())
+
+    def _load(self):
+        self.partial = self.path == self.recording
+        self._submit("open", partial(load_recording, self.path, self._bins(), self.main_key, set(self.ticked),
+                                     self.measured.isChecked()))
+
+    def _loaded(self, view):
+        self.view = view
+        if self.row:
+            view.summary = replace(view.summary, note=self.row.note)
+        self.error = "" if view.main else "No samples in this file"
+        self._fill_details()
+        self._show_header()
+        if self.error:
+            self.view_error(self.error)
             return
-        if self.file:
-            self.file.close()
-        self.file = f = opened
-        self.chart_stack.setCurrentIndex(1)
-        self.overview_key = None
-        self.overview_curve.clear()
-        self.title.setToolTip(str(path))
-        self.info.setToolTip(f"Recorded with {f.props.get('app_version', 'unknown')} · {f.props.get('app_commit', 'unknown')}")
-        self.title.setText(file_label(path.name))
-        st = f.status
-        state = "ok" if st == "completed" else ("sim" if st == "external" else "rec")
-        self.status.setText({"external": "External TDMS file"}.get(st, st.replace("_", " ")))
-        set_state(self.status, state)
-        self.status.setMinimumWidth(self.status.fontMetrics().horizontalAdvance(self.status.text()) + 24)
-        n = max((c.length for c in f.channels), default=0)
-        sim = "  Simulated data." if f.simulated else ""
-        self.info.setText(f"{f.rate:,.0f} S/s   {n:,} samples   {fmt_duration(n / f.rate if f.rate else 0)}{sim}")
-        self.channels.blockSignals(True)
-        self.channels.clear()
-        for c in f.channels:
-            it = QListWidgetItem(f"{c.group} / {c.name}  ({c.unit})")
-            it.setData(256, c.key)
-            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            on = c.group in ("Raw", "Command") if f.is_lda else len([i for i in range(self.channels.count())]) < 4
-            it.setCheckState(Qt.Checked if on else Qt.Unchecked)
-            self.channels.addItem(it)
-        self.channels.blockSignals(False)
-        self.meta.clear()
-        for k, v in sorted(f.props.items()):
-            item = QTreeWidgetItem([k, ""])
-            if isinstance(v, str) and v[:1] in "[{":
-                try:
-                    obj = json.loads(v)
-                    item.setText(1, f"{type(obj).__name__} ({len(obj)})")
-                    self._json_children(item, obj)
-                except Exception:
-                    item.setText(1, v)
-            else:
-                item.setText(1, str(v))
-            self.meta.addTopLevelItem(item)
-        self.markers.clear()
-        for m in f.markers:
-            fs = f.marker_row(m)
-            t = f"{fs / f.rate:9.4f} s" if fs is not None and f.rate else "      —"
-            if fs is None and (m.get("file_sample") is not None or m.get("sample") is not None):
-                t = "Unmapped (gap or invalid position)"
-            it = QListWidgetItem(f"{t}   {m.get('kind', '')}: {m.get('label', '')}")
-            it.setData(256, fs)
-            self.markers.addItem(it)
-        self._build_plots()
+        self.chart_stack.setCurrentWidget(self.charts)
+        self.charts.set_dimmed(False)
+        self._layout_plots()
+        self.fit()
 
-    def _json_children(self, parent, obj, depth=0):
-        if depth > 4:
-            return
-        items = obj.items() if isinstance(obj, dict) else enumerate(obj)
-        for k, v in items:
-            child = QTreeWidgetItem([str(k), "" if isinstance(v, (dict, list)) else str(v)])
-            parent.addChild(child)
-            if isinstance(v, (dict, list)):
-                self._json_children(child, v, depth + 1)
+    def _failed(self, exc):
+        self.error = f"Cannot read this file: {exc or type(exc).__name__}"
+        self._show_header()
+        self.view_error(self.error)
+        if self.dialog:
+            QMessageBox.warning(self, "Open file", f"Could not open {self.path.name}: {exc}")
 
-    def _selected_refs(self):
-        refs = []
-        for i in range(self.channels.count()):
-            it = self.channels.item(i)
-            if it.checkState() == Qt.Checked:
-                refs.append(self.file.channel(it.data(256)))
-        return refs
+    def view_error(self, text):
+        self.empty.setText(text)
+        self.chart_stack.setCurrentWidget(self.empty)
 
-    def _build_plots(self):
-        self.generation += 1
+    def release(self):
+        """Forget the open file, so that its folder can be renamed. The running read stops by itself."""
+        self._cancel()
+        self.path = self.view = self.row = None
+        self.error = ""
+        self.partial = self.missing = False
+        self._fill_details()
+        self._show_header()
+        self.view_error(NO_FILE)
+
+    def refresh_summary(self, row, recording, missing):
+        """Follow the file list: a finished recording, or a file that left the list. Never reads the file again."""
+        self.recording, self.missing = recording, missing
+        if row is not None:
+            self.row = row
+        self._show_header()
+
+    # ---- worker ----------------------------------------------------------
+    def _cancel(self):
+        self._open_timer.stop()
+        self._range_timer.stop()
         self.pending = None
-        # Include stage plots, which are not in the sampled-channel list.
-        for item in self.gw.ci.items:
-            release_plot_menus(item)
-        self.gw.clear()
-        self.plots, self.region = [], None
-        self.sel_b.setChecked(False)
-        if not self.file:
+        if self.job:
+            self.job.stop.set()
+
+    def _submit(self, kind, call):
+        """Only the newest request counts: it replaces a waiting one and stops the running one."""
+        if self.job:
+            self.job.stop.set()
+        self.pending = _Job(kind, call)
+        self._start_read()
+
+    def _start_read(self):
+        if self.future is None and self.pending is not None:
+            self.job, self.pending = self.pending, None
+            self.future = self.worker.submit(self.job.run)
+            self.poll.start()
+
+    def _finish_read(self):
+        if self.future is None:
             return
-        refs = self._selected_refs()
-        t = self.theme
-        for i, r in enumerate(refs):
-            p = self.gw.addPlot(row=i, col=0)
-            p.showGrid(x=True, y=True, alpha=t["grid"] / 255)
-            p.setLabel("left", f"{r.name} ({r.unit})", color=t["muted"])
-            p.getAxis("left").setWidth(70)
-            p.hideButtons()
-            if i < len(refs) - 1:
-                p.getAxis("bottom").setStyle(showValues=False)
+        job = self.job
+        if not self.future.done():
+            if not job.stop.is_set() and time.monotonic() - job.started > PROGRESS_AFTER_S:
+                text = f"Loading… {job.fraction:.0%}" if job.fraction else "Loading…"
+                self.charts.set_notice(text)
+                if self.chart_stack.currentWidget() is self.empty:
+                    self.empty.setText(text)
+            return
+        future, self.future, self.job = self.future, None, None
+        self.poll.stop()
+        if not job.stop.is_set():
+            self.charts.set_notice("" if self.view is None or self.view.overview.low is not None
+                                   else "No finite samples")
+            try:
+                result = future.result()
+            except ReadCancelled:
+                pass
+            except Exception as exc:            # a damaged file can fail in many ways inside nptdms
+                log.exception("Could not read %s", self.path)
+                if job.kind == "open":
+                    self._failed(exc)
+                else:                           # the traces already drawn stay
+                    self.charts.set_notice(f"Cannot read this file: {exc}")
             else:
-                p.setLabel("bottom", "Time in file", units="s", color=t["muted"])
-            if self.plots:
-                p.setXLink(self.plots[0][0])
-            curve = p.plot([], [], pen=pg.mkPen(self._color(r), width=1))
-            for m in self.file.markers:
-                fs = self.file.marker_row(m)
-                if fs is not None and m.get("kind", "").startswith("protocol"):
-                    p.addItem(pg.InfiniteLine(fs / r.rate, pen=pg.mkPen(t["faint"], style=Qt.DotLine)))
-            p.sigXRangeChanged.connect(lambda *_: self._timer.start())
-            self.plots.append((p, r, curve))
-        stage_anchor = self.plots[0][0] if self.plots else None
-        for i, (channel, label) in enumerate((("Z", "Motor Z"), ("Piezo Z", "Piezo Z"))):
-            points = self.file.stage_points(channel)
-            if points is None:
-                continue
-            p = self.gw.addPlot(row=len(refs) + i, col=0)
-            p.setLabel("left", label, units="µm")
-            p.getAxis("left").setWidth(70)
-            p.setLabel("bottom", "Time in file", units="s")
-            p.plot(*points, pen=None, symbol="o", symbolSize=4, symbolBrush=t["accent"])
-            if stage_anchor is not None:
-                p.setXLink(stage_anchor)
+                self._apply(job.kind, result)
+        self._start_read()
+
+    def _apply(self, kind, result):
+        if kind == "open":
+            self._loaded(result)
+            return
+        if kind == "whole":
+            self.view.whole.update(result)
+        self.charts.set_curves(result)
+
+    # ---- traces ----------------------------------------------------------
+    def _extras(self):
+        view = self.view
+        fixed = {ref.key for ref in (view.main, view.measured) if ref} | (
+            {view.command.key} if view.command and view.main is view.current else set())
+        return [ref for ref in view.file.channels if ref.length and ref.key not in fixed and ref.name in self.ticked]
+
+    def _layout_plots(self):
+        view = self.view
+        self.charts.show_view(view, {ref.key: self._color(ref) for ref in view.file.channels},
+                              view.measured if self.measured.isChecked() else None, self._extras(),
+                              [name for name in view.stages if name in self.ticked])
+        self.charts.set_curves(view.whole)
+        self._read_curves()
+        self.charts.fit_strip()
+
+    def _range_changed(self):
+        if self.view and self.view.main:
+            self._range_timer.start()
+
+    def _read_curves(self):
+        """Full length comes from memory; a zoomed range is read again so that single samples show."""
+        job = self.pending or self.job
+        if not self.plots or job and job.kind == "open":
+            return
+        view, refs = self.view, [ref for _, ref, _ in self.plots]
+        x0, x1 = self.charts.visible()
+        if view.whole_only or x0 <= 0 and x1 >= view.seconds:
+            self.charts.set_curves(view.whole)
+            unread = [ref for ref in refs if ref.key not in view.whole]
+            if unread:
+                self._submit("whole", partial(read_whole, self.path, unread, self._bins(), view.whole_only))
             else:
-                stage_anchor = p
+                self._cancel()
+        else:
+            self._submit("range", partial(read_range, self.path, refs, x0, x1, self._bins()))
+
+    def fit(self):
         if self.plots:
-            n = max(r.length for _, r, _ in self.plots)
-            self.plots[0][0].setXRange(0, n / self.plots[0][1].rate, padding=0.01)
-            self._redraw()
+            self.charts.fit()
+
+    def _show_values(self, seconds):
+        if seconds is None or not self.plots or not 0 <= seconds <= self.view.seconds:
+            self.readout.setText("—")
+            return
+        main, command = self.view.main, self.view.command
+        read = lambda ref: _amount(value_at(self.charts.drawn(ref.key), seconds, 1 / ref.rate), ref.unit)
+        parts = [f"{seconds:.4f} s", f"<b>{read(main)}</b>"]
+        if command and main is self.view.current:
+            parts.append(read(command))
+        self.readout.setText("&nbsp;&nbsp;".join(parts))
 
     def _color(self, ref):
         try:
@@ -245,103 +383,210 @@ class DataViewer(QWidget):
             pass
         return self.theme["accent"]
 
-    def _redraw(self):
-        if not self.plots or self.file is None:
+    # ---- header ----------------------------------------------------------
+    def _show_header(self):
+        path, view = self.path, self.view
+        row = view.summary if view else self.row
+        for button in (self.fit_b, self.export_b):
+            button.setEnabled(bool(view and view.main))
+        self.measured.setEnabled(not view or view.measured is not None and view.main is view.current)
+        self.simulated.setVisible(bool(row and row.simulated))
+        self.title.setToolTip(str(path) if path else "")
+        if path is None:
+            self.title.setText("No file open")
+            self.info.setText("")
+            self.status.hide()
             return
-        (x0, x1), _ = self.plots[0][0].viewRange()
-        self.visible_range.blockSignals(True)
-        self.visible_range.setRegion((x0, x1))
-        self.visible_range.blockSignals(False)
-        refs = [r for _, r, _ in self.plots]
-        overview = next((r for r in self.file.channels if r.unit == "pA"), refs[0])
-        self.pending = (self.generation, self.file.path, refs, x0, x1, max(500, self.gw.width()),
-                        overview if self.overview_key != self.file.path else None)
-        self._start_read()
+        title = recording_title(row) if row else file_label(path.name)
+        if row and row.pipette is not None:
+            title = f"P{row.pipette:02d} · {title}"
+        self.title.setText(title)
+        self._show_status(row)
+        parts, tip = [], []
+        if row:
+            parts = [text for text in row.conditions.values() if text]
+            parts += [f"α {row.alpha}"] if row.alpha else []
+            if view and not view.file.is_lda and view.main:
+                parts.append(f"{view.main.rate:,.0f} S/s")
+            parts += [short_duration(row.duration), row.clock]
+        if self.missing:
+            parts.append("(file no longer in list)")
+        self.info.setText(" · ".join(filter(None, parts)))
+        if view and view.file.is_lda:
+            props = view.file.props
+            tip = [f"Recorded with {props.get('app_version', 'unknown')} · {props.get('app_commit', 'unknown')}"]
+        self.info.setToolTip("\n".join([self.info.text(), *tip]))
 
-    def _zoom_overview(self):
-        if self.plots:
-            self.plots[0][0].setXRange(*self.visible_range.getRegion(), padding=0)
+    def _show_status(self, row):
+        tip = ""
+        if self.path == self.recording:
+            text, state = "● still recording", "rec"
+        elif self.error:
+            text, state, tip = "▲ unreadable", "rec", self.error
+        elif self.partial:
+            text, state = "▲ opened while recording", "armed"
+            tip = "Opened while recording. Select the file again to load all of it."
+        elif row is None:
+            text, state = "", "idle"
+        elif fault := fault_text(row):
+            text, state, tip = f"▲ {fault}", "rec", row.issues
+        elif row.status == "external":
+            text, state = "External TDMS file", "idle"
+        elif row.status == "completed":
+            text, state, tip = "✓", "ok", "Recording complete"
+        else:
+            text, state = row.status.replace("_", " "), "idle"
+        self.status.setText(text)
+        self.status.setToolTip(tip)
+        self.status.setVisible(bool(text))
+        set_state(self.status, state)
+        self.status.setMinimumWidth(self.status.fontMetrics().horizontalAdvance(text) + 24)
 
-    @staticmethod
-    def _read(path, refs, x0, x1, bins, overview):
-        # The worker owns its file handle while the operator browses other files.
-        with RecordingFile(path) as file:
-            curves = []
-            for ref in refs:
-                idx, values = file.envelope(ref, max(0, int(x0 * ref.rate)), min(ref.length, int(x1 * ref.rate) + 2), bins)
-                curves.append((idx / ref.rate, values))
-            full = None
-            if overview is not None:
-                idx, values = file.envelope(overview, 0, overview.length, bins)
-                full = idx / overview.rate, values
-            return curves, full
+    # ---- details ---------------------------------------------------------
+    def _show_details(self, on):
+        self.details.setVisible(on)
+        self.split.setSizes([700, 300])
+        self._fill_metadata()
 
-    def _start_read(self):
-        if self.future is None and self.pending is not None:
-            self.request, self.pending = self.pending, None
-            self.future = self.worker.submit(self._read, *self.request[1:])
-            self.poll.start()
-
-    def _finish_read(self):
-        if self.future is None or not self.future.done():
+    def _fill_details(self):
+        """Channels and markers of the open file. Current and command are always drawn, so their ticks are fixed."""
+        view, blocker = self.view, QSignalBlocker(self.channels)
+        self.channels.clear()
+        self.markers.clear()
+        self._fill_metadata()
+        if view is None:
             return
-        future, self.future = self.future, None
-        self.poll.stop()
-        if self.request[0] == self.generation:
-            try:
-                curves, full = future.result()
-                for (_, _, curve), points in zip(self.plots, curves):
-                    curve.setData(*points)
-                if full is not None:
-                    self.overview_key = self.file.path
-                    self.overview_curve.setData(*full)
-                    if len(full[0]):
-                        self.overview.setXRange(0, max(full[0][-1], 1 / self.plots[0][1].rate), padding=0)
-            except (ValueError, OSError, KeyError) as exc:
-                self.info.setText(f"Could not read waveform: {exc}")
-        self._start_read()
+        fixed = (view.current, view.command) if view.current else ()
+        for ref in view.file.channels:
+            item = QListWidgetItem(f"{ref.group} / {ref.name}" + (f"  ({ref.unit})" if ref.unit else ""))
+            item.setData(Qt.UserRole, ref.key)
+            item.setData(NAME, ref.name)
+            on = ref in fixed or ref is view.main or (
+                self.measured.isChecked() if ref is view.measured else ref.name in self.ticked)
+            self._add_channel(item, on, ref.length and ref not in fixed)
+        for name in view.stages:
+            item = QListWidgetItem(f"{name}  (µm)")
+            item.setData(NAME, name)
+            self._add_channel(item, name in self.ticked, view.main)
+        rate = view.file.rate
+        for m in view.file.markers:
+            fs = view.file.marker_row(m)
+            t = f"{fs / rate:9.4f} s" if fs is not None and rate else "      —"
+            if fs is None and (m.get("file_sample") is not None or m.get("sample") is not None):
+                t = "Unmapped (gap or invalid position)"
+            item = QListWidgetItem(f"{t}   {m.get('kind', '')}: {m.get('label', '')}")
+            item.setData(Qt.UserRole, fs)
+            self.markers.addItem(item)
+        del blocker
 
-    def _toggle_region(self, on):
-        if not self.plots:
-            self.sel_b.setChecked(False)
+    def _add_channel(self, item, on, free):
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable if free else item.flags() & ~Qt.ItemIsUserCheckable)
+        item.setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.channels.addItem(item)
+
+    def _channel_changed(self, item):
+        view, key, name = self.view, item.data(Qt.UserRole), item.data(NAME)
+        on = item.checkState() == Qt.Checked
+        if view.measured and key == view.measured.key:
+            self.measured.setChecked(on)
             return
-        p = self.plots[0][0]
-        if on:
-            (x0, x1), _ = p.viewRange()
-            self.region = pg.LinearRegionItem([x0 + (x1 - x0) * 0.4, x0 + (x1 - x0) * 0.6])
-            p.addItem(self.region)
-        elif self.region is not None:
-            p.removeItem(self.region)
-            self.region = None
-        self.export_b.setEnabled(on)
+        if not view.current and key is not None:
+            # A file without a known current: its first ticked channel is the main plot.
+            keys = [self.channels.item(i).data(Qt.UserRole) for i in range(self.channels.count())
+                    if self.channels.item(i).checkState() == Qt.Checked]
+            first = next((k for k in keys if k is not None), None)
+            if first is None:                   # something has to stay in the main plot
+                with QSignalBlocker(self.channels):
+                    item.setCheckState(Qt.Checked)
+                return
+            self.ticked = {ref.name for ref in view.file.channels if ref.key in keys} | (self.ticked & set(view.stages))
+            if first != view.main.key:
+                self.main_key = first
+                self._load()
+                return
+        elif on:
+            self.ticked.add(name)
+        else:
+            self.ticked.discard(name)
+        self._layout_plots()
+
+    def _measured_toggled(self, on):
+        view = self.view
+        if view is None or view.measured is None:
+            return                              # remembered for the next file
+        with QSignalBlocker(self.channels):
+            for i in range(self.channels.count()):
+                if self.channels.item(i).data(Qt.UserRole) == view.measured.key:
+                    self.channels.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        if view.main:
+            self._layout_plots()
+
+    def _fill_metadata(self):
+        """The property tree can hold thousands of rows; it is built only when it is looked at."""
+        if self.meta_of is not self.view:
+            self.meta.clear()
+            self.meta_of = None
+        if self.view is None or self.meta_of is self.view or self.details.isHidden() \
+                or self.details.currentWidget() is not self.meta:
+            return
+        self.meta_of = self.view
+        for k, v in sorted(self.file.props.items()):
+            item = QTreeWidgetItem([k, ""])
+            if isinstance(v, str) and v[:1] in ("[", "{"):
+                try:
+                    obj = json.loads(v)
+                except ValueError:
+                    item.setText(1, v)
+                else:
+                    item.setText(1, f"{type(obj).__name__} ({len(obj)})")
+                    self._json_children(item, obj)
+            else:
+                item.setText(1, str(v))
+            self.meta.addTopLevelItem(item)
+
+    def _json_children(self, parent, obj, depth=0):
+        if depth > 4:
+            return
+        items = obj.items() if isinstance(obj, dict) else enumerate(obj)
+        for k, v in items:
+            child = QTreeWidgetItem([str(k), "" if isinstance(v, (dict, list)) else str(v)])
+            parent.addChild(child)
+            if isinstance(v, (dict, list)):
+                self._json_children(child, v, depth + 1)
 
     def _goto_marker(self, item):
-        fs = item.data(256)
-        if fs is None or not self.plots:
-            return
-        rate = self.plots[0][1].rate
-        (x0, x1), _ = self.plots[0][0].viewRange()
-        half = (x1 - x0) / 2
-        self.plots[0][0].setXRange(fs / rate - half, fs / rate + half, padding=0)
+        fs = item.data(Qt.UserRole)
+        if fs is not None and self.plots:
+            self.charts.center(fs / self.view.main.rate)
 
-    def _export(self):
-        if not (self.file and self.region):
+    # ---- export ----------------------------------------------------------
+    def _export(self, visible):
+        if not self.plots:
             return
-        a, b = self.region.getRegion()
-        refs = [r for _, r, _ in self.plots]
+        refs = [ref for _, ref, _ in self.plots]
         rate = refs[0].rate
-        s, e = max(0, int(a * rate)), int(b * rate)
-        fn, _ = QFileDialog.getSaveFileName(self, "Export CSV", str(self.file.path.with_suffix(".csv")), "CSV (*.csv)")
+        start, end = 0, max(ref.length for ref in refs)
+        if visible:
+            x0, x1 = self.charts.visible()
+            start, end = max(0, int(x0 * rate)), min(end, int(x1 * rate))
+        fn, _ = QFileDialog.getSaveFileName(self, "Export CSV", str(self.path.with_suffix(".csv")), "CSV (*.csv)")
         if fn:
-            n = self.file.export_csv(Path(fn), refs, s, e)
+            with RecordingFile(self.path) as rec:
+                n = rec.export_csv(Path(fn), refs, start, end)
             QMessageBox.information(self, "Export", f"Wrote {n:,} rows to {Path(fn).name}.")
 
+    # ---- window ----------------------------------------------------------
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        way = Qt.Vertical if self.width() < NARROW else Qt.Horizontal
+        for split in (self.split, self.charts):
+            if split.orientation() != way:
+                split.setOrientation(way)
+
     def closeEvent(self, e):
-        self._timer.stop()
+        self._cancel()
         self.poll.stop()
-        self.pending = None
         self.worker.shutdown(wait=False, cancel_futures=True)
-        if self.file:
-            self.file.close()
-            self.file = None
+        self.path = self.view = None
+        self.charts.release()
         super().closeEvent(e)

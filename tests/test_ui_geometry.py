@@ -101,6 +101,26 @@ def test_small_window_keeps_content_reachable(window):
             assert button.width() >= button.sizeHint().width(), button.text()
 
 
+def test_data_page_narrow_keeps_stop_all(window, tmp_path):
+    from tools.dev.data_page_samples import build_experiment
+    app, w = window
+    path = build_experiment(tmp_path / 'data', long_seconds=3)['iv']
+    w.resize(1024, 700)
+    w.open_in_viewer(path)
+    for _ in range(500):
+        if not w.viewer.busy and w.file_catalog.future is None:
+            break
+        QTest.qWait(10)
+    settle(app)
+    viewer = w.viewer
+    assert viewer.plots and w.width() == 1024 and w.height() == 700
+    assert w.page_stop.visibleRegion().contains(w.page_stop.rect().center())
+    for button in (viewer.measured, viewer.fit_b, viewer.details_b, viewer.export_b):
+        assert button.width() >= button.sizeHint().width(), button.text()
+        assert button.visibleRegion().contains(button.rect().center()), button.text()
+    assert viewer.charts.main.geometry().height() > 100
+
+
 def test_simulated_actions_preserve_geometry(window):
     app, w = window
     before = snapshot(w)

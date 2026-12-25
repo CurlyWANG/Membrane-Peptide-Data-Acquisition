@@ -119,7 +119,7 @@ class MainWindow(QMainWindow):
         self.data_experiment.activated.connect(lambda _: self._refresh_data_files())
         chooser = QHBoxLayout()
         chooser.addWidget(self.data_experiment, 1)
-        chooser.addWidget(QPushButton("Open other…", clicked=self.viewer.open_dialog))
+        chooser.addWidget(QPushButton("Open other…", clicked=self.open_viewer_dialog))
         file_card.body.addLayout(chooser)
         self.report_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Experiment-report")
         self.report_future = None
@@ -957,7 +957,7 @@ class MainWindow(QMainWindow):
         self.page_stop.setVisible(key != "exp")
         if key == "data":
             # Only on entering the page, and only until something was opened: later refreshes never switch files.
-            self._auto_open = self.viewer.file is None and self._reopen_view is None
+            self._auto_open = self.viewer.path is None and self._reopen_view is None
             self._refresh_data_files()
 
     def _refresh_data_files(self):
@@ -1032,9 +1032,12 @@ class MainWindow(QMainWindow):
                   if folder != current or self.ws.experiment.report_root() == root]
         active = self.ws.recording.active
         recording = active.path if active else None
-        self.data_files.show_files(root, listed, self.viewer.file.path if self.viewer.file else None, recording)
+        shown, files = str(self.viewer.path), self.data_files
+        missing = files.root == root and (shown in files.rows or self.viewer.missing)
+        files.show_files(root, listed, self.viewer.path, recording)
+        self.viewer.refresh_summary(files.rows.get(shown), recording, missing and shown not in files.rows)
         auto, self._auto_open = self._auto_open, False
-        if auto and self.viewer.file is None and root == self.ws.experiment.report_root():
+        if auto and self.viewer.path is None and root == self.ws.experiment.report_root():
             finished = [row for _, rows in listed for row in rows
                         if row.path != recording and getattr(row, "status", "").startswith("completed")]
             if finished:
@@ -1053,12 +1056,14 @@ class MainWindow(QMainWindow):
             self.navigate("data")
         path = Path(path)
         self.data_files.reveal(path)
-        if self.viewer.file is None or self.viewer.file.path != path:
-            self.viewer.open(path)
+        active = self.ws.recording.active
+        self.viewer.recording = active.path if active else None
+        self.viewer.open(path, self.data_files.rows.get(str(path)))
 
     def open_viewer_dialog(self):
         self.navigate("data")
         self.viewer.open_dialog()
+        self.data_files.select(self.viewer.path)
 
     # ==================================================================
     # Actions
@@ -1303,25 +1308,22 @@ class MainWindow(QMainWindow):
         return [job for job in jobs if job is not None and not job.done()]
 
     def _release_folder(self, folder):
+        viewer = self.viewer
+        if viewer.path and viewer.path.is_relative_to(folder):
+            self._reopen_view = viewer.path.relative_to(folder)
+            viewer.release()
         # Never block the GUI waiting for a reader. Workstation.poll tries again.
         if self._folder_readers():
             return False
         if self.psd_tab.export_timer.isActive():
             self.psd_tab.finish_export()
-        viewer = self.viewer
-        if viewer.file and viewer.file.path.is_relative_to(folder):
-            self._reopen_view = viewer.file.path.relative_to(folder)
-            viewer._timer.stop()
-            viewer.pending = None
-            viewer.generation += 1
-            viewer.file.close()
-            viewer.file = None
         return True
 
     def _folder_changed(self, old, actual, error):
         if self._reopen_view is not None:
             relative, self._reopen_view = self._reopen_view, None
-            self.viewer.open(actual / relative)
+            if self.viewer.path is None:        # else the operator chose another file while the folder waited
+                self.viewer.open(actual / relative)
         if actual.name != old.name:
             latest = self.psd_tab.latest
             if latest and latest.is_relative_to(old):
@@ -1753,6 +1755,7 @@ class MainWindow(QMainWindow):
             QApplication.processEvents()
             time.sleep(0.05)
         if ws.experiment.corrections_pending and ws.recording.idle:
+            self.viewer.release()
             wait(self._folder_readers())
             ws.experiment.flush_corrections()
         s = self.settings

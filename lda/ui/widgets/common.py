@@ -364,6 +364,20 @@ def label(text: str = "", name: str = "", wrap: bool = False) -> QLabel:
     return l
 
 
+class ElidedLabel(QLabel):
+    """One line that ends in "…" instead of widening its parent."""
+
+    def minimumSizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance("MM…"), super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        rect = self.contentsRect()
+        painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter,
+                         self.fontMetrics().elidedText(self.text(), Qt.ElideRight, rect.width()))
+
+
 def pill(text: str, state: str = "idle") -> QLabel:
     l = QLabel(text)
     l.setObjectName("pill")
