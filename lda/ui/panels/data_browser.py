@@ -121,6 +121,8 @@ class DataBrowser(QListWidget):
         for group, counter in values.items():
             tip += [f"{group.capitalize()}: " + ", ".join(
                 f"{text} ({count} files)" if len(counter) > 1 else text for text, count in counter.items())]
+        if self.recording and any(getattr(row, "trial", "") == "IV" for row in rows):
+            tip.append("Resistance is filled in after recording stops")
         header.setToolTip("\n".join(tip))
         self.addItem(header)
         for row in rows:
@@ -146,6 +148,8 @@ class DataBrowser(QListWidget):
             tip.append(f"Note: {row.note}")
         if cell:
             tip.append(f"Resistance {cell.text} · {cell.method or cell.reason}")
+        elif getattr(row, "trial", "") == "IV" and state and state != "recording":
+            tip.append("Resistance: not computed for incomplete files")
         item.setToolTip("\n".join(tip))
         item.search = f"{item.text()} {' '.join(getattr(row, 'conditions', {}).values())}".casefold()
 
@@ -169,6 +173,12 @@ class DataBrowser(QListWidget):
                 self._describe(item)
                 self.apply_filter()
             self.viewport().update()
+
+    def shown_folders(self):
+        """Pipette folders with a file in view."""
+        view = self.viewport().rect()
+        return {self.rows[item.data(PATH)].path.parent for item in map(self.item, range(self.count()))
+                if item.data(PATH) and not item.isHidden() and self.visualItemRect(item).intersects(view)}
 
     # ---- selection -------------------------------------------------------
     def select(self, path):

@@ -38,6 +38,7 @@ from .dialogs.metadata_dialog import MetadataDialog
 from .dialogs.settings_dialog import SettingsDialog
 from .panels.data_browser import DataBrowser
 from .panels.event_log import EventLogPanel
+from .panels.file_resistance import FileResistance
 from .panels.measurements import MeasurementsPanel
 from .panels.microscope import MicroscopePanel
 from .panels.psd import PsdTab
@@ -144,6 +145,9 @@ class MainWindow(QMainWindow):
         root.addWidget(self.stack, 1)
         self.setCentralWidget(central)
         self.file_catalog = RecordingFiles(self)
+        self.file_resistance = FileResistance(self, lambda: ws.recording.active is not None,
+                                              self.data_files.shown_folders)
+        self.file_resistance.ready.connect(self.data_files.set_resistance)
         self.ws.experiment.before_rename = self._release_folder
         self._reopen_view = None
         self._auto_open = False
@@ -1034,6 +1038,7 @@ class MainWindow(QMainWindow):
         recording = active.path if active else None
         shown, files = str(self.viewer.path), self.data_files
         missing = files.root == root and (shown in files.rows or self.viewer.missing)
+        files.resistance = self.file_resistance.request([row for _, rows in listed for row in rows])
         files.show_files(root, listed, self.viewer.path, recording)
         self.viewer.refresh_summary(files.rows.get(shown), recording, missing and shown not in files.rows)
         auto, self._auto_open = self._auto_open, False
@@ -1303,7 +1308,7 @@ class MainWindow(QMainWindow):
             self._experiment_changed()
 
     def _folder_readers(self):
-        jobs = (self.viewer.future, self.file_catalog.future, self.report_future, self.psd_tab.future,
+        jobs = (self.viewer.future, self.file_catalog.future, self.file_resistance.future, self.report_future, self.psd_tab.future,
                 self.export_dialog.future if self.export_dialog else None)
         return [job for job in jobs if job is not None and not job.done()]
 
@@ -1312,6 +1317,7 @@ class MainWindow(QMainWindow):
         if viewer.path and viewer.path.is_relative_to(folder):
             self._reopen_view = viewer.path.relative_to(folder)
             viewer.release()
+        self.file_resistance.cancel()
         # Never block the GUI waiting for a reader. Workstation.poll tries again.
         if self._folder_readers():
             return False
@@ -1342,6 +1348,8 @@ class MainWindow(QMainWindow):
             self.session.refresh()
             self.recording_tab.refresh_files()
             self._save_experiment()
+        else:
+            self._refresh_data_files()          # resistances still missing were dropped for the rename
         if error:
             QMessageBox.warning(self, "Folder rename", error)
 
@@ -1756,6 +1764,7 @@ class MainWindow(QMainWindow):
             time.sleep(0.05)
         if ws.experiment.corrections_pending and ws.recording.idle:
             self.viewer.release()
+            self.file_resistance.cancel()
             wait(self._folder_readers())
             ws.experiment.flush_corrections()
         s = self.settings
@@ -1776,6 +1785,7 @@ class MainWindow(QMainWindow):
         self.dispose_microscope()
         release_plot_menus(self)
         self.file_catalog.shutdown()
+        self.file_resistance.shutdown()
         self.report_worker.shutdown(wait=False, cancel_futures=True)
         self.viewer.close()
         super().closeEvent(e)
