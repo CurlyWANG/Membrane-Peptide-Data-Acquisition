@@ -306,7 +306,7 @@ class PlotArea(QWidget):
         max_pts = max(400, int(width_px) * 2)
         for _plot, ri, c, curve in self.curves:
             if ri < data.shape[0] and curve.isVisible():
-                xx, yy = minmax(x, c.to_physical(data[ri]), max_pts)
+                xx, yy = minmax(x, self.ws.to_physical(c, data[ri], start), max_pts)
                 curve.setData(xx, yy, connect="finite")
 
     def _x_changed(self, *_):
@@ -371,13 +371,12 @@ class PlotArea(QWidget):
                     parts.append(f"Δ{ABBR.get(c.role, c.name)} {fmt_value(vb - va, c.unit)}")
         self.cursor_label.setText("   ".join(parts))
 
-    @staticmethod
-    def _value_at(ring, row, c, t, rate):
+    def _value_at(self, ring, row, c, t, rate):
         k = int(round(t * rate))
-        _, d = ring.get(k, k + 1)
+        start, d = ring.get(k, k + 1)
         if d.shape[1] == 0 or row >= d.shape[0]:
             return None
-        return float(c.to_physical(d[row, 0]))
+        return float(self.ws.to_physical(c, d[row], start)[0])
 
     # ---- event markers ------------------------------------------------------
     def add_marker(self, sample: int, text: str) -> None:

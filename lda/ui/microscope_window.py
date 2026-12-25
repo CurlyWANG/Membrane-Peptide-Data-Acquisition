@@ -499,7 +499,7 @@ class MicroscopeWindow(QWidget):
         self.last_plot = key
         start, data = ring.get(end - int(5 * rate), end)
         x = (start + np.arange(data.shape[1]) - end) / rate
-        y = m.cur.to_physical(data[m.idx[m.cur.id]])
+        y = self.main.ws.to_physical(m.cur, data[m.idx[m.cur.id]], start)
         self.curve.setData(*minmax(x, y, 520), connect="finite")
         self.plot_widget.setXRange(-5, 0, padding=0)
         if self.unit != m.cur.unit:

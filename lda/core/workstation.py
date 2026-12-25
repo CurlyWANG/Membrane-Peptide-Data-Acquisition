@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
+
 from .. import APP_NAME, __version__, diagnostics
 from ..hardware import backend_class
 from ..hardware.xe_stage import StageBuffer
@@ -94,6 +96,9 @@ class Workstation:
         self._run_history: collections.deque = collections.deque(maxlen=200)
         self._sweep_runs: dict = {}
         self.device_simulated = False
+        # [(first sample, {channel id: (scale, offset)})] of the samples in the ring. Empty while
+        # one set of scales, the current one, applies to all of them.
+        self._scale_history: list = []
 
         self.bus.subscribe("acquisition.fault", self._on_acquisition_error)
         self.bus.subscribe("acquisition.stopped", self._on_acquisition_stopped)
@@ -117,6 +122,7 @@ class Workstation:
         if errs:
             raise WorkstationError("\n".join(errs))
         self.profile = profile
+        self._scale_history = []  # The channels may differ now, so the trace follows the new profile.
         self.experiment.simulated = profile.simulated
         self.bus.publish("profile.changed", profile)
 
@@ -129,18 +135,55 @@ class Workstation:
         """
         amp = self.profile.amplifier
         old = {k: getattr(amp, k) for k in changes}
+        before = self._channel_scales()
         for k, v in changes.items():
             setattr(amp, k, v)
         changed = amp.apply_to(self.profile.channels)
         diff = ", ".join(f"{k} {old[k]:g} → {changes[k]:g}" for k in changes if old[k] != changes[k])
         if diff:
             scales = {c.id: c.scale for c in self.profile.channels}
-            sample = self.acquisition.next_index if self.monitoring else None
-            self.recording.add_calibration(sample, {c.id: (c.scale, c.offset) for c in self.profile.channels},
-                                           asdict(amp))
+            first = self.acquisition.next_index
+            sample = first if self.monitoring else None
+            self._note_scale_change(first, before)
+            self.recording.add_calibration(sample, self._channel_scales(), asdict(amp))
             self.recording.add_marker(sample, "amplifier_change", diff, {"scales": scales})
             self.add_event("Amplifier changed", diff, sample, internal=True)
         return changed
+
+    def _channel_scales(self) -> dict:
+        return {c.id: (c.scale, c.offset) for c in self.profile.channels}
+
+    def _note_scale_change(self, first: int, before: dict) -> None:
+        """Remember that samples from `first` on have the current scales and earlier ones do not."""
+        after = self._channel_scales()
+        ring = self.acquisition.ring
+        if after == before or ring is None:
+            return
+        history = (self._scale_history or [(0, before)]) + [(first, after)]
+        # Keep one record at or before the oldest sample still in the ring, and all later ones.
+        while len(history) > 1 and history[1][0] <= ring.start:
+            del history[0]
+        self._scale_history = history
+
+    def to_physical(self, channel, raw: np.ndarray, start: int) -> np.ndarray:
+        """Convert live samples [start, start + raw.size) of one input or output channel.
+
+        Each sample is converted with the scale in effect when it was acquired. `raw` is one row
+        of the acquisition ring and `start` the first sample index the ring returned with it.
+        """
+        if raw.ndim != 1:
+            raise ValueError("to_physical converts one channel at a time.")
+        history = self._scale_history
+        if not history or history[-1][0] <= start:
+            return channel.to_physical(raw)
+        out = np.empty(raw.size)
+        a = 0
+        for k, (_, scales) in enumerate(history):
+            b = raw.size if k + 1 == len(history) else min(raw.size, max(0, history[k + 1][0] - start))
+            scale, offset = scales[channel.id]
+            out[a:b] = raw[a:b] * scale + offset
+            a = b
+        return out
 
     def discover(self):
         return backend_class(self.profile.backend).discover()
@@ -195,6 +238,7 @@ class Workstation:
         self.protocols.configure(p)
         self.last_error = ""
         self.fault_session = None
+        self._scale_history = []
         self.monitoring = True
         try:
             self.acquisition.start(self.backend, p, self.output)

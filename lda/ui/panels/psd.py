@@ -210,9 +210,9 @@ class PsdTab(QWidget):
         if self.last_key == key:
             return
         self.last_key = key
-        _, raw = ring.get(end - min(round(2 * rate), 131072), end)
+        start, raw = ring.get(end - min(round(2 * rate), 131072), end)
         c = self.ws.profile.inputs()[row]
-        samples = c.to_physical(raw[row])
+        samples = self.ws.to_physical(c, raw[row], start)
         if samples.size < 64 or not np.isfinite(samples).all():
             self.curve.clear()
             self.plot.refresh_cursor()

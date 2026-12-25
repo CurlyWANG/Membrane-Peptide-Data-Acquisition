@@ -199,14 +199,14 @@ class MeasurementsPanel(QWidget):
             self._mark_rows()
             return
         rate = ws.profile.sample_rate
-        _, d = ring.last(max(10, int(self.avg_s * rate)))
+        start, d = ring.last(max(10, int(self.avg_s * rate)))
         for row, value in enumerate(self.raw_values):
             value.setText(f"{d[row, -1]:.4f} V")
         self.rows["r"].setText("—")
         self.rows["g"].setText("—")
         vm_mean = cur_mean = None
         if self.vm is not None and self.vm.id in self.idx:
-            vm_mean = float(np.mean(self.vm.to_physical(d[self.idx[self.vm.id]])))
+            vm_mean = float(np.mean(ws.to_physical(self.vm, d[self.idx[self.vm.id]], start)))
             self._set("v", f"{vm_mean:.2f}", self.vm.unit)
         has_current = self.cur is not None and self.cur.id in self.idx
         self._set_saturated(has_current and self.cur.name in ws.acquisition.stats.get("saturated", set()))
@@ -214,14 +214,15 @@ class MeasurementsPanel(QWidget):
             self.rows["i"].setText("Saturated")
             self.rows["n"].setText("—")
         elif has_current:
-            x = self.cur.to_physical(d[self.idx[self.cur.id]])
+            x = ws.to_physical(self.cur, d[self.idx[self.cur.id]], start)
             cur_mean = float(np.mean(x))
             self._set("i", f"{cur_mean:.2f}", self.cur.unit)
             self._set("n", f"{rms_noise(x):.2f}", self.cur.unit)
             if self.cmd is not None and self.cmd.id in self.out_idx:
-                _, dd = ring.last(int(1.5 * rate))
-                res = step_resistance(self.cmd.to_physical(dd[self.n_in + self.out_idx[self.cmd.id]]),
-                                      self.cur.to_physical(dd[self.idx[self.cur.id]]), rate, 0.005, self.avg_s / 2)
+                step_start, dd = ring.last(int(1.5 * rate))
+                res = step_resistance(
+                    ws.to_physical(self.cmd, dd[self.n_in + self.out_idx[self.cmd.id]], step_start),
+                    ws.to_physical(self.cur, dd[self.idx[self.cur.id]], step_start), rate, 0.005, self.avg_s / 2)
                 if res.valid and self.cmd.unit == "mV" and self.cur.unit == "pA":
                     self._set("r", *fmt_si(res.resistance_gohm * 1e9, "Ω"))
                     self.rows["r"].setToolTip(f"ΔV {res.delta_v:.4g} mV, ΔI {res.delta_i:.4g} pA")
@@ -230,9 +231,9 @@ class MeasurementsPanel(QWidget):
             v_ref = vm_mean if vm_mean is not None else ws.output_value(self.cmd.id) if self.cmd else None
             if v_ref is not None and self.cur.unit == "pA":
                 self._set("g", *fmt_si(apparent_conductance_ns(v_ref, cur_mean) * 1e-9, "S"))
-        _, ds = ring.last(max(10, int(self.stat_s * rate)))
+        stat_start, ds = ring.last(max(10, int(self.stat_s * rate)))
         for r, c in enumerate(self.ins):
-            x = c.to_physical(ds[r])
+            x = ws.to_physical(c, ds[r], stat_start)
             for k, val in ((1, np.mean(x)), (2, np.std(x)), (3, np.ptp(x))):
                 self.table.item(r, k).setText(fmt_value(float(val), digits=4))
         self._mark_rows()

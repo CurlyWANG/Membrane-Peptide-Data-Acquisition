@@ -67,3 +67,51 @@ def ui_sim_clock(monkeypatch):
         return min(elapsed(device), device._delivered + int(device.rate * .05))
 
     monkeypatch.setattr(SimulatedDAQ, "_elapsed_samples", clock)
+
+
+@pytest.fixture
+def pausable_sim_clock(ui_sim_clock, monkeypatch):
+    """The clock above, which a test can also hold still.
+
+    The simulated DAQ turns current into volts with the gain of the moment, on its own thread. A
+    test that changes the gain holds the clock first, so that no block is being produced and the
+    change falls exactly between two samples. Keep a hold well below the 5 s no-data limit.
+    """
+    import contextlib
+    import threading
+    import time
+
+    from lda.hardware.simulated_daq import SimulatedDAQ
+
+    running = SimulatedDAQ._elapsed_samples
+    lock = threading.Lock()
+    state = {"held": False, "at": None}
+
+    def clock(device):
+        with lock:
+            if not state["held"]:
+                return running(device)
+            if state["at"] is None:
+                state["at"] = running(device)
+            return state["at"]
+
+    monkeypatch.setattr(SimulatedDAQ, "_elapsed_samples", clock)
+
+    @contextlib.contextmanager
+    def hold(acquisition):
+        with lock:
+            state.update(held=True, at=None)
+        try:
+            deadline, last, since = time.time() + 2, None, time.time()
+            while time.time() - since < .06:
+                now = (acquisition.next_index, acquisition.ring.end)
+                if now != last:
+                    last, since = now, time.time()
+                assert time.time() < deadline, "the simulated DAQ did not come to rest"
+                time.sleep(.005)
+            yield acquisition.next_index
+        finally:
+            with lock:
+                state.update(held=False, at=None)
+
+    return hold
