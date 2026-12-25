@@ -187,3 +187,63 @@ def test_new_hardware_profile_starts_without_last_values(window):
     assert window.measure.panel.title.text() == "Measured Values"
     assert ink(window.measure.rows["v"]) == window.measure.vm.color.lower()
     assert ink(window.measure.rows["n"]) != window.theme["muted"].lower()
+
+
+# ---------------------------------------------------------------- saturated input (set by the tests, not real)
+
+def set_saturated(w, *names):
+    w.ws.acquisition.stats["saturated"] = set(names)
+    w._update_ui()
+
+
+def test_simulated_saturation_hides_the_values_derived_from_current(window):
+    w = window
+    monitor(w)
+    tip = "Not available while the current input is saturated"
+    before = {key: w.measure.rows[key].toolTip() for key in "gn"}
+    set_saturated(w, w.measure.cur.name)
+    now = shown(w)
+    assert now["i"] == "Saturated" and ink(w.measure.rows["i"]) == w.theme["rec"].lower()
+    assert [now[key] for key in "grn"] == ["—"] * 3
+    assert all(w.measure.rows[key].toolTip() == tip for key in "grn")
+    assert now["v"].endswith(" mV")
+
+    set_saturated(w)
+    now = shown(w)
+    assert now["i"].endswith(" pA") and ink(w.measure.rows["i"]) == w.measure.cur.color.lower()
+    assert now["n"] != "—" and now["g"] != "—"
+    assert {key: w.measure.rows[key].toolTip() for key in "gn"} == before
+    assert w.measure.rows["r"].toolTip() != tip
+
+
+def test_simulated_voltage_saturation_leaves_the_readings(window):
+    monitor(window)
+    set_saturated(window, window.measure.vm.name)
+    assert "—" not in (shown(window)["i"], shown(window)["n"], shown(window)["g"])
+    assert window.saturation_label.text() == f"● Input saturated: {window.measure.vm.name}"
+
+
+def test_saturation_notice_does_not_cover_the_status_bar(window):
+    w = window
+    monitor(w)
+    assert w.saturation_label.isHidden()
+    w.ws.bus.publish("acquisition.saturation", [w.measure.cur.name])
+    set_saturated(w, w.measure.cur.name, w.measure.vm.name)
+    settle()
+    assert w.saturation_label.isVisible()
+    names = ", ".join(sorted((w.measure.cur.name, w.measure.vm.name)))
+    assert w.saturation_label.text() == f"● Input saturated: {names}"
+    assert w.statusBar().currentMessage() == ""
+    assert w.st["hw"].isVisible()
+    set_saturated(w)
+    assert w.saturation_label.isHidden()
+
+
+def test_stopping_while_saturated_keeps_the_word_in_grey(window):
+    w = window
+    monitor(w)
+    set_saturated(w, w.measure.cur.name)
+    w.toggle_monitoring(False)
+    w._update_ui()
+    assert shown(w)["i"] == "Saturated" and ink(w.measure.rows["i"]) == w.theme["muted"].lower()
+    assert w.saturation_label.isHidden()

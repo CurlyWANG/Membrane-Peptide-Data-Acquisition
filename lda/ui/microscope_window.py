@@ -521,8 +521,12 @@ class MicroscopeWindow(QWidget):
             if key.endswith(" Z") and (value == "—" or w.ws.recording.stage_trace is None):
                 value = "— Not connected"
             line.display(value)
-            old = w.measure.stale and key in DAQ_ROWS
-            line.set_color(w.theme["muted" if old else READING_COLORS.get(key, "text")])
+            color = READING_COLORS.get(key, "text")
+            if w.measure.stale and key in DAQ_ROWS:
+                color = "muted"
+            elif w.measure.saturated and key == "i":
+                color = "rec"
+            line.set_color(w.theme[color])
         title = w.measure.last_title("Readings", "Last readings")
         self.reading_title.setToolTip(title)
         # The narrow column has no room for the full fault title beside the fold button.

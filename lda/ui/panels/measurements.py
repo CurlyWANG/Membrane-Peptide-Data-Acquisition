@@ -12,6 +12,7 @@ from ..theme import icon
 from ..widgets.common import Card, ReadingLabel, fmt_si, fmt_value
 
 DAQ_ROWS = ("v", "i", "g", "r", "n")     # the stage rows below them come from SICM and stay live
+SATURATED_TIP = "Not available while the current input is saturated"
 STAT_WINDOWS = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0]
 
 
@@ -28,6 +29,7 @@ class MeasurementsPanel(QWidget):
         lay.setSpacing(8)
 
         self.stale = False      # the DAQ rows show the last readings of a stopped acquisition
+        self.saturated = False  # the shown current input is at its range limit
         self.row_colors = {}
         self.panel = panel = Card("Measured Values", margins=(4, 3, 4, 3), spacing=2)
         lay.addWidget(panel)
@@ -151,6 +153,7 @@ class MeasurementsPanel(QWidget):
         self.table.setFixedHeight(28 + 26 * max(1, len(ins)))
         for v in self.rows.values():
             v.setText("—")
+        self._set_saturated(False)
         self._mark_rows()
 
     def last_title(self, live, last):
@@ -166,10 +169,21 @@ class MeasurementsPanel(QWidget):
         channels = {"v": self.vm, "i": self.cur}
         for key in DAQ_ROWS:
             channel = channels.get(key)
-            color = self.theme["muted"] if self.stale else channel.color if channel else ""
+            if self.stale:
+                color = self.theme["muted"]
+            elif key == "i" and self.saturated:
+                color = self.theme["rec"]
+            else:
+                color = channel.color if channel else ""
             if self.row_colors.get(key) != color:
                 self.row_colors[key] = color
                 self.rows[key].setStyleSheet(f"color: {color};" if color else "")
+
+    def _set_saturated(self, saturated):
+        if self.saturated != saturated:
+            self.saturated = saturated
+            for key in ("g", "r", "n"):
+                self.rows[key].setToolTip(SATURATED_TIP if saturated else "")
 
     def _set(self, key, value, unit):
         if value == "-0.00":
@@ -194,17 +208,20 @@ class MeasurementsPanel(QWidget):
         if self.vm is not None and self.vm.id in self.idx:
             vm_mean = float(np.mean(self.vm.to_physical(d[self.idx[self.vm.id]])))
             self._set("v", f"{vm_mean:.2f}", self.vm.unit)
-        sat = ws.acquisition.stats.get("saturated", set())
-        if self.cur is not None and self.cur.id in self.idx:
+        has_current = self.cur is not None and self.cur.id in self.idx
+        self._set_saturated(has_current and self.cur.name in ws.acquisition.stats.get("saturated", set()))
+        if self.saturated:
+            self.rows["i"].setText("Saturated")
+            self.rows["n"].setText("—")
+        elif has_current:
             x = self.cur.to_physical(d[self.idx[self.cur.id]])
             cur_mean = float(np.mean(x))
-            self._set("i", "saturated" if self.cur.name in sat else f"{cur_mean:.2f}", "" if self.cur.name in sat else self.cur.unit)
+            self._set("i", f"{cur_mean:.2f}", self.cur.unit)
             self._set("n", f"{rms_noise(x):.2f}", self.cur.unit)
             if self.cmd is not None and self.cmd.id in self.out_idx:
                 _, dd = ring.last(int(1.5 * rate))
                 res = step_resistance(self.cmd.to_physical(dd[self.n_in + self.out_idx[self.cmd.id]]),
-                                      self.cur.to_physical(dd[self.idx[self.cur.id]]), rate, 0.005, self.avg_s / 2,
-                                      saturated=self.cur.name in sat)
+                                      self.cur.to_physical(dd[self.idx[self.cur.id]]), rate, 0.005, self.avg_s / 2)
                 if res.valid and self.cmd.unit == "mV" and self.cur.unit == "pA":
                     self._set("r", *fmt_si(res.resistance_gohm * 1e9, "Ω"))
                     self.rows["r"].setToolTip(f"ΔV {res.delta_v:.4g} mV, ΔI {res.delta_i:.4g} pA")

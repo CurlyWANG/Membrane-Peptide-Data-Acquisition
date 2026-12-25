@@ -271,6 +271,12 @@ def test_large_window_marks_last_readings(main, opened_after_stop):
     assert title.text() == "Readings"
     assert ink(view.readings["i"][0]) == main.theme["trace_i"].lower()
     assert ink(view.readings["g"][0]) == main.theme["text"].lower()
+    until(lambda: main._update_ui() or main.ws.acquisition.ring.end)
+    main.ws.acquisition.stats["saturated"] = {main.measure.cur.name}
+    main._update_ui()
+    view.sync()
+    assert view.readings["i"][0].value == "Saturated" and view.readings["n"][0].value == "—"
+    assert ink(view.readings["i"][0]) == main.theme["rec"].lower()
 
 
 def test_compact_reading_size_is_independent_of_value(main, monkeypatch):

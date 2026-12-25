@@ -738,6 +738,12 @@ class MainWindow(QMainWindow):
                                          " border-radius: 4px; padding: 1px 8px; font-weight: 600; }")
         self.journal_label.hide()
         sb.addPermanentWidget(self.journal_label)
+        # A permanent label: a temporary message would hide the hardware states on the left.
+        self.saturation_label = QLabel(objectName="inputSaturated")
+        self.saturation_label.setStyleSheet(f"color: {self.theme['rec']}; font-weight: 600;")
+        self.saturation_label.setToolTip("The input signal is at the limit of its range, so its value is not reliable.")
+        self.saturation_label.hide()
+        sb.addPermanentWidget(self.saturation_label)
 
     def _update_video_label(self):
         elapsed = self.microscope.video_elapsed
@@ -1403,8 +1409,6 @@ class MainWindow(QMainWindow):
             self._folder_changed(*payload)
         elif topic == "ui.error":
             self._error("Automation stopped", str(payload))
-        elif topic == "acquisition.saturation":
-            self.statusBar().showMessage(f"Input saturated: {', '.join(payload)}", 3000)
         elif topic == "acquisition.ao_margin_low":
             self.statusBar().showMessage(f"Output buffer margin fell to {payload:.0f} ms. If this repeats, increase "
                                          f"the output lead time in Hardware configuration.", 8000)
@@ -1590,6 +1594,10 @@ class MainWindow(QMainWindow):
         if st["disk_free"] is not None and ws.disk_total:
             self.st["disk"].setText(f"Disk: {fmt_bytes(st['disk_free'])} free "
                                     f"({100 * st['disk_free'] / ws.disk_total:.0f}%)")
+        saturated = sorted(st["saturated"]) if mon else []
+        self.saturation_label.setVisible(bool(saturated))
+        if saturated:
+            self.saturation_label.setText(f"● Input saturated: {', '.join(saturated)}")
         self.measure.update_values()
         if self.large_view and self.large_view.subscribed:
             self.large_view.sync()
