@@ -271,6 +271,10 @@ set "LDA_HOME=%TEMP%\lda-alpha18-check"
 4. 停止 Monitoring，标题变为 **Last values**，读数变灰。重新 Monitor 后恢复。
 5. 在 Data 和 Devices 页 Arm 并施加 200 mV，页首以琥珀色显示 **AO0 ARMED 200.0 mV** 和下一份文件名。
 6. Builder 中新建协议，不命名。Arm 后点 **Run Protocol**，只打开已存协议列表，输出不变。命名保存后，按钮上方显示该名字，再点即运行。在日常使用的系统缩放下，长名字以省略号结尾，按钮文字完整。
-7. 若能安全触发 DAQ 故障（例如录制时断开设备 USB 或用厂家工具复位），核对弹窗中的文件名、安全输出说明和 **Open log** 打开的位置。PCI 板卡不要带电插拔；无法安全触发时记为未验证。
+7. 不要为了检查而制造硬件故障。以后使用中如果自然出现 DAQ 故障，核对弹窗中的文件名、安全输出说明和 **Open log** 打开的位置，并保留日志和该文件。没有遇到就记为未验证。
 8. 关闭程序，用 `run_simulation.bat` 启动，打开硬件配置窗口，保持 Simulation 点 Apply 后退出。再用 `run_windows.bat` 启动，设备、接线和量程应与原来一致。
-9. 关闭程序，把 `current.json` 改成无效内容，再用 `run_windows.bat` 启动。应出现提示，并留有原文件的备份。关闭程序，用第一步的副本恢复 `current.json`，重新启动确认配置正确。
+9. 关闭程序，把 `current.json` 改成无效内容，再用 `run_windows.bat` 启动。应出现提示，并留有原文件的备份。关闭程序，用开始前手工复制的副本恢复 `current.json`，重新启动确认配置正确。
+10. 模型电路上保持稳定的非零电流，开始 Monitor，时间窗设为 10 s 以上。把放大器增益和主窗口的 **Gain α** 一起换到相邻档位。切换前的波形应保持原来的 pA 数值，切换后的读数与原来相符，两次操作之间的短暂偏差属正常。停止 Monitoring，打开硬件配置窗口，在 Amplifier 页改 α 后点 **Apply**，之前画出的波形应全部按新系数重画。最后把 α 改回与放大器一致，再点 **Apply**。
+11. 连续 Monitor 满 3 小时后（可与长时间运行检查一起做）录制约 2 s，在 Data 中点 **Export selection to CSV…**。用记事本打开，不要用 Excel，它会减少显示的位数。`time_s` 逐行增加，相邻两行相差 1 ÷ 采样率，50 kS/s 时为 0.00002 s。
+12. **Hardware profile not saved** 只应在保存失败时出现。前面各步切换增益和点 Apply 时都不应弹出，重新启动后设置应保留。不要故意锁住或改权限来触发。以后如果出现，记录弹窗中的路径和原因，关掉占用该文件的程序，再点一次 **Apply**，确认不再弹出。
+13. 用 `run_simulation.bat` 启动，不接触真实输出。在 Builder 新建只有一段 Hold 的协议，Level 填 10，命名保存。在 **Protocols → Actions → Export…** 导出，用记事本把 `"level"` 后面的数字加上引号（即 `"10"`），保存后用 **Import…** 导入，程序会在重名后加上 “(2)”。Monitor、Arm 后从 **Run Protocol** 下拉菜单选带 “(2)” 的那个，应弹出 **Run protocol**，写着 `Segment 1: Level must be a number.`，输出保持不变，没有新文件。检查后删除这两个协议。
