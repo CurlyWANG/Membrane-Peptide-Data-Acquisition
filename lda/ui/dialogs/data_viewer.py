@@ -114,6 +114,7 @@ class DataViewer(QWidget):
         self.note = FileNoteEdit()
         self.note.setAccessibleName("Note of the shown file")
         self.note.setPlaceholderText(NOTE_HINT)
+        self.note.setEnabled(False)         # until a file is open
         self.note.returnPressed.connect(self._note_entered)
         self.note.editingFinished.connect(self._note_finished)
         self.note_problem = ElidedLabel("")
@@ -608,7 +609,7 @@ class DataViewer(QWidget):
     # ---- details ---------------------------------------------------------
     def _show_details(self, on):
         self.details.setVisible(on)
-        self.split.setSizes([700, 300])
+        self._share_space()
         self._fill_metadata()
 
     def _fill_details(self):
@@ -794,9 +795,19 @@ class DataViewer(QWidget):
                 self.note_row.addWidget(self.note)
             else:
                 self.tools.insertWidget(0, self.note, 1)
-        for split in (self.split, self.charts):
-            if split.orientation() != way:
-                split.setOrientation(way)
+        if self.split.orientation() != way:
+            self.split.setOrientation(way)
+            self.charts.setOrientation(way)
+            self._share_space()
+
+    def _share_space(self):
+        """Below each other there is no room for traces, I–V plot and Details, so Details replaces the I–V plot."""
+        narrow = self.split.orientation() == Qt.Vertical
+        self.charts.set_iv_allowed(not (narrow and self.details_b.isChecked()))
+        # Sizes have to add up to the real space: Qt takes any excess from the traces alone.
+        space = self.split.height() if narrow else self.split.width()
+        details = round(space * .35) if narrow else 300
+        self.split.setSizes([space - details, details])
 
     def closeEvent(self, e):
         self._cancel()

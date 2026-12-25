@@ -72,6 +72,7 @@ class TracePlots(QSplitter):
         self.setStretchFactor(1, 3)
         self.setSizes([700, 300])
         self.iv.hide()
+        self.iv_allowed, self.has_iv = True, False
 
         self.cursors = []
         self._mouse = None
@@ -184,7 +185,13 @@ class TracePlots(QSplitter):
             self.iv_curve.setSymbol("o" if few else None)
             self.iv_curve.setData(*view.iv)
             self.iv.enableAutoRange()
-        self.iv.setVisible(view.iv is not None)
+        self.has_iv = view.iv is not None
+        self.set_iv_allowed(self.iv_allowed)
+
+    def set_iv_allowed(self, allowed):
+        """Hide the I–V plot while its space is needed for something else."""
+        self.iv_allowed = allowed
+        self.iv.setVisible(self.has_iv and allowed)
 
     def set_curves(self, curves):
         """curves: channel key -> (seconds, values)."""

@@ -501,3 +501,28 @@ def test_narrow_viewer_stacks_iv_and_details(viewer, show, iv):
     viewer.resize(700, 700)
     QApplication.processEvents()
     assert viewer.charts.orientation() == viewer.split.orientation() == Qt.Vertical
+
+
+def test_details_leave_room_for_the_traces_in_a_narrow_window(viewer, show, iv):
+    """At 1024x700 the viewer is about 700x650."""
+    show(iv)
+    viewer.resize(700, 650)
+    QApplication.processEvents()
+    assert viewer.charts.iv.isVisible()
+    viewer.details_b.click()
+    QApplication.processEvents()
+    assert viewer.details.isVisible() and not viewer.charts.iv.isVisible()
+    assert viewer.charts.main.vb.height() >= 120
+    show(iv)                                    # drawing a file does not bring the I–V plot back
+    assert not viewer.charts.iv.isVisible()
+    viewer.resize(1200, 700)                    # wide: everything fits side by side
+    QApplication.processEvents()
+    assert viewer.charts.iv.isVisible() and viewer.details.isVisible()
+    viewer.resize(700, 650)
+    viewer.details_b.click()
+    QApplication.processEvents()
+    assert viewer.charts.iv.isVisible()
+
+
+def test_note_box_disabled_without_file(viewer):
+    assert not viewer.note.isEnabled()
