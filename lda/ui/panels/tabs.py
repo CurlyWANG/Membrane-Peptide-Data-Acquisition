@@ -680,7 +680,7 @@ class RecordingTab(QWidget):
             for j, value in enumerate(values):
                 if path not in old:
                     item = QTableWidgetItem(value)
-                    item.setToolTip(value)
+                    item.setToolTip(str(path) if j == 0 else value)
                     if j == 0:
                         item.setData(Qt.UserRole, str(path))
                     elif j == self.NOTE_COLUMN:

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QListWidget, QListWidge
 
 from ...storage.tdms_reader import RecordingFile
 from ..widgets.plot_area import release_plot_menus
-from ..widgets.common import fmt_duration, label, pill, set_state
+from ..widgets.common import file_label, fmt_duration, label, pill, set_state
 
 
 class DataViewer(QWidget):
@@ -123,7 +123,7 @@ class DataViewer(QWidget):
         self.overview_curve.clear()
         self.title.setToolTip(str(path))
         self.info.setToolTip(f"Recorded with {f.props.get('app_version', 'unknown')} · {f.props.get('app_commit', 'unknown')}")
-        self.title.setText(path.name)
+        self.title.setText(file_label(path.name))
         st = f.status
         state = "ok" if st == "completed" else ("sim" if st == "external" else "rec")
         self.status.setText({"external": "External TDMS file"}.get(st, st.replace("_", " ")))

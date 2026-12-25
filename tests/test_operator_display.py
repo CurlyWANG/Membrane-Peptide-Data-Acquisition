@@ -74,12 +74,40 @@ def test_file_lists_drop_the_extension_but_keep_the_path(window):
     window._show_recording_files((folder, root, {root: "Exp"}, {folder: [row]}))
     cell = window.recording_tab.files.item(0, 0)
     assert cell.text() == "0001-IV-001" and cell.data(Qt.UserRole) == str(row.path)
+    row = SimpleNamespace(**{**vars(row), "size": 2e6})      # a refreshed row keeps its tooltips
+    window._show_recording_files((folder, root, {root: "Exp"}, {folder: [row]}))
+    tips = [window.recording_tab.files.item(0, column).toolTip() for column in (0, 4)]
+    assert tips == [str(row.path), "2.0 MB"]
     item = window.data_files.item(1)
     assert item.text().startswith("0001-IV-001\n") and item.toolTip() == str(row.path)
     window._filter_data_files("0001-IV-001.tdms")     # pasted from the file manager
     assert not item.isHidden()
     window._filter_data_files("0002")
     assert item.isHidden()
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    ("", True), ("0001-IV-001.tdms", True), ("0001-IV-001.TDMS", True), (".tdms", False), (".TDMS", False)])
+def test_data_filter_ignores_the_extension_only_after_a_name(window, text, found):
+    from types import SimpleNamespace
+    folder = window.ws.experiment.folder()
+    row = SimpleNamespace(path=folder / "0001-IV-001.tdms", trial=1, label="", duration=1.0, size=1e6, clock="10:00",
+                          note="")
+    window.navigate("data")
+    root = window.ws.experiment.report_root()
+    window._show_recording_files((folder, root, {root: "Exp"}, {folder: [row]}))
+    window._filter_data_files(text)
+    assert [window.data_files.item(i).isHidden() for i in range(2)] == [not found] * 2   # group header and file
+
+
+def test_viewer_title_drops_the_extension_but_keeps_the_path(window, tmp_path):
+    from nptdms import ChannelObject, TdmsWriter
+    path = tmp_path / "0001-IV-001.tdms"
+    with TdmsWriter(str(path)) as writer:
+        writer.write_segment([ChannelObject("Raw", "Current", [0.0, 1.0, 2.0], {"wf_increment": .001})])
+    window.viewer.open(path)
+    assert window.viewer.title.text() == "0001-IV-001"
+    assert window.viewer.title.toolTip() == str(path)
 
 
 def test_step_panel_counts_trials(window):

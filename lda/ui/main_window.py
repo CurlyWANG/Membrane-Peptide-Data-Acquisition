@@ -1048,7 +1048,7 @@ class MainWindow(QMainWindow):
 
     def _filter_data_files(self, text):
         header, matches = None, 0
-        text = file_label(text)      # a pasted full file name still finds its row
+        text = file_label(text) or text      # a pasted full file name finds its row; ".tdms" alone finds none
         for row in range(self.data_files.count()):
             item = self.data_files.item(row)
             if not item.data(Qt.UserRole):
