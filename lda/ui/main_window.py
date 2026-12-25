@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gc
+import html
 import math
 import ipaddress
 import json
@@ -14,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QTextDocumentFragment
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
@@ -393,7 +394,7 @@ class MainWindow(QMainWindow):
         lay.addStretch()
         self.workspace_title = QLabel(objectName="muted")
         lay.addWidget(self.workspace_title)
-        self.page_status = QLabel()
+        self.page_status = QLabel(textFormat=Qt.RichText)
         self.page_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.page_stop = QPushButton("Stop all  F12", objectName="stopAll", clicked=self.stop_all)
         for widget in (self.page_status, self.page_stop):
@@ -1632,7 +1633,18 @@ class MainWindow(QMainWindow):
         self.record_b.setToolTip(name)
         self.record_tile.setToolTip(name)
         self.pill_rec.setText(_dot(t["rec"], f"Recording {fmt_duration(rec.duration())}") if rec else "Next file")
-        self.page_status.setText("  ·  ".join(("Monitoring" if mon else "Inputs off", self.ao_caption.text(), self.ao_value.text(), self.pill_rec.text())))
+        self._update_page_status(mon, bool(st["error"]), armed and cmd is not None, port, name)
+
+    def _update_page_status(self, monitoring, fault, armed, port, file_name):
+        t, gap = self.theme, "&nbsp;&nbsp;·&nbsp;&nbsp;"
+        value = self.ao_value.text()
+        inputs = "Monitoring" if monitoring else _dot(t["rec"], "DAQ fault") if fault else "Inputs off"
+        output = (f"<span style='color:{t['armed']}; font-weight:600'>{html.escape(f'{port} ARMED {value}')}</span>" if armed
+                  else f"{html.escape(self.ao_caption.text())}{gap}{html.escape(value)}")
+        text = gap.join((inputs, output, f"{self.pill_rec.text()} {html.escape(file_name)}"))
+        if self.page_status.text() != text:
+            self.page_status.setText(text)
+            self.page_status.setToolTip(QTextDocumentFragment.fromHtml(text).toPlainText().replace("\u00a0", " "))
 
     # ==================================================================
     # Persistence

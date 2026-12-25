@@ -358,3 +358,57 @@ def test_top_bar_names_the_daq_fault_in_full(window, fault_boxes):
     assert w.pill_mon.sizeHint().width() <= w.pill_mon.width()
     monitor(w)
     assert w.pill_mon.text() == "Inputs"
+
+
+# ---------------------------------------------------------------- Data and Devices page header
+
+def plain(label):
+    from PySide6.QtGui import QTextDocumentFragment
+    return QTextDocumentFragment.fromHtml(label.text()).toPlainText().replace("\u00a0", " ")
+
+
+def test_page_status_shows_output_and_next_file(window):
+    w = window
+    w.navigate("data")
+    w._update_ui()
+    assert plain(w.page_status) == "Inputs off  ·  Output · AO0  ·  — mV  ·  Next file 0000-IV-000-SIM"
+    monitor(w)
+    assert plain(w.page_status) == "Monitoring  ·  Output · AO0  ·  0.0 mV  ·  Next file 0000-IV-000-SIM"
+    assert w.theme["armed"] not in w.page_status.text()
+
+    w.arm_b.click()
+    w.quick.by_key["bias"].set_output(200.0)
+    import time
+    end = time.monotonic() + 10
+    while "200.0" not in w.ao_value.text() and time.monotonic() < end:
+        QApplication.processEvents()
+        w.ws.poll()
+        w._update_ui()
+    assert plain(w.page_status) == "Monitoring  ·  AO0 ARMED 200.0 mV  ·  Next file 0000-IV-000-SIM"
+    assert f"<span style='color:{w.theme['armed']}; font-weight:600'>AO0 ARMED 200.0 mV</span>" in w.page_status.text()
+    assert w.page_status.toolTip() == plain(w.page_status)
+
+    stop = w.page_stop.geometry()
+    w.toggle_recording(True)
+    w._update_ui()
+    settle()
+    text = plain(w.page_status)
+    assert "  ·  ● Recording 00:0" in text and text.endswith(" 0000-IV-000-SIM")
+    assert w.theme["rec"] in w.page_status.text() and ".tdms" not in text
+    assert w.page_stop.geometry() == stop
+
+
+def test_page_status_names_a_fault_and_escapes_the_file_name(window, fault_boxes):
+    w = window
+    monitor(w)
+    inject_fault(w)
+    w.navigate("hw")
+    w.recording_tab._next_name = "0000-<b>x</b>-000.tdms"
+    stop = w.page_stop.geometry()
+    w.recording_tab.update_state = lambda: None
+    w._update_ui()
+    settle()
+    assert plain(w.page_status).startswith("● DAQ fault  ·  Output · AO0")
+    assert plain(w.page_status).endswith("Next file 0000-<b>x</b>-000")
+    assert w.theme["rec"] in w.page_status.text()
+    assert w.page_stop.geometry() == stop
