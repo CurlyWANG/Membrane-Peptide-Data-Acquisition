@@ -62,3 +62,28 @@ def test_notes_loaded_per_folder(tmp_path):
             json.dumps(event) + "\n", encoding="utf-8")
     rows = read(tmp_path, tmp_path / "SIM-A22" / "Pipette-02")
     assert (rows[paths["seal"]].note, rows[paths["iv"]].note, rows[paths["long"]].note) == ("good seal", "second tip", "")
+
+
+def test_files_without_all_their_samples(tmp_path):
+    folder = tmp_path / "SIM-A22" / "Pipette-01"
+    n = 50_000
+    write = lambda name, count: write_recording(folder / name, [0.] * count, [0.] * count)
+    good, zero, half, head = write("a.tdms", n), write("b.tdms", 0), write("c.tdms", n), write("d.tdms", n)
+    data = half.read_bytes()
+    half.write_bytes(data[:len(data) // 2])
+    head.write_bytes(data[:data.index(b"TDSm", 4)])         # cut before the first sampled segment
+    rows = read(tmp_path, folder)
+    assert [rows[p].fault for p in (good, zero, half, head)] == ["", "no samples", "incomplete", "no samples"]
+    assert "Voltage 50,000" in rows[half].details and "Voltage Command 0 of 50,000 samples" in rows[half].details
+    assert rows[good].duration == 1 and .3 < rows[half].duration < .6
+
+
+def test_other_file_type_has_the_same_reason_as_the_viewer(tmp_path, caplog):
+    folder = tmp_path / "SIM-A22" / "Pipette-01"
+    folder.mkdir(parents=True)
+    for name, content in (("a", b"not a TDMS file"), ("b", b""), ("c", b"nope")):
+        (folder / f"{name}.tdms").write_bytes(content)
+    found = read(tmp_path, folder).values()
+    assert [row.error for row in found] == ["Not a TDMS file"] * 3
+    assert all("File should either start with" in row.details for row in found)
+    assert caplog.text.count("File should either start with") >= 3

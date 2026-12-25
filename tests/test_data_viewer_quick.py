@@ -446,7 +446,8 @@ def test_title_uses_files_own_conditions(viewer, show, tmp_path):
 
 def test_incomplete_file_shows_reason_and_available_data(viewer, show, tmp_path):
     show(flat(tmp_path / "a.tdms", .5, file_status="completed_with_issues", integrity="incomplete", issues="DAQ fault"))
-    assert viewer.status.text() == "▲ incomplete: DAQ fault" and viewer.status.property("state") == "rec"
+    assert viewer.status.text() == "▲ incomplete" and viewer.status.toolTip() == "DAQ fault" \
+        and viewer.status.property("state") == "rec"
     assert viewer.plots[0][2].xData.size > 1
 
 
@@ -526,3 +527,98 @@ def test_details_leave_room_for_the_traces_in_a_narrow_window(viewer, show, iv):
 
 def test_note_box_disabled_without_file(viewer):
     assert not viewer.note.isEnabled()
+
+
+# ---------------------------------------------------------------- faults and late data
+
+def cut(path, share):
+    data = path.read_bytes()
+    path.write_bytes(data[:int(len(data) * share)])
+    return path
+
+
+def recorded_apart(path, command=0., measured=-80., seconds=2.):
+    """The electrode did not follow the command."""
+    n = int(RATE * seconds)
+    return write_recording(path, np.full(n, command), np.full(n, 50.), measured=np.full(n, measured))
+
+
+@pytest.mark.parametrize("how", ["header", "details"])
+def test_measured_voltage_that_arrives_late_is_in_view(viewer, show, tmp_path, how):
+    show(recorded_apart(tmp_path / "a.tdms"))
+    if how == "header":
+        viewer.measured.setChecked(True)
+    else:
+        item(viewer, "Raw / Voltage").setCheckState(Qt.Checked)
+    wait(lambda: not viewer.busy)
+    low, high = viewer.charts.strip.viewRange()[1]
+    assert low < -80 and high > 0
+
+
+def test_measured_voltage_ticked_while_zoomed_is_in_view(viewer, show, tmp_path):
+    show(recorded_apart(tmp_path / "a.tdms"))
+    viewer.charts.main.setXRange(.5, .6, padding=0)
+    wait(lambda: not viewer.busy)
+    viewer.measured.setChecked(True)
+    wait(lambda: not viewer.busy)
+    low, high = viewer.charts.strip.viewRange()[1]
+    assert low < -80 and high > 0
+
+
+def test_long_issues_do_not_widen_the_header(viewer, show, tmp_path):
+    issues = "Write error: the disk is full and the last block of the recording was not stored; " * 4
+    viewer.resize(700, 650)
+    show(flat(tmp_path / "ok.tdms", .5, label="+100 mV"))
+    smallest = viewer.minimumSizeHint().width()
+    show(flat(tmp_path / "a.tdms", .5, label="+100 mV", file_status="completed_with_issues", integrity="data_lost",
+              issues=issues))
+    assert viewer.status.text() == "▲ data lost" and issues.strip() in viewer.status.toolTip()
+    assert viewer.title.width() >= viewer.title.fontMetrics().horizontalAdvance(viewer.title.text())
+    assert viewer.minimumSizeHint().width() <= smallest + 100
+
+
+@pytest.mark.parametrize("dialog", [False, True])
+@pytest.mark.parametrize("kind", ["zero", "header"])
+def test_file_without_samples_is_not_called_unreadable(viewer, show, tmp_path, kind, dialog):
+    path = flat(tmp_path / "a.tdms", 0. if kind == "zero" else 1.)
+    if kind == "header":                                    # cut before the first sampled segment
+        path.write_bytes(path.read_bytes()[:path.read_bytes().index(b"TDSm", 4)])
+    show(path, dialog=dialog)                               # any message box fails the suite
+    assert viewer.empty.isVisible() and viewer.empty.text() == "No samples in this file"
+    assert viewer.status.text() == "▲ no samples" and not viewer.export_b.isEnabled()
+
+
+def test_truncated_file_is_marked_incomplete(viewer, show, tmp_path):
+    show(cut(flat(tmp_path / "a.tdms", 1.), .5))
+    assert viewer.status.text() == "▲ incomplete"
+    assert "Voltage 50,000" in viewer.status.toolTip() and "Voltage Command 0" in viewer.status.toolTip()
+    assert "of 50,000 samples" in viewer.status.toolTip()
+    seconds = viewer.view.current.length / RATE
+    assert seconds < .6 and f"{seconds:.1f} s" in viewer.info.text() and "1.0 s" not in viewer.info.text()
+
+
+@pytest.mark.parametrize("content", [b"not a tdms file" * 4, b"nope", b""])
+def test_other_file_type_has_a_plain_reason(viewer, show, tmp_path, monkeypatch, caplog, content):
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: shown.append(text))
+    bad = tmp_path / "bad.tdms"
+    bad.write_bytes(content)
+    show(bad, dialog=True)
+    assert viewer.empty.text() == "Cannot read this file: Not a TDMS file"
+    assert viewer.status.text() == "▲ unreadable"
+    assert "File should either start with" in viewer.status.toolTip() and "File should either start" in caplog.text
+    assert shown == ["Could not open bad.tdms: Not a TDMS file"]
+
+
+def test_readout_is_not_cut_while_exporting_in_a_narrow_window(viewer, show, iv):
+    show(iv)
+    viewer.resize(700, 650)
+    viewer.export_text.setText("Exporting 0000… 100%")
+    viewer.export_b.hide()
+    viewer.export_running.show()
+    QApplication.processEvents()
+    viewer.readout.setText("15.0000 s&nbsp;&nbsp;<b>−141.1…−159.1 pA</b>&nbsp;&nbsp;−100 mV")
+    assert viewer.readout.width() >= viewer.readout.sizeHint().width()
+    viewer.resize(1200, 700)
+    QApplication.processEvents()
+    assert abs(viewer.export_running.geometry().center().y() - viewer.details_b.geometry().center().y()) <= 2

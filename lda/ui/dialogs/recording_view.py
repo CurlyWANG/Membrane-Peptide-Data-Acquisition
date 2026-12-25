@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from ...reports.observations import command_channel
-from ...storage.tdms_reader import ChannelRef, RecordingFile
+from ...storage.tdms_reader import ChannelRef, RecordingFile, require_tdms
 from ...storage.trace_overview import Overview, envelope, iv_points, read_overview
 from ..panels.recording_files import FileSummary, summarize
 
@@ -31,7 +31,9 @@ class RecordingView:
 
     @property
     def seconds(self):
-        return max((ref.length / ref.rate for ref in self.file.channels), default=0.0)
+        """Length of the current trace; of the longest channel in a file without a known current."""
+        refs = [self.current] if self.current else self.file.channels
+        return max((ref.length / ref.rate for ref in refs), default=0.0)
 
 
 def pick_channels(rec):
@@ -58,10 +60,12 @@ def load_recording(path, bins, main_key, names, measured, *, should_stop, progre
     names: extra channels ticked for display. measured: also read the measured voltage. main_key: the main channel of a file without a known current.
     """
     stat = path.stat()
+    with path.open("rb") as stream:
+        require_tdms(stream)
     with RecordingFile(path) as rec:
-        summary = summarize(path, stat.st_size, stat.st_mtime, rec.props)
+        summary = summarize(path, stat.st_size, stat.st_mtime, rec)
         view = RecordingView(rec, summary, (stat.st_mtime, stat.st_size))
-        if view.seconds:
+        if view.seconds and not rec.is_lda:
             view.summary = replace(summary, duration=view.seconds)
         view.whole_only = not rec.is_lda and bool(rec.incomplete_segment)
         view.current, view.command, view.measured = pick_channels(rec)
@@ -83,7 +87,8 @@ def load_recording(path, bins, main_key, names, measured, *, should_stop, progre
             ticked = measured if ref is view.measured else ref.name in names
             if ticked and ref.key not in view.whole:
                 view.whole[ref.key] = _whole(rec, ref, bins, should_stop, view.whole_only)
-        if command is not None and summary.trial == "IV" and "incomplete" not in (summary.status, summary.integrity):
+        if command is not None and summary.trial == "IV" and not summary.short \
+                and "incomplete" not in (summary.status, summary.integrity):
             points = iv_points(rec, view.main, command, found.steps, should_stop=should_stop)
             view.iv = points if len(points[0]) else None
     return view

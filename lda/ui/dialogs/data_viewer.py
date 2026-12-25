@@ -20,7 +20,7 @@ from ...storage.csv_export import CsvExportJob
 from ...storage.file_notes import NoteTarget, report_shows_notes
 from ...storage.tdms_reader import ExportCancelled
 from ...storage.trace_overview import ReadCancelled
-from ..panels.data_browser import fault_text, recording_title, short_duration
+from ..panels.data_browser import recording_title, short_duration
 from ..panels.recording_files import with_note_event
 from ..panels.session_bar import FileNoteEdit
 from ..widgets.common import ElidedLabel, file_label, label, pill, set_state
@@ -76,7 +76,7 @@ class DataViewer(QWidget):
         self.path: Path | None = None       # what the operator chose; `view` follows when it has been read
         self.view: RecordingView | None = None
         self.row = None                     # summary from the file list, shown until the file is read
-        self.error = ""
+        self.error = self.error_detail = ""     # why the file cannot be read; the library's own words
         self.recording = None               # path of the file being recorded
         self.partial = False                # read while it was still being recorded
         self.missing = False
@@ -169,6 +169,7 @@ class DataViewer(QWidget):
             running.addWidget(widget)
         self.export_running.hide()
         self.tools.addWidget(self.export_running)
+        self.export_row = QHBoxLayout()     # holds the export progress while the viewer is narrow
         self.export_problem = ElidedLabel("")
         self.export_problem.setObjectName("errorText")
         self.export_bar = QWidget()
@@ -217,6 +218,7 @@ class DataViewer(QWidget):
         lay.addLayout(self.top)
         lay.addLayout(self.note_row)
         lay.addLayout(self.tools)
+        lay.addLayout(self.export_row)
         lay.addWidget(self.note_bar)
         lay.addWidget(self.export_bar)
         lay.addWidget(self.split, 1)
@@ -260,7 +262,8 @@ class DataViewer(QWidget):
             self.dialog |= dialog
             return
         self._cancel()
-        self.path, self.row, self.view, self.error, self.dialog = path, row, None, "", dialog
+        self.path, self.row, self.view, self.dialog = path, row, None, dialog
+        self.error = self.error_detail = ""
         self.partial = self.missing = False
         self.charts.set_dimmed(True)            # the previous traces stay, but clearly not as this file
         self.charts.show_cursor(None)
@@ -295,12 +298,11 @@ class DataViewer(QWidget):
         self.view = view
         if self.row:
             view.summary = replace(view.summary, note=self.row.note)
-        self.error = "" if view.main else "No samples in this file"
         self._fill_details()
         self._show_header()
         self._bind_note()
-        if self.error:
-            self.view_error(self.error)
+        if view.main is None:
+            self.view_error("No samples in this file")      # it can be opened, so this is not an error
             return
         self.chart_stack.setCurrentWidget(self.charts)
         self.charts.set_dimmed(False)
@@ -309,6 +311,7 @@ class DataViewer(QWidget):
 
     def _failed(self, exc):
         self.error = f"Cannot read this file: {exc or type(exc).__name__}"
+        self.error_detail = str(exc.__cause__ or "")
         self._show_header()
         self.view_error(self.error)
         if self.dialog:
@@ -322,7 +325,7 @@ class DataViewer(QWidget):
         """Forget the open file, so that its folder can be renamed. The running read stops by itself."""
         self._cancel()
         self.path = self.view = self.row = None
-        self.error = ""
+        self.error = self.error_detail = ""
         self.partial = self.missing = False
         self._fill_details()
         self._show_header()
@@ -494,6 +497,10 @@ class DataViewer(QWidget):
         if kind == "whole":
             self.view.whole.update(result)
         self.charts.set_curves(result)
+        voltage = self.view.measured
+        if voltage and voltage.key in result and (kind == "whole" or voltage.key not in self.view.whole):
+            # It was not there yet when the strip was fitted. A zoomed read shows only a part of it.
+            self.charts.fit_strip(keep=kind == "range")
 
     # ---- traces ----------------------------------------------------------
     def _extras(self):
@@ -597,14 +604,14 @@ class DataViewer(QWidget):
         if self.path == self.recording:
             text, state = "● still recording", "rec"
         elif self.error:
-            text, state, tip = "▲ unreadable", "rec", self.error
+            text, state, tip = "▲ unreadable", "rec", "\n".join(filter(None, (self.error, self.error_detail)))
         elif self.partial:
             text, state = "▲ opened while recording", "armed"
             tip = "Opened while recording. Select the file again to load all of it."
         elif row is None:
             text, state = "", "idle"
-        elif fault := fault_text(row):
-            text, state, tip = f"▲ {fault}", "rec", row.issues
+        elif row.fault:
+            text, state, tip = f"▲ {row.fault}", "rec", row.details     # the reason can be a whole sentence
         elif row.status == "external":
             text, state = "External TDMS file", "idle"
         elif row.status == "completed":
@@ -810,7 +817,9 @@ class DataViewer(QWidget):
         if narrow != (self.note_row.count() > 0):
             if narrow:
                 self.note_row.addWidget(self.note)
+                self.export_row.addWidget(self.export_running, 0, Qt.AlignRight)
             else:
+                self.tools.addWidget(self.export_running)
                 self.tools.insertWidget(0, self.note, 1)
         if self.split.orientation() != way:
             self.split.setOrientation(way)

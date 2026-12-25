@@ -149,7 +149,7 @@ class MainWindow(QMainWindow):
         root.addWidget(self.stack, 1)
         self.setCentralWidget(central)
         self.file_catalog = RecordingFiles(self)
-        self.file_resistance = FileResistance(self, lambda: ws.recording.active is not None,
+        self.file_resistance = FileResistance(self, lambda: not ws.recording.idle or ws.recording.active is not None,
                                               self.data_files.shown_folders)
         self.file_resistance.ready.connect(self.data_files.set_resistance)
         self.ws.experiment.before_rename = self._release_folder
@@ -972,6 +972,7 @@ class MainWindow(QMainWindow):
             # Only on entering the page, and only until something was opened: later refreshes never switch files.
             self._auto_open = self.viewer.path is None and self._reopen_view is None
             self._refresh_data_files()
+            self.data_files.setFocus()          # the arrow keys change files at once
 
     def _refresh_data_files(self):
         exp = self.ws.experiment
@@ -1081,8 +1082,12 @@ class MainWindow(QMainWindow):
         self.navigate("data")
         if not self.viewer.flush_note(self.open_viewer_dialog):
             return
+        waiting, self._auto_open = self._auto_open, False       # nothing opens behind the dialog
         self.viewer.open_dialog(self.data_files.rows)
         self.data_files.select(self.viewer.path)
+        if waiting and self.viewer.path is None:
+            self._auto_open = True
+            self._refresh_data_files()
 
     # ==================================================================
     # Actions

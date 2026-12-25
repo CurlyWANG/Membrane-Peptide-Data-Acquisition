@@ -231,13 +231,18 @@ class TracePlots(QSplitter):
         if self.iv.isVisible():
             self.iv.enableAutoRange()
 
-    def fit_strip(self):
+    def fit_strip(self, keep=False):
+        """Fit the vertical range of the command strip to what is drawn. keep: only widen it."""
         values = [curve.yData for plot, _, curve in self.plots if plot is self.strip and curve.yData is not None]
         values = np.concatenate([v[np.isfinite(v)] for v in values]) if values else np.empty(0)
         if len(values):
             low, high = values.min(), values.max()
             margin = max((high - low) * .15, 5.)
-            self.strip.setYRange(low - margin, high + margin, padding=0)
+            low, high = low - margin, high + margin
+            if keep:
+                shown = self.strip.viewRange()[1]
+                low, high = min(low, shown[0]), max(high, shown[1])
+            self.strip.setYRange(low, high, padding=0)
 
     def center(self, seconds):
         x0, x1 = self.visible()

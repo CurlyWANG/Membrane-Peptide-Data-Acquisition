@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("PySide6")
 from PySide6.QtCore import QEvent, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit
 
 from lda.core.workstation import Workstation
 from lda.hardware.config import default_profile
@@ -211,15 +211,15 @@ def test_header_shows_conditions(browser, tmp_path):
     assert first.title == "P01 No peptide"
 
 
-def test_header_shows_multiple_when_conditions_differ(browser, tmp_path):
+def test_header_shows_every_value_when_conditions_differ(browser, tmp_path):
     folder = tmp_path / "Pipette-02"
     files = rows(folder, 3)
     files[0] = replace(files[0], conditions=CONDITIONS | dict(peptide="Alamethicin 1 µM"))
     files.append(replace(files[0], path=folder / "outside.tdms", conditions={}))    # says nothing about conditions
     browser.show_files(tmp_path, [(folder, files)])
     header = headers(browser)[0]
-    assert header.title == "P02 Multiple (2)" and header.detail == "DPhPC · 150 mM KCl"
-    assert "Alamethicin 0.5 µM (2 files)" in header.toolTip() and "Alamethicin 1 µM (1 files)" in header.toolTip()
+    assert header.title == "P02 Alamethicin 1 µM / Alamethicin 0.5 µM" and header.detail == "DPhPC · 150 mM KCl"
+    assert "Alamethicin 0.5 µM (2 files)" in header.toolTip() and "Alamethicin 1 µM (1 file)" in header.toolTip()
 
 
 def test_pipettes_newest_first(browser, tmp_path):
@@ -335,3 +335,95 @@ def test_current_file_removed_keeps_plot(open_window, tmp_path):
     w._show_recording_files(result)
     assert shown(w) == paths["seal"] and w.viewer.plots[0][2].xData.size > 1
     assert w.data_files.currentItem() is None
+
+
+# ---------------------------------------------------------------- entering the page, refreshes at the top
+
+@pytest.mark.parametrize("typed_before", [False, True])
+def test_arrow_keys_work_right_after_entering_the_page(open_window, tmp_path, typed_before):
+    build_experiment(tmp_path / "data", long_seconds=3)
+    (tmp_path / "data" / "SIM-OTHER").mkdir()
+    (tmp_path / "data" / "SIM-OTHER" / "experiment.json").write_text('{"experiment": {"id": "SIM-OTHER"}}')
+    w = open_window()
+    w.activateWindow()
+    if typed_before:
+        box = next(e for e in w.stack.widget(0).findChildren(QLineEdit) if e.isVisible() and e.isEnabled())
+        QTest.mouseClick(box, Qt.LeftButton)
+        assert box.hasFocus()
+    QTest.mouseClick(w.nav["data"], Qt.LeftButton)
+    listed(w)
+    first, experiment = shown(w), w.data_experiment.currentText()
+    assert w.data_experiment.count() == 2
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Down)
+    listed(w)
+    assert shown(w) not in (None, first) and w.data_experiment.currentText() == experiment
+
+
+def test_refresh_at_the_top_stays_at_the_top(browser, tmp_path):
+    groups = fill(browser, tmp_path, first=20, second=20)
+    chosen = groups[0][1][-1].path
+    fill(browser, tmp_path, first=20, second=20, current=chosen)
+    browser.verticalScrollBar().setValue(0)
+    fill(browser, tmp_path, first=20, second=21, current=chosen)
+    assert browser.verticalScrollBar().value() == 0
+    assert browser.currentItem().data(Qt.UserRole) == str(chosen)
+    fill(browser, tmp_path, first=20, second=21, current=groups[0][1][-2].path)
+    assert browser.verticalScrollBar().value() > 0      # another file was opened: bring it into view
+
+
+def test_header_names_the_values_when_one_condition_differs(browser, tmp_path):
+    folder = tmp_path / "Pipette-02"
+    files = rows(folder, 2)
+    files[1] = replace(files[1], conditions=CONDITIONS | dict(peptide=""))
+    browser.show_files(tmp_path, [(folder, files)])
+    header = headers(browser)[0]
+    assert header.title == "P02 Alamethicin 0.5 µM / No peptide" and header.detail == "DPhPC · 150 mM KCl"
+    files[1] = replace(files[1], conditions=CONDITIONS | dict(peptide="", lipid="DOPC"))
+    browser.show_files(tmp_path, [(folder, files)])
+    header = headers(browser)[0]
+    assert header.title == "P02 Multiple (2)" and header.detail == "Multiple (2) · 150 mM KCl"
+
+
+def test_one_file_is_singular(browser, tmp_path):
+    folder = tmp_path / "Pipette-02"
+    browser.show_files(tmp_path, [(folder, rows(folder, 1))])
+    assert headers(browser)[0].text().endswith("· 1 file")
+
+
+@pytest.mark.parametrize("chosen", [False, True])
+def test_nothing_opens_behind_the_file_dialog(open_window, tmp_path, monkeypatch, chosen):
+    paths = build_experiment(tmp_path / "data", long_seconds=3)
+    w = open_window()
+    behind = []
+
+    def dialog(*args):
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            QApplication.processEvents()
+        behind.append(w.viewer.path)
+        return (str(paths["seal"]) if chosen else ""), ""
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", dialog)
+    w.open_viewer_dialog()
+    listed(w)
+    assert behind == [None]
+    assert shown(w) == paths["seal" if chosen else "step"]      # cancelled: the page opens as usual
+
+
+def test_long_issues_keep_the_file_list_wide(open_window, tmp_path):
+    paths = build_experiment(tmp_path / "data", long_seconds=3)
+    from tools.dev.data_page_samples import detection, write_recording
+    bad = write_recording(paths["iv"].with_name("0009-Detection-009-SIM.tdms"), *detection(seconds=1), pipette=2,
+                          file_status="completed_with_issues", integrity="incomplete",
+                          issues="Write error: the disk is full and the last block was not stored; " * 4)
+    w = open_window()
+    w.resize(1024, 700)
+    w.open_in_viewer(paths["seal"])
+    listed(w)
+    QApplication.processEvents()
+    width = w.data_files.width()
+    w.open_in_viewer(bad)
+    listed(w)
+    QApplication.processEvents()
+    title = w.viewer.title
+    assert w.width() == 1024 and w.data_files.width() == width
+    assert title.width() >= title.fontMetrics().horizontalAdvance(title.text())

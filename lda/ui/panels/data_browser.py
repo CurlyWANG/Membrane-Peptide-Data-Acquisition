@@ -34,7 +34,7 @@ def recording_title(row):
 def fault_text(row):
     """'incomplete: DAQ fault' for a file that needs a second look, or ''."""
     fault = getattr(row, "fault", "")
-    detail = getattr(row, "error", "") or getattr(row, "issues", "")
+    detail = getattr(row, "error", "") or getattr(row, "issues", "") or getattr(row, "short", "")
     return f"{fault}: {detail}" if fault and detail else fault
 
 
@@ -45,11 +45,16 @@ def group_conditions(rows):
         if known else {}
 
 
-def condition_label(group, values):
+def condition_label(group, values, spelled_out):
+    """The one text of a group. Several are spelled out only when no other group differs too."""
     if len(values) > 1:
-        return f"Multiple ({len(values)})"
+        return " / ".join(values) if spelled_out else f"Multiple ({len(values)})"
     text = next(iter(values), "")
     return "" if text == EMPTY_CONDITION[group] and group != "peptide" else text
+
+
+def file_count(count):
+    return f"{count} file" if count == 1 else f"{count} files"
 
 
 class DataBrowser(QListWidget):
@@ -83,6 +88,7 @@ class DataBrowser(QListWidget):
     def show_files(self, root, groups, current=None, recording=None):
         """groups: [(folder, rows newest first)]. Keeps the selection, the scroll position and collapsed groups."""
         same_root = root == self.root
+        before = self.currentItem().data(PATH) if self.currentItem() else None
         anchor = self._anchor() if same_root else None
         self.root, self.recording, self.loaded = root, recording, True
         with QSignalBlocker(self):
@@ -99,8 +105,10 @@ class DataBrowser(QListWidget):
             self.doItemsLayout()
             if anchor:
                 self._restore(anchor)
-            elif self.currentItem():
+            elif self.currentItem() and not (same_root and self.currentItem().data(PATH) == before):
                 self.scrollToItem(self.currentItem())
+            else:
+                self.scrollToTop()          # selecting the row again has scrolled to it
         self.viewport().update()
 
     def _add_group(self, folder, rows):
@@ -110,17 +118,17 @@ class DataBrowser(QListWidget):
         header.group = str(folder.parent), folder.name if number is None else number
         name = folder.name.split("__")[0] if number is None else f"P{number:02d}"
         values = group_conditions(rows)
-        labels = {group: condition_label(group, values[group]) for group in values}
+        one_differs = sum(len(counter) > 1 for counter in values.values()) == 1
+        labels = {group: condition_label(group, values[group], one_differs) for group in values}
         header.title = " ".join(filter(None, (name, labels.get("peptide"))))
         header.detail = " · ".join(filter(None, (labels.get("lipid"), labels.get("electrolyte"))))
         header.count = len(rows)
         header.conditions = " ".join(text for counter in values.values() for text in counter)
-        header.setText(f"{header.title} · {header.detail} · {len(rows)} files" if header.detail
-                       else f"{header.title} · {len(rows)} files")
+        header.setText(" · ".join(filter(None, (header.title, header.detail, file_count(len(rows))))))
         tip = [str(folder)]
         for group, counter in values.items():
             tip += [f"{group.capitalize()}: " + ", ".join(
-                f"{text} ({count} files)" if len(counter) > 1 else text for text, count in counter.items())]
+                f"{text} ({file_count(count)})" if len(counter) > 1 else text for text, count in counter.items())]
         if self.recording and any(getattr(row, "trial", "") == "IV" for row in rows):
             tip.append("Resistance is filled in after recording stops")
         header.setToolTip("\n".join(tip))
@@ -143,7 +151,8 @@ class DataBrowser(QListWidget):
         item.setText(f"{file_label(row.path.name)}\n" + " · ".join(part for part in parts if part))
         tip = [str(row.path), f"{row.size / 1e6:.1f} MB"]
         if state:
-            tip.append("Still recording" if state == "recording" else f"▲ {state}")
+            tip.append("Still recording" if state == "recording" else
+                       ": ".join(filter(None, (f"▲ {row.fault}", row.details))))
         if getattr(row, "note", ""):
             tip.append(f"Note: {row.note}")
         if cell:

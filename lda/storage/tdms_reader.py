@@ -75,6 +75,21 @@ class ExportCancelled(Exception):
     """The caller asked write_csv to stop; the text written so far is incomplete."""
 
 
+class NotTdmsFile(ValueError):
+    """The content is no TDMS data, whatever the file name says. __cause__ holds the library's own message."""
+
+
+def require_tdms(stream) -> None:
+    """Raise NotTdmsFile for other content. nptdms itself opens a few stray bytes as a file without channels."""
+    if stream.read(4) != b"TDSm":
+        stream.seek(0)
+        try:
+            TdmsFile.open(stream).close()
+        except ValueError as exc:
+            raise NotTdmsFile("Not a TDMS file") from exc
+    stream.seek(0)
+
+
 class RecordingFile:
     def __init__(self, path: Path, *, stream=None):
         self.path = Path(path)

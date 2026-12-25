@@ -7,13 +7,12 @@ import logging
 import struct
 from pathlib import Path
 
-from nptdms import TdmsFile
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ...reports.condition_display import condition_text
 from ...storage.file_notes import NoteTarget, apply_file_note, read_file_notes
 from ...storage.recording_paths import pipette_number, recording_paths
-from ...storage.tdms_reader import SCHEMA
+from ...storage.tdms_reader import RecordingFile, require_tdms
 
 log = logging.getLogger(__name__)
 CONDITION_GROUPS = ("peptide", "lipid", "electrolyte")
@@ -36,6 +35,9 @@ class FileSummary:
     pipette: int | None = None
     simulated: bool = False
     error: str = ""             # why the header could not be read
+    error_detail: str = ""      # the reading library's own words
+    no_samples: bool = False    # opens, but holds no sampled data
+    short: str = ""             # what each channel holds, when samples are missing at the end
     note: str = ""
 
     @property
@@ -47,15 +49,35 @@ class FileSummary:
         """Short reason to distrust this file, or ""."""
         if self.error:
             return "unreadable"
-        if self.status == "incomplete":
+        if self.no_samples:
+            return "no samples"
+        if self.short or self.status == "incomplete":
             return "incomplete"
         if self.integrity not in ("", "ok"):
             return self.integrity.replace("_", " ")
         return "with issues" if self.status == "completed_with_issues" else ""
 
+    @property
+    def details(self):
+        """Everything known about the fault, for a tooltip."""
+        return "\n".join(filter(None, (self.error, self.error_detail, self.short, self.issues)))
 
-def summarize(path, size, modified, props) -> FileSummary:
-    """What the file header alone says about a recording. The file is the authority, not its folder."""
+
+def _short_channels(channels, count):
+    """'Read Voltage 50,000, Current 24,900 of 50,000 samples' when a channel ends early, or ''.
+
+    LDA writes all channels in step, so different lengths mean that the end of the file is missing.
+    """
+    lengths = [ref.length for ref in channels]
+    if not lengths or min(lengths) == max(lengths) >= (count or 0):
+        return ""
+    return "Read " + ", ".join(f"{ref.name} {ref.length:,}" for ref in channels) + (
+        f" of {count:,} samples" if count else " samples")
+
+
+def summarize(path, size, modified, rec) -> FileSummary:
+    """What the header and the channel lengths say about a recording. The file is the authority, not its folder."""
+    props = rec.props
     try:
         metadata = json.loads(props.get("metadata_json") or "{}")
     except (ValueError, TypeError):
@@ -66,15 +88,20 @@ def summarize(path, size, modified, props) -> FileSummary:
     media = part("media")
     number = media.get("pipette") or part("pipette").get("number")
     rate, count = props.get("sample_rate"), props.get("sample_count")
-    status = props.get("file_status", "unknown" if props.get("schema") == SCHEMA else "external")
+    channels = [ref for ref in rec.channels if ref.group in ("Raw", "Command")] if rec.is_lda else []
+    if rec.is_lda:                      # what can be read, not what the header promises
+        readable = min((ref.length for ref in channels if ref.length), default=0)
+    else:
+        readable = count
     return FileSummary(
         path, str(props.get("trial_type", "")), str(props.get("trial_label", "")),
-        count / rate if rate and count is not None else None, size, modified, str(status),
+        readable / rate if rate and readable is not None else None, size, modified, rec.status,
         str(props.get("integrity", "")), str(props.get("issues", "")),
         {group: condition_text(group, part(group)).replace(" · ", " ") for group in CONDITION_GROUPS} if metadata else {},
         str(part("amplifier").get("alpha") or ""),
         str(media.get("experiment") or part("experiment").get("id") or ""),
-        int(number) if str(number or "").isdecimal() else None, bool(props.get("simulated", False)))
+        int(number) if str(number or "").isdecimal() else None, rec.simulated,
+        no_samples=not any(ref.length for ref in rec.channels), short=_short_channels(channels, count))
 
 
 def with_note_event(row, event):
@@ -152,11 +179,16 @@ class RecordingFiles(QObject):
                     files.append(cached[1])
                     continue
                 try:
-                    with path.open("rb") as stream, TdmsFile.open(stream) as file:
-                        row = summarize(path, stat.st_size, stat.st_mtime, file.properties)
+                    with path.open("rb") as stream:
+                        require_tdms(stream)
+                        with RecordingFile(path, stream=stream) as rec:
+                            row = summarize(path, stat.st_size, stat.st_mtime, rec)
                 except (OSError, ValueError, KeyError, TypeError, RuntimeError, EOFError, struct.error) as exc:
                     # Filesystem details still apply. A file being created can be unreadable for a moment.
-                    row = FileSummary(path, "", "", None, stat.st_size, stat.st_mtime, error=str(exc) or type(exc).__name__)
+                    detail = str(exc.__cause__ or "")
+                    log.warning("Cannot read the header of %s: %s", path, detail or exc)
+                    row = FileSummary(path, "", "", None, stat.st_size, stat.st_mtime,
+                                      error=str(exc) or type(exc).__name__, error_detail=detail)
                 self.cache[path] = key, row
                 files.append(row)
             if discover:

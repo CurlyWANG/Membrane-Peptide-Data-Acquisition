@@ -22,8 +22,8 @@ class ResistanceCell:
 
 
 def computed(row):
-    """The same condition as the report: finished I–V recordings without a data problem."""
-    return row.trial == "IV" and row.status in ("completed", "external") and row.integrity in ("ok", "")
+    """The condition of the report, finished I–V recordings without a data problem, and no missing samples."""
+    return row.trial == "IV" and row.status in ("completed", "external") and not row.fault
 
 
 def resistance_for(path) -> ResistanceCell:

@@ -14,8 +14,11 @@ CONDITIONS = dict(peptide=dict(type="Alamethicin", concentration="0.5", unit="µ
 
 def write_recording(path, command, current, *, rate=50_000, trial="Detection", label="", created=START,
                     experiment="SIM-A22", pipette=1, conditions=None, markers=(), voltage=True, chunk=2_000_000,
-                    stage=None, **root):
-    """Write physical arrays (mV, pA), or callables (start, end) -> array with root sample_count, as LDA does."""
+                    stage=None, measured=None, **root):
+    """Write physical arrays (mV, pA), or callables (start, end) -> array with root sample_count, as LDA does.
+
+    measured: the measured voltage. Left out, it is the command with an error, so that a mix-up of both shows.
+    """
     n = root.get("sample_count") if callable(current) else len(current)
     part = (lambda a, s, e: a(s, e) if callable(a) else np.asarray(a[s:e], dtype=float))
     metadata = {**(CONDITIONS if conditions is None else conditions),
@@ -33,7 +36,9 @@ def write_recording(path, command, current, *, rate=50_000, trial="Detection", l
     path.parent.mkdir(parents=True, exist_ok=True)
     channels = [("Raw", "Current", current, 1000., "Current", "pA")]
     if voltage:
-        channels.insert(0, ("Raw", "Voltage", command, 100., "Voltage", "mV"))
+        if measured is None:
+            measured = lambda start, end: part(command, start, end) * .98 - 1.5
+        channels.insert(0, ("Raw", "Voltage", measured, 100., "Voltage", "mV"))
     if command is not None:
         channels.append(("Command", "Voltage Command", command, 100., "Command", "mV"))
     with TdmsWriter(path) as writer:

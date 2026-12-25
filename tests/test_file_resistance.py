@@ -228,3 +228,18 @@ def test_shutdown_cancels_queue(tmp_path, make_queue, reads):
     assert not queue.queue and not queue.timer.isActive()
     with pytest.raises(RuntimeError):
         queue.worker.submit(int)
+
+
+def test_truncated_and_empty_files_are_not_computed(tmp_path):
+    base = row(make_iv(tmp_path, 0, "flat"))
+    assert not computed(replace(base, short="Voltage 10, Current 5 of 10 samples"))
+    assert not computed(replace(base, no_samples=True))
+
+
+def test_waits_until_the_recording_is_written(open_window):  # noqa: F811
+    w = open_window()
+    recording = type(w.ws.recording)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(recording, "idle", property(lambda self: False))      # stopped, but still writing
+        assert w.ws.recording.active is None and w.file_resistance.paused()
+    assert not w.file_resistance.paused()
