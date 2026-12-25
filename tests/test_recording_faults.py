@@ -48,13 +48,18 @@ def fault_while_opening(ws, monkeypatch):
     def slow(writer):
         opened(writer)
         monkeypatch.setattr(tdms_writer.TdmsSessionWriter, "open", opened)
-        ws.backend.inject_error()
-        end = time.time() + 10
-        while ws.acquisition.worker_alive and time.time() < end:
-            time.sleep(0.01)
-        assert not ws.acquisition.worker_alive
+        wait_for_fault(ws)
 
     monkeypatch.setattr(tdms_writer.TdmsSessionWriter, "open", slow)
+
+
+def wait_for_fault(ws):
+    """Inject the fault and return when the acquisition thread has handled it completely."""
+    ws.backend.inject_error()
+    end = time.time() + 10
+    while ws.acquisition.worker_alive and time.time() < end:
+        time.sleep(0.01)
+    assert not ws.acquisition.worker_alive
 
 
 def start_failing_recording(ws, monkeypatch, protocol=False):
@@ -114,22 +119,75 @@ def test_fault_before_the_range_is_known_explains_the_empty_file(ws):
     assert_empty_fault_file(session.path)
 
 
-def test_recording_is_finished_even_if_the_output_fault_handler_raises(ws, monkeypatch):
+@pytest.mark.parametrize("protocol", [False, True])
+def test_fault_between_the_monitoring_check_and_the_file_creation(ws, monkeypatch, protocol):
+    ws.start_monitoring()
+    ws.arm_output(True)
+    wait(lambda: ws.sample_index > RATE // 2, ws)
+    claim = ws.experiment.claim_file
+
+    def claim_then_fault(*args, **kwargs):
+        path = claim(*args, **kwargs)
+        wait_for_fault(ws)
+        return path
+
+    monkeypatch.setattr(ws.experiment, "claim_file", claim_then_fault)
+    with pytest.raises(WorkstationError, match="contains no samples"):
+        if protocol:
+            ws.run_protocol(Protocol(output_channel="ao_cmd",
+                                     segments=[Segment("hold", {"level": 5, "duration": .1})]))
+        else:
+            ws.start_recording("IV")
+    assert ws.recording.active is None and not ws.monitoring
+    ws.stop_recording()                                  # the operator's Stop must not turn it into a good file
+    wait(lambda: ws.recording.idle, ws)
+    monkeypatch.setattr(ws.experiment, "claim_file", claim)
+    record_next_run(ws)                                  # the refusal ends with the next monitoring start
+    empty, good = files(ws)
+    assert_empty_fault_file(empty)
+    with RecordingFile(good) as rec:
+        assert rec.props["integrity"] == "ok" and rec.props["sample_count"] > RATE // 4
+
+
+@pytest.mark.parametrize("length", [None, RATE])
+def test_fault_after_the_start_but_before_the_first_sample_explains_the_empty_file(ws, length):
+    ws.start_monitoring()
+    wait(lambda: ws.sample_index > RATE // 4, ws)
+    session = ws.recording.create(ws.experiment.claim_file("IV"), "manual", "continuous", {}, {})
+    start = ws.acquisition.next_index + 100 * RATE
+    assert ws.recording.begin(session, start, None if length is None else start + length)
+    ws.backend.inject_error()
+    wait(lambda: not ws.monitoring and ws.recording.idle, ws)
+    ws.poll()
+    with RecordingFile(session.path) as rec:
+        assert rec.props["sample_count"] == 0 and rec.props["integrity"] == "incomplete"
+        assert rec.props["stop_reason"] == "hardware error" and EMPTY in rec.props["issues"]
+    events = [e["description"] for e in ws.experiment.events if e["type"] == "Recording problem"]
+    assert events == [f"{session.path.name}: {EMPTY}"]
+
+
+@pytest.mark.parametrize("handler", ["output.fault", "protocols.fail"])
+def test_recording_is_finished_even_if_a_fault_handler_raises(ws, monkeypatch, handler):
     ws.start_monitoring()
     wait(lambda: ws.sample_index > RATE // 4, ws)
     ws.start_recording("IV")
     wait(lambda: ws.recording.active.queued_samples > RATE // 4, ws)
 
-    def broken():
+    called = []
+
+    def broken(*_args):
+        called.append(handler)
         raise RuntimeError("driver handle is gone")
 
-    monkeypatch.setattr(ws.output, "fault", broken)
+    owner, method = handler.split(".")
+    monkeypatch.setattr(getattr(ws, owner), method, broken)
     ws.backend.inject_error()
     wait(lambda: not ws.acquisition.worker_alive, ws)
     wait(lambda: ws.recording.idle, ws)
-    assert not ws.monitoring and ws.recording.active is None
+    assert called and not ws.monitoring and ws.recording.active is None
     with RecordingFile(files(ws)[0]) as rec:
         assert rec.props["stop_reason"] == "hardware error" and rec.props["sample_count"] > 0
+        assert rec.props["issues"] == ""                 # it has samples, so nothing about an empty file
 
 
 def test_a_recording_left_open_is_finished_before_the_next_run(ws, monkeypatch):

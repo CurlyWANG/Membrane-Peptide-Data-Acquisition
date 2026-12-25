@@ -118,7 +118,7 @@ class RecordingEngine:
         self._lock = threading.RLock()
         self._active: Optional[RecordingSession] = None
         self._creating = False
-        self._ended = 0              # acquisition endings seen; create() compares it around the slow open
+        self._run_ended = False      # the acquisition run has ended: configure() clears, force_finish() sets
         self._end_reason = ""
         self._q: "queue.Queue" = queue.Queue()
         self._queued_bytes = 0
@@ -135,6 +135,8 @@ class RecordingEngine:
         if left is not None:
             log.error("Recording %s was still open when monitoring started again; finishing it now.", left.name)
             self.force_finish("hardware error")
+        with self._lock:
+            self._run_ended = False
         self.profile = profile
         self.acquisition = acquisition
         self.rate = float(profile.sample_rate)
@@ -156,7 +158,6 @@ class RecordingEngine:
             if self.active or self._creating:
                 raise RuntimeError("A recording is already active.")
             self._creating = True
-            ended = self._ended
         try:
             calib0 = [[None, {c.id: [c.scale, c.offset] for c in self.ai + self.ao}]]
             props = dict(self.extra_root)
@@ -181,10 +182,11 @@ class RecordingEngine:
             s.stage_trace = stage_trace
             s.calib = calib0
             with self._lock:
-                stopped = self._ended != ended
+                stopped = self._run_ended
                 if stopped:
-                    # The run this file belongs to ended while the disk was busy, and force_finish()
-                    # could not see the session yet. Close the file empty instead of publishing it.
+                    # The run ended while the disk was busy, or before that, after the caller had
+                    # checked that monitoring is on. force_finish() could not see the session yet.
+                    # Close the file empty instead of publishing it.
                     s.start_sample = s.end_sample = self.acquisition.next_index if self.acquisition else 0
                     s.integrity = "incomplete"
                     s.issues.append(NO_SAMPLES)
@@ -197,7 +199,8 @@ class RecordingEngine:
                 raise RuntimeError(f"Acquisition stopped while {s.name} was being created. "
                                    "The file contains no samples.")
         finally:
-            self._creating = False
+            with self._lock:
+                self._creating = False
         self.bus.publish("recording.created", s)
         return s
 
@@ -269,15 +272,16 @@ class RecordingEngine:
     def force_finish(self, reason: str) -> None:
         """Finish immediately with whatever has been queued (acquisition has stopped)."""
         with self._lock:
-            self._ended += 1
+            self._run_ended = True
             self._end_reason = reason
             s = self.active
             if not s:
                 return
             s.stop_reason = s.stop_reason or reason
-            if reason == "hardware error" and s.integrity == "ok":
-                s.integrity = "incomplete"
-                if s.start_sample is None:
+            if reason == "hardware error":
+                if s.integrity == "ok":
+                    s.integrity = "incomplete"
+                if s.queued_samples == 0:        # writer.samples lags behind: the writer thread may be busy
                     s.issues.append(NO_SAMPLES)
             if (s.command_missing_from is None and s.next_expected is not None
                     and s.end_sample is not None and s.next_expected < s.end_sample):
