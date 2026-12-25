@@ -24,3 +24,13 @@ tools/dev/run_tests.sh -q tests/test_microscope_window.py tests/test_camera_pane
 ## 重建 Notebook 报告夹具
 
 在仓库根目录运行 `.venv/bin/python -m tools.dev.report_conditions`，再运行 `tools/dev/run_tests.sh -q tests/test_report_conditions.py`。只重写 [合成夹具目录](../../tests/fixtures/report-conditions-v1/README.md) 中的 HTML 和 JSON。使用固定时间、UTC 和模拟路径，临时 TDMS 随生成结束删除。
+
+## Data 页实测
+
+`tools/dev/measure_data_page.py` 用合成文件测换文件、大文件显示、CSV 导出，以及仿真录制期间翻文件的数字。大文件（约 720 MB）写在系统临时目录，结束时删除。各项不要同时运行，会互相影响。
+
+```sh
+.venv/bin/python tools/dev/measure_data_page.py m1   # 或 m2、m3、m4-control、m4-browse
+```
+
+`m4-control` 只录制，`m4-browse` 边录边翻文件和导出，两者对比。仿真没有真实硬件缓冲和 AO 时序，结果不能代替真机。
