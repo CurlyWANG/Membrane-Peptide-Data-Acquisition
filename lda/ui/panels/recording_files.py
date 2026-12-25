@@ -64,15 +64,17 @@ class FileSummary:
 
 
 def _short_channels(channels, count):
-    """'Read Voltage 50,000, Current 24,900 of 50,000 samples' when a channel ends early, or ''.
+    """'Channel lengths differ: Voltage 50,000, Current 24,900 (header 50,000)' when a channel ends early, or ''.
 
     LDA writes all channels in step, so different lengths mean that the end of the file is missing.
+    The lengths come from the file's index: a cut file can hold fewer samples than it lists.
     """
     lengths = [ref.length for ref in channels]
     if not lengths or min(lengths) == max(lengths) >= (count or 0):
         return ""
-    return "Read " + ", ".join(f"{ref.name} {ref.length:,}" for ref in channels) + (
-        f" of {count:,} samples" if count else " samples")
+    problem = "Channel lengths differ" if min(lengths) != max(lengths) else "Channels shorter than the header"
+    return f"{problem}: " + ", ".join(f"{ref.name} {ref.length:,}" for ref in channels) + (
+        f" (header {count:,})" if count else "")
 
 
 def summarize(path, size, modified, rec) -> FileSummary:

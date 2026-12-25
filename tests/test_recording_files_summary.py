@@ -1,10 +1,11 @@
 """What the Data list knows about a file without reading its samples."""
 import json
+from types import SimpleNamespace
 
 from nptdms import TdmsFile
 
 from lda.storage.file_notes import ACQUISITION_NOTE
-from lda.ui.panels.recording_files import RecordingFiles
+from lda.ui.panels.recording_files import RecordingFiles, _short_channels
 from tools.dev.data_page_samples import build_experiment, write_recording
 
 
@@ -74,8 +75,15 @@ def test_files_without_all_their_samples(tmp_path):
     head.write_bytes(data[:data.index(b"TDSm", 4)])         # cut before the first sampled segment
     rows = read(tmp_path, folder)
     assert [rows[p].fault for p in (good, zero, half, head)] == ["", "no samples", "incomplete", "no samples"]
-    assert "Voltage 50,000" in rows[half].details and "Voltage Command 0 of 50,000 samples" in rows[half].details
+    assert rows[half].details.startswith("Channel lengths differ: Voltage 50,000, Current ")
+    assert rows[half].details.endswith(", Voltage Command 0 (header 50,000)")
     assert rows[good].duration == 1 and .3 < rows[half].duration < .6
+
+
+def test_channels_of_one_length_below_the_header_are_not_said_to_differ():
+    channels = [SimpleNamespace(name=name, length=400) for name in ("Voltage", "Current")]
+    assert _short_channels(channels, 1000) == "Channels shorter than the header: Voltage 400, Current 400 (header 1,000)"
+    assert _short_channels(channels, 400) == "" == _short_channels(channels, None)
 
 
 def test_other_file_type_has_the_same_reason_as_the_viewer(tmp_path, caplog):

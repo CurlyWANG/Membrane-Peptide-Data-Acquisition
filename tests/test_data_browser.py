@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit
 from lda.core.workstation import Workstation
 from lda.hardware.config import default_profile
 from lda.ui.main_window import MainWindow
-from lda.ui.panels.data_browser import NO_FILES, NO_MATCH, DataBrowser
+from lda.ui.panels.data_browser import NO_FILES, NO_MATCH, DataBrowser, _Delegate
 from lda.ui.panels.recording_files import FileSummary
 from lda.ui.theme import Theme
 from tools.dev.data_page_samples import build_experiment
@@ -382,6 +382,43 @@ def test_header_names_the_values_when_one_condition_differs(browser, tmp_path):
     browser.show_files(tmp_path, [(folder, files)])
     header = headers(browser)[0]
     assert header.title == "P02 Multiple (2)" and header.detail == "Multiple (2) · 150 mM KCl"
+
+
+def drawn_texts(browser, monkeypatch):
+    """Every text the list paints, before it is cut to its box."""
+    texts = []
+    draw = _Delegate._text
+    monkeypatch.setattr(_Delegate, "_text", lambda self, p, font, color, box, text, *a: (
+        texts.append(text), draw(self, p, font, color, box, text, *a))[1])
+    browser.grab()
+    monkeypatch.undo()
+    return texts
+
+
+@pytest.mark.parametrize("group", ["peptide", "lipid"])
+def test_values_that_do_not_fit_the_header_are_counted(browser, tmp_path, monkeypatch, group):
+    folder = tmp_path / "Pipette-02"
+    files = rows(folder, 2)
+    files[1] = replace(files[1], conditions=CONDITIONS | {group: "A considerably longer name 12.5 µM"})
+    both = f"{CONDITIONS[group]} / A considerably longer name 12.5 µM"
+    long, short = {"peptide": (f"P02 {both}", "P02 Multiple (2)"),
+                   "lipid": (f"{both} · 150 mM KCl", "Multiple (2) · 150 mM KCl")}[group]
+    browser.show_files(tmp_path, [(folder, files)])
+    for width, expected, other in ((280, short, long), (900, long, short), (280, short, long)):
+        browser.resize(width, 400)
+        texts = drawn_texts(browser, monkeypatch)
+        assert expected in texts and other not in texts
+    assert "A considerably longer name 12.5 µM (1 file)" in headers(browser)[0].toolTip()
+
+
+def test_more_than_two_values_are_counted(browser, tmp_path):
+    folder = tmp_path / "Pipette-02"
+    files = [replace(row, conditions=CONDITIONS | dict(peptide=name)) for row, name in zip(rows(folder, 3), "ABC")]
+    browser.resize(900, 400)
+    browser.show_files(tmp_path, [(folder, files)])
+    header = headers(browser)[0]
+    assert header.title == "P02 Multiple (3)" and header.detail == "DPhPC · 150 mM KCl"
+    assert all(f"{name} (1 file)" in header.toolTip() for name in "ABC")
 
 
 def test_one_file_is_singular(browser, tmp_path):

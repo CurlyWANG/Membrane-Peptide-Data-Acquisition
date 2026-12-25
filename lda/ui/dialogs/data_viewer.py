@@ -137,7 +137,6 @@ class DataViewer(QWidget):
         self.readout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.readout.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.measured = QCheckBox("Measured V")
-        self.measured.setToolTip("Show the measured voltage with the command")
         self.measured.toggled.connect(self._measured_toggled)
         self.fit_b = QToolButton(text="Fit", clicked=self.fit)
         self.fit_b.setToolTip("Show the whole recording (or double-click the plot)")
@@ -506,7 +505,7 @@ class DataViewer(QWidget):
     def _extras(self):
         view = self.view
         fixed = {ref.key for ref in (view.main, view.measured) if ref} | (
-            {view.command.key} if view.command and view.main is view.current else set())
+            {view.command.key} if view.has_strip else set())
         return [ref for ref in view.file.channels if ref.length and ref.key not in fixed and ref.name in self.ticked]
 
     def _layout_plots(self):
@@ -571,7 +570,10 @@ class DataViewer(QWidget):
         row = view.summary if view else self.row
         for button in (self.fit_b, self.export_b):
             button.setEnabled(bool(view and view.main))
-        self.measured.setEnabled(not view or view.measured is not None and view.main is view.current)
+        # The tick stays as it is while the box is off, for the next file that has a command.
+        self.measured.setEnabled(not view or view.has_strip and view.measured is not None)
+        self.measured.setToolTip("Show the measured voltage with the command" if not view or view.has_strip
+                                 else "No command channel to draw on")
         self.simulated.setVisible(bool(row and row.simulated))
         self.title.setToolTip(str(path) if path else "")
         if path is None:
@@ -644,8 +646,8 @@ class DataViewer(QWidget):
             item.setData(Qt.UserRole, ref.key)
             item.setData(NAME, ref.name)
             on = ref in fixed or ref is view.main or (
-                self.measured.isChecked() if ref is view.measured else ref.name in self.ticked)
-            self._add_channel(item, on, ref.length and ref not in fixed)
+                view.has_strip and self.measured.isChecked() if ref is view.measured else ref.name in self.ticked)
+            self._add_channel(item, on, ref.length and ref not in fixed and (view.has_strip or ref is not view.measured))
         for name in view.stages:
             item = QListWidgetItem(f"{name}  (µm)")
             item.setData(NAME, name)

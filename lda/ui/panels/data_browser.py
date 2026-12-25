@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import replace
 
 from PySide6.QtCore import QPoint, QRect, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate
 
 from ...storage.recording_paths import pipette_number
@@ -46,9 +46,9 @@ def group_conditions(rows):
 
 
 def condition_label(group, values, spelled_out):
-    """The one text of a group. Several are spelled out only when no other group differs too."""
+    """The one text of a group. Of several, two can be spelled out; more are counted."""
     if len(values) > 1:
-        return " / ".join(values) if spelled_out else f"Multiple ({len(values)})"
+        return " / ".join(values) if spelled_out and len(values) == 2 else f"Multiple ({len(values)})"
     text = next(iter(values), "")
     return "" if text == EMPTY_CONDITION[group] and group != "peptide" else text
 
@@ -119,9 +119,13 @@ class DataBrowser(QListWidget):
         name = folder.name.split("__")[0] if number is None else f"P{number:02d}"
         values = group_conditions(rows)
         one_differs = sum(len(counter) > 1 for counter in values.values()) == 1
-        labels = {group: condition_label(group, values[group], one_differs) for group in values}
-        header.title = " ".join(filter(None, (name, labels.get("peptide"))))
-        header.detail = " · ".join(filter(None, (labels.get("lipid"), labels.get("electrolyte"))))
+
+        def lines(spelled_out):
+            labels = {group: condition_label(group, values[group], spelled_out) for group in values}
+            return (" ".join(filter(None, (name, labels.get("peptide")))),
+                    " · ".join(filter(None, (labels.get("lipid"), labels.get("electrolyte")))))
+        header.title, header.detail = lines(one_differs)
+        header.short_title, header.short_detail = lines(False)      # drawn where the full line does not fit
         header.count = len(rows)
         header.conditions = " ".join(text for counter in values.values() for text in counter)
         header.setText(" · ".join(filter(None, (header.title, header.detail, file_count(len(rows))))))
@@ -355,14 +359,20 @@ class _Delegate(QStyledItemDelegate):
         p.drawText(box, align | Qt.AlignVCenter, shown)
         return p.fontMetrics().horizontalAdvance(shown)
 
+    @staticmethod
+    def _fitting(font, box, text, short):
+        return text if QFontMetrics(font).horizontalAdvance(text) <= box.width() else short
+
     def _header(self, p, r, item, small, bold):
         p.fillRect(r, QColor(self.theme["surface_alt"]))
         first = QRect(r.x() + 8, r.y() + (3 if item.detail else 0), r.width() - 18, 18 if item.detail else r.height())
         used = self._text(p, small, "muted", first, str(item.count), Qt.AlignRight)
         self._text(p, small, "muted", first, "▸" if getattr(item, "closed", False) else "▾")
-        self._text(p, bold, "text", first.adjusted(14, 0, -used - 8, 0), item.title)
+        box = first.adjusted(14, 0, -used - 8, 0)
+        self._text(p, bold, "text", box, self._fitting(bold, box, item.title, item.short_title))
         if item.detail:
-            self._text(p, small, "muted", QRect(first.x() + 14, r.y() + 20, first.width() - 14, 16), item.detail)
+            box = QRect(first.x() + 14, r.y() + 20, first.width() - 14, 16)
+            self._text(p, small, "muted", box, self._fitting(small, box, item.detail, item.short_detail))
 
     def _file(self, p, option, item, small, bold):
         r, row = option.rect, self.view.rows[item.data(PATH)]

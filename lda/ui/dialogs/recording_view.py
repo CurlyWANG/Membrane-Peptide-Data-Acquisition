@@ -30,6 +30,11 @@ class RecordingView:
     iv: tuple | None = None                     # (mV, pA), IV recordings only
 
     @property
+    def has_strip(self):
+        """Whether the command is drawn below the current; the measured voltage is drawn with it."""
+        return self.command is not None and self.main is self.current
+
+    @property
     def seconds(self):
         """Length of the current trace; of the longest channel in a file without a known current."""
         refs = [self.current] if self.current else self.file.channels

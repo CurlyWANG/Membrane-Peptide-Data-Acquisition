@@ -108,7 +108,7 @@ class TracePlots(QSplitter):
     # ---- content ---------------------------------------------------------
     def show_view(self, view, colors, measured, extras, stages):
         """Lay out the plots for a recording. colors: channel key -> color. Curves are filled by set_curves."""
-        strip = view.command is not None and view.main is view.current
+        strip = view.has_strip
         self.overview, self.unit, self.seconds = view.overview, view.main.unit, view.seconds
         main_color = self.theme["trace_i"] if view.main is view.current else colors[view.main.key]
         self.main_curve.setPen(pg.mkPen(main_color, width=1))

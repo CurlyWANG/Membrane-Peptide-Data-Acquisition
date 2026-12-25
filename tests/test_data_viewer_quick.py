@@ -210,6 +210,23 @@ def test_measured_v_hidden_by_default_and_sticky(viewer, show, iv, tmp_path):
     assert not viewer.measured.isChecked() and len(viewer.plots) == 2
 
 
+@pytest.mark.parametrize("ticked", [False, True])
+def test_measured_v_is_off_without_a_command_channel(viewer, show, iv, tmp_path, ticked):
+    show(iv)
+    usual = viewer.measured.toolTip()
+    viewer.measured.setChecked(ticked)
+    wait(lambda: not viewer.busy)
+    show(cut(flat(tmp_path / "half.tdms"), .5))
+    assert viewer.view.command is None and viewer.view.measured is not None
+    assert not viewer.measured.isEnabled() and viewer.measured.toolTip() == "No command channel to draw on"
+    voltage = item(viewer, "Raw / Voltage")                 # the same switch in Details
+    assert not voltage.flags() & Qt.ItemIsUserCheckable and voltage.checkState() == Qt.Unchecked
+    show(iv)
+    assert viewer.measured.isEnabled() and viewer.measured.toolTip() == usual
+    assert viewer.measured.isChecked() == ticked and len(viewer.plots) == 2 + ticked
+    assert item(viewer, "Raw / Voltage").flags() & Qt.ItemIsUserCheckable
+
+
 def test_event_markers_drawn_with_label(viewer, show, tmp_path):
     marks = [dict(kind="event", label="Peptide added", description="0.5 µM", file_sample=RATE),
              dict(kind="event", label="Hidden", description="too close", file_sample=RATE + 100),
@@ -592,7 +609,7 @@ def test_truncated_file_is_marked_incomplete(viewer, show, tmp_path):
     show(cut(flat(tmp_path / "a.tdms", 1.), .5))
     assert viewer.status.text() == "▲ incomplete"
     assert "Voltage 50,000" in viewer.status.toolTip() and "Voltage Command 0" in viewer.status.toolTip()
-    assert "of 50,000 samples" in viewer.status.toolTip()
+    assert "(header 50,000)" in viewer.status.toolTip()
     seconds = viewer.view.current.length / RATE
     assert seconds < .6 and f"{seconds:.1f} s" in viewer.info.text() and "1.0 s" not in viewer.info.text()
 
