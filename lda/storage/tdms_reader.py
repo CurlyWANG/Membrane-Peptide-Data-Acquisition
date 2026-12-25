@@ -71,6 +71,10 @@ def _stored_row(sample: int, start: int, boundaries: list[tuple[int, int, int]],
     return row + max(0, sample - stop)
 
 
+class ExportCancelled(Exception):
+    """The caller asked write_csv to stop; the text written so far is incomplete."""
+
+
 class RecordingFile:
     def __init__(self, path: Path, *, stream=None):
         self.path = Path(path)
@@ -306,19 +310,32 @@ class RecordingFile:
             raise EOFError(f"{ref.key}: read {pos} of {ref.length} samples")
         return np.repeat(starts, 2), np.column_stack((low, high)).ravel()
 
-    def export_csv(self, path: Path, refs: list[ChannelRef], start: int, end: int,
-                   chunk: int = 500_000) -> int:
-        """Write time + selected channels (physical units). Returns rows written."""
+    def write_csv(self, fh, refs: list[ChannelRef], start: int, end: int, chunk: int = 500_000,
+                  should_stop=None, progress=None) -> int:
+        """Write time + selected channels (physical units) to an open text file. Returns rows written.
+
+        This is the only CSV formatter. The chunk size never changes the output bytes.
+        should_stop() is asked before each chunk; progress(rows, total) is called after it.
+        """
         end = min([end] + [r.length for r in refs])
         rows = 0
         # Time counts from the start of monitoring. Nine digits cannot separate two samples once a
         # session has run for hours; fifteen can, and never print a rounding tail such as 0.30000000000000004.
         formats = ["%.15g"] + ["%.9g"] * len(refs)
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write("time_s," + ",".join(f"{r.name} ({r.unit})" for r in refs) + "\n")
-            for s in range(start, end, chunk):
-                e = min(end, s + chunk)
-                cols = [self.session_samples(s, e) / self.rate] + [self.read(r, s, e) for r in refs]
-                np.savetxt(fh, np.column_stack(cols), delimiter=",", fmt=formats)
-                rows += e - s
+        fh.write("time_s," + ",".join(f"{r.name} ({r.unit})" for r in refs) + "\n")
+        for s in range(start, end, chunk):
+            if should_stop and should_stop():
+                raise ExportCancelled()
+            e = min(end, s + chunk)
+            cols = [self.session_samples(s, e) / self.rate] + [self.read(r, s, e) for r in refs]
+            np.savetxt(fh, np.column_stack(cols), delimiter=",", fmt=formats)
+            rows += e - s
+            if progress:
+                progress(rows, end - start)
         return rows
+
+    def export_csv(self, path: Path, refs: list[ChannelRef], start: int, end: int,
+                   chunk: int = 500_000) -> int:
+        """Write time + selected channels (physical units). Returns rows written."""
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            return self.write_csv(fh, refs, start, end, chunk)
