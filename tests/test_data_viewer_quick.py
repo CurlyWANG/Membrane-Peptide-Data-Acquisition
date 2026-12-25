@@ -306,6 +306,16 @@ def test_mouse_moves_the_cursor_and_leaving_hides_it(viewer, show, iv):
     assert viewer.readout.text() == "—"
 
 
+def test_fit_restores_the_command_strip(viewer, show, iv):
+    """The strip was fitted to the zoomed part that was still drawn, so other steps were cut off."""
+    show(iv)
+    full = viewer.charts.strip.viewRange()
+    viewer.charts.main.setXRange(.45, .55, padding=0)
+    wait(lambda: not viewer.busy and len(viewer.charts.command_curve.xData) and viewer.charts.command_curve.xData[0] > .4)
+    viewer.fit_b.click()
+    np.testing.assert_allclose(viewer.charts.strip.viewRange(), full)
+
+
 def test_fit_and_double_click_restore_full_view(viewer, show, iv):
     show(iv)
     full = viewer.charts.main.viewRange()

@@ -522,6 +522,7 @@ class DataViewer(QWidget):
 
     def fit(self):
         if self.plots:
+            self.charts.set_curves(self.view.whole)     # the ranges come from the drawn data
             self.charts.fit()
 
     def _show_values(self, seconds):
