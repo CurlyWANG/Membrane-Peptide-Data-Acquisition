@@ -311,11 +311,14 @@ class RecordingFile:
         """Write time + selected channels (physical units). Returns rows written."""
         end = min([end] + [r.length for r in refs])
         rows = 0
+        # Time counts from the start of monitoring. Nine digits cannot separate two samples once a
+        # session has run for hours; fifteen can, and never print a rounding tail such as 0.30000000000000004.
+        formats = ["%.15g"] + ["%.9g"] * len(refs)
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write("time_s," + ",".join(f"{r.name} ({r.unit})" for r in refs) + "\n")
             for s in range(start, end, chunk):
                 e = min(end, s + chunk)
                 cols = [self.session_samples(s, e) / self.rate] + [self.read(r, s, e) for r in refs]
-                np.savetxt(fh, np.column_stack(cols), delimiter=",", fmt="%.9g")
+                np.savetxt(fh, np.column_stack(cols), delimiter=",", fmt=formats)
                 rows += e - s
         return rows
