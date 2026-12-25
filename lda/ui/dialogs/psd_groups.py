@@ -1,6 +1,7 @@
 """Edit the ordered voltage plateaus for a PSD noise check."""
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QSpinBox, QTableWidget, QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QTableWidget, QVBoxLayout)
+
+from ..widgets.common import ComboBox, DoubleSpinBox, SpinBox
 
 
 class NoiseGroupsDialog(QDialog):
@@ -12,11 +13,11 @@ class NoiseGroupsDialog(QDialog):
         layout = QVBoxLayout(self)
         form = QFormLayout()
         layout.addLayout(form)
-        self.stage = QComboBox()
+        self.stage = ComboBox()
         self.stage.addItems(["Membrane baseline", "Open pipette", "Peptide present"])
         self.stage.setCurrentText(stage)
         form.addRow("Stage", self.stage)
-        self.count = QSpinBox()
+        self.count = SpinBox()
         self.count.setRange(1, 256)
         form.addRow("Number of groups", self.count)
         self.settle = self.number(0, 3600, settle)
@@ -33,7 +34,7 @@ class NoiseGroupsDialog(QDialog):
             self.table.cellWidget(row, 1).setValue(seconds)
         display = QFormLayout()
         layout.addLayout(display)
-        self.segment = QComboBox()
+        self.segment = ComboBox()
         self.segment.addItems(["4096", "16384"])
         self.segment.setCurrentText(str(segment))
         display.addRow("Live PSD segment (samples)", self.segment)
@@ -52,7 +53,7 @@ class NoiseGroupsDialog(QDialog):
 
     @staticmethod
     def number(minimum, maximum, value):
-        box = QDoubleSpinBox()
+        box = DoubleSpinBox()
         box.setDecimals(3)
         box.setRange(minimum, maximum)
         box.setValue(value)

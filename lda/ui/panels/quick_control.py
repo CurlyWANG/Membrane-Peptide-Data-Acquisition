@@ -19,7 +19,7 @@ from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, cycling, function_wave, iv_sweep
 from ...protocols.waveform_generator import render_segment, segment_samples
 from ..theme import icon, shape_icon
-from ..widgets.common import Card, StateButton, ispin, mini_plot, spin
+from ..widgets.common import Card, ComboBox, StateButton, ispin, mini_plot, spin
 from ..widgets.cycle_levels import CycleLevelsEditor, CycleLevelsTable, follow_library
 
 
@@ -36,7 +36,7 @@ class QuickPanel(Card):
         self.qc, self.ws, self.theme = qc, qc.ws, qc.theme
         self.trial_override = self.trial_default
         self.units = []
-        self.channel = QComboBox()
+        self.channel = ComboBox()
         self.channel.currentIndexChanged.connect(self._channel_changed)
         self.grid = QGridLayout()
         self.grid.setHorizontalSpacing(4)
@@ -199,7 +199,7 @@ class QuickPanel(Card):
     def options(self):
         dlg = QDialog(self)
         dlg.setWindowTitle(f"{self.title_text} options")
-        trial = QComboBox()
+        trial = ComboBox()
         trial.addItem("Same as session (Trial Type)", "")
         for t in self.ws.experiment.trial_types:
             trial.addItem(t, t)
@@ -432,7 +432,7 @@ class IVPanel(QuickPanel):
 
     def __init__(self, qc):
         super().__init__(qc)
-        self.direction = QComboBox()
+        self.direction = ComboBox()
         self.direction.addItems(["Start → End", "Start → End, then return"])
         self.hold_input = self.row(1, "Hold start", spin(0, lo=0, hi=3600, decimals=3, width=68), "s", col=1)
         self.grid.addWidget(self.direction, 3, 3, 1, 3)
@@ -548,7 +548,7 @@ class StepPanel(QuickPanel):
         sl.addStretch(1)
         self.grid.addWidget(QLabel("Shape"), 3, 0)
         self.grid.addWidget(shape, 3, 1, 1, 5)
-        self.mode = QComboBox()
+        self.mode = ComboBox()
         self.mode.addItems(["Manual", "Automatic"])
         self.mode.setToolTip("Manual: you choose when each trial runs. Automatic: runs the remaining trials "
                              "with the interval set in the panel options.")
@@ -706,7 +706,7 @@ class FunctionPanel(QuickPanel):
     def __init__(self, qc):
         super().__init__(qc)
         self.phase_input = self.row(3, "Phase", spin(0, lo=-360, hi=360, decimals=1, width=68), "°")
-        self.shape = QComboBox()
+        self.shape = ComboBox()
         for k in ("sine", "square", "triangle", "sawtooth", "pulse"):
             self.shape.addItem(SEGMENT_LABELS[k], k)
         self.row(0, "Wave", self.shape)
@@ -874,7 +874,7 @@ class CyclePanel(QuickPanel):
 
         editor.table.levelsChanged.connect(update_preview)
         update_preview()
-        end = QComboBox()
+        end = ComboBox()
         for key, label in END_BEHAVIORS.items():
             end.addItem(label, key)
         end.setCurrentIndex(max(0, end.findData(self.end_behavior)))

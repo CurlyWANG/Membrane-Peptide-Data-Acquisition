@@ -16,7 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtSvgWidgets import QSvgWidget
-from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -44,7 +44,7 @@ from .panels.quick_control import QuickControl
 from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
 from .theme import Theme, icon
-from .widgets.common import Card, ControlTile, FileListDelegate, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
+from .widgets.common import Card, ComboBox, ControlTile, FileListDelegate, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
 from .widgets.plot_area import ABBR, PlotArea, release_plot_menus
 
 log = logging.getLogger(__name__)
@@ -106,7 +106,7 @@ class MainWindow(QMainWindow):
         self.data_files.itemActivated.connect(self._open_data_item)
         file_card = Card("Files")
         file_card._hl.addWidget(QPushButton("Open other…", clicked=self.viewer.open_dialog))
-        self.data_experiment = QComboBox()
+        self.data_experiment = ComboBox()
         self.data_experiment.setAccessibleName("Browse experiment")
         self.data_experiment.activated.connect(lambda _: self._refresh_data_files())
         file_card.body.addWidget(self.data_experiment)
@@ -340,8 +340,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.seg_group)
         self.record_b.setFixedWidth(RECORD_WIDTH[0])
         self.record_b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.rate_combo = QComboBox()
-        self.win_combo = QComboBox()
+        self.rate_combo = ComboBox()
+        self.win_combo = ComboBox()
         for value in RATES:
             self.rate_combo.addItem(f"{value:,} S/s", value)
         for value in WINDOWS:
@@ -586,7 +586,7 @@ class MainWindow(QMainWindow):
             name_label = QLabel(title, objectName="muted")
             name_label.setMinimumWidth(96)
             amp_grid.addWidget(name_label, r, 0)
-            combo = QComboBox()
+            combo = ComboBox()
             for value in values:
                 combo.addItem(f"{value:g} kHz" if key == "filter_khz" else f"{value:g}", float(value))
             combo.activated.connect(lambda index, name=key, box=combo: self._set_amp(name, box.itemData(index)))
@@ -613,7 +613,7 @@ class MainWindow(QMainWindow):
                     self.quick_amp = {}
                 label = QLabel("α" if key == "alpha" else "Filter", objectName="muted")
                 compact.addWidget(label)
-                mirror = QComboBox()
+                mirror = ComboBox()
                 for value in values:
                     mirror.addItem(f"{value:g}" if key == "alpha" else f"{value:g} kHz", float(value))
                 mirror.setToolTip("Applies immediately, also while recording; the change is marked in the file.")
@@ -624,7 +624,7 @@ class MainWindow(QMainWindow):
         amplifier.body.addStretch()
         grid.addWidget(amplifier, 0, 1)
         stage = Card("SICM · XE Z stage")
-        self.capture_rate = QComboBox()
+        self.capture_rate = ComboBox()
         for ms in CAPTURE_PERIODS:
             self.capture_rate.addItem(f"{1000/ms:g} Hz", ms)
         self.capture_rate.setCurrentIndex(self.capture_rate.findData(self.capture_ms))

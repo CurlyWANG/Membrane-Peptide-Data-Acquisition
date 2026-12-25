@@ -18,7 +18,7 @@ from ...protocols.waveform_generator import preview, total_samples
 from ...storage.metadata import GROUP_LABELS, METADATA_SCHEMA
 from ...storage.file_notes import NoteTarget
 from ..theme import icon
-from ..widgets.common import Card, StateButton, fmt_duration, ispin, label, spin
+from ..widgets.common import Card, ComboBox, StateButton, fmt_duration, ispin, label, spin
 
 
 def _form():
@@ -45,7 +45,7 @@ class BuilderTab(QWidget):
         lay.setSpacing(10)
 
         left = Card("Segments")
-        self.name = QComboBox()
+        self.name = ComboBox()
         self.name.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.name.setMinimumContentsLength(14)
         self.name.activated.connect(self._load_selected)
@@ -88,9 +88,9 @@ class BuilderTab(QWidget):
         mid.body.addWidget(self.editor)
         mid.body.addStretch(1)
         f = _form()
-        self.channel = QComboBox()
+        self.channel = ComboBox()
         self.channel.currentIndexChanged.connect(self._channel_changed)
-        self.end = QComboBox()
+        self.end = ComboBox()
         for k, v in END_BEHAVIORS.items():
             self.end.addItem(v, k)
         self.end_value = spin(0.0, decimals=2)
@@ -500,7 +500,7 @@ class RecordingTab(QWidget):
         lay.setSpacing(10)
         opt = Card("Recording mode")
         self.mode_form = f = _form()
-        self.mode = QComboBox()
+        self.mode = ComboBox()
         for k, v in (("continuous", "Continuous (until stopped)"), ("timed", "Timed"), ("segmented", "Timed series (no gaps)"), ("repeated", "Repeated")):
             self.mode.addItem(v, k)
         self.mode.setCurrentIndex(max(0, self.mode.findData(o.mode)))

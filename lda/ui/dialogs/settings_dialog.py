@@ -7,10 +7,10 @@ from copy import copy
 from ...storage.file_manager import validate_patterns
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
                                QLabel, QScrollArea, QStackedWidget, QWidget, QLineEdit, QListWidget, QPushButton, QVBoxLayout)
 
-from ..widgets.common import label
+from ..widgets.common import ComboBox, label
 from .export_targets import TargetEditor
 
 
@@ -23,7 +23,7 @@ class SettingsDialog(QDialog):
         em = ws.experiment
         f = QFormLayout()
         f.setVerticalSpacing(8)
-        self.theme = QComboBox()
+        self.theme = ComboBox()
         self.theme.addItem("Light", "light")
         self.theme.addItem("Dark", "dark")
         self.theme.setCurrentIndex(max(0, self.theme.findData(theme_name)))
@@ -105,7 +105,7 @@ class SettingsDialog(QDialog):
         general.addRow("Theme", self.theme)
         general.addRow("", label("Applies at the next launch.", "muted"))
         display = QFormLayout()
-        self.refresh_ms = QComboBox()
+        self.refresh_ms = ComboBox()
         for ms in (500, 200, 100, 50):
             self.refresh_ms.addItem(f"{ms} ms", ms)
         self.refresh_ms.setCurrentIndex(self.refresh_ms.findData(getattr(parent, "panel_ms", 200)))

@@ -12,12 +12,12 @@ import pyqtgraph as pg
 import shiboken6
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy,
                                QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 from ...analysis.decimate import minmax
 from ..theme import icon
-from .common import fmt_value
+from .common import ComboBox, fmt_value
 
 ABBR = {"Voltage": "V", "Current": "I", "Command": "Cmd", "Position": "Z"}
 
@@ -109,7 +109,7 @@ class PlotArea(QWidget):
         self.pan_b.setChecked(True)
         bl.addSpacing(6)
         bl.addWidget(QLabel("Y Scale:"))
-        self.yscale = QComboBox()
+        self.yscale = ComboBox()
         self.yscale.addItems(["Auto", "Manual"])
         self.yscale.setFixedWidth(84)
         self.yscale.currentIndexChanged.connect(self._yscale_changed)

@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHeaderView, QLineEdit, QMenu,
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHeaderView, QLineEdit, QMenu,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ...storage.file_manager import EVENT_TYPES
 from ...storage.file_notes import ACQUISITION_NOTE
 from ..theme import icon
-from ..widgets.common import Card
+from ..widgets.common import Card, ComboBox
 
 DOT = {"protocol": "#1E9E8F", "output": "#9BBF2A", "record": "#D0342C", "error": "#D0342C", "user": "#1E63B5",
        "image": "#7C3AED", "other": "#8A94A0"}
@@ -71,7 +71,7 @@ class EventLogPanel(Card):
         dlg = QDialog(self)
         dlg.setWindowTitle("Add event")
         f = QFormLayout(dlg)
-        kind = QComboBox()
+        kind = ComboBox()
         kind.setEditable(True)
         kind.addItems(EVENT_TYPES)
         desc = QLineEdit()

@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QComboBox, QGridLayout, QInputDialog, QLineEdit, QSizePolicy, QSpinBox, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QInputDialog, QLineEdit, QSizePolicy, QWidget
 
-from ..widgets.common import caption, vsep
+from ..widgets.common import ComboBox, SpinBox, caption, vsep
 
 
-class PadSpin(QSpinBox):
+class PadSpin(SpinBox):
     def __init__(self, digits, lo=1, hi=99999):
         super().__init__()
         self.digits = digits
@@ -43,7 +43,7 @@ class SessionBar(QWidget):
         lay.setVerticalSpacing(2)
         lay.setAlignment(Qt.AlignVCenter)
 
-        self.exp = QComboBox()
+        self.exp = ComboBox()
         self.exp.setEditable(True)
         self.exp.setMinimumContentsLength(10)
         self.exp.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -55,7 +55,7 @@ class SessionBar(QWidget):
         self.pip.setToolTip("Pipette number. Stepping up by one starts a new pipette: solution, lipid and "
                             "peptide details are kept, pipette-specific fields are cleared.")
         self.pip.valueChanged.connect(self._pip_changed)
-        self.trial = QComboBox()
+        self.trial = ComboBox()
         self.trial.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.trial.setMinimumContentsLength(2)
         self.trial.setFixedWidth(88)

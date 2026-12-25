@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+from PySide6.QtWidgets import (QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget,
                                QTabWidget, QVBoxLayout, QWidget)
 
@@ -14,7 +14,7 @@ from ...hardware.config import (AXOPATCH_ALPHAS, AXOPATCH_BETAS, AXOPATCH_FILTER
                                 TRACE_COLORS, ChannelConfig, HardwareProfile, default_profile, new_id)
 from ...hardware.ni_daq import driver_status
 from ... import paths
-from ..widgets.common import ispin, label, spin
+from ..widgets.common import ComboBox, ispin, label, spin
 
 AI_RANGES = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0]
 
@@ -38,7 +38,7 @@ class ColorButton(QPushButton):
 
 
 def _combo(items, current, editable=False):
-    c = QComboBox()
+    c = ComboBox()
     c.setEditable(editable)
     for it in items:
         c.addItem(str(it), it)
@@ -227,11 +227,11 @@ class HardwareDialog(QDialog):
         f = QFormLayout(w)
         f.setContentsMargins(4, 12, 4, 4)
         f.setVerticalSpacing(9)
-        self.backend = QComboBox()
+        self.backend = ComboBox()
         for k, v in BACKEND_LABELS.items():
             self.backend.addItem(v, k)
         self.backend.currentIndexChanged.connect(self._refresh_devices)
-        self.device = QComboBox()
+        self.device = ComboBox()
         self.device.setEditable(True)
         self.device.currentIndexChanged.connect(self._device_selected)
         refresh = QPushButton("Scan")
@@ -273,10 +273,10 @@ class HardwareDialog(QDialog):
         self.filt = _combo([float(x) for x in AXOPATCH_FILTERS_KHZ], 5.0)
         self.cmd_scale = spin(100, -1e6, 1e6, 3, "mV per DAQ V")
         self.vmon_gain = spin(10, 0.001, 1e6, 3, "× Vm")
-        self.polarity = QComboBox()
+        self.polarity = ComboBox()
         self.polarity.addItem("Normal", 1)
         self.polarity.addItem("Inverted", -1)
-        self.cur_ch, self.vm_ch, self.cmd_ch = QComboBox(), QComboBox(), QComboBox()
+        self.cur_ch, self.vm_ch, self.cmd_ch = ComboBox(), ComboBox(), ComboBox()
         self.auto = QCheckBox("Derive linked channel scales from these settings")
         apply = QPushButton("Apply scaling to channels now")
         apply.clicked.connect(self._apply_amp)

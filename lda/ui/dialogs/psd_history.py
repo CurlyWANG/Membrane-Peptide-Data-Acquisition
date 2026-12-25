@@ -4,10 +4,11 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel,
                                QPushButton, QVBoxLayout, QTableWidget, QTableWidgetItem)
 
 
+from ..widgets.common import ComboBox
 from ..widgets.psd_plot import PsdPlot
 
 
@@ -29,13 +30,13 @@ class NoiseHistoryDialog(QDialog):
                 continue
         self.checks.sort(key=lambda item: item[1].get("time", ""), reverse=True)
         layout = QVBoxLayout(self)
-        self.check = QComboBox()
+        self.check = ComboBox()
         for path, data in self.checks:
             self.check.addItem(str(path.parent.relative_to(root)), path)
         layout.addWidget(self.check)
         row = QHBoxLayout()
         layout.addLayout(row)
-        self.group = QComboBox()
+        self.group = ComboBox()
         row.addWidget(self.group)
         pin = QPushButton("Use selected group as baseline", clicked=self.pin)
         row.addWidget(pin)

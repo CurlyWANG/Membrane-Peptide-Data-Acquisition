@@ -5,8 +5,8 @@ import math
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRect, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette
-from PySide6.QtWidgets import (QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox, QStackedWidget,
-                               QWidget)
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+                               QSpinBox, QStackedWidget, QWidget)
 
 
 class ControlTile(QFrame):
@@ -285,8 +285,47 @@ def fmt_bytes(n) -> str:
         n /= 1024
 
 
+class ComboBox(QComboBox):
+    """The wheel never changes the choice, focused or not; the page under it scrolls instead.
+
+    A combo keeps the focus long after it was used, so a focus test would not prevent accidents.
+    The open list and the keyboard work as usual.
+    """
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.StrongFocus)     # the default lets the wheel itself take the focus
+
+    def setEditable(self, editable):
+        super().setEditable(editable)
+        self.setFocusPolicy(Qt.StrongFocus)     # Qt resets the policy when a combo becomes editable
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class _FocusedWheel:
+    """Number fields follow the wheel only after a click or Tab; otherwise the page scrolls."""
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class SpinBox(_FocusedWheel, QSpinBox):
+    pass
+
+
+class DoubleSpinBox(_FocusedWheel, QDoubleSpinBox):
+    pass
+
+
 def spin(value=0.0, lo=-1e6, hi=1e6, decimals=2, suffix="", step=1.0, width=None) -> QDoubleSpinBox:
-    s = QDoubleSpinBox()
+    s = DoubleSpinBox()
     s.setRange(lo, hi)
     s.setDecimals(decimals)
     s.setSingleStep(step)
@@ -302,7 +341,7 @@ def spin(value=0.0, lo=-1e6, hi=1e6, decimals=2, suffix="", step=1.0, width=None
 
 
 def ispin(value=1, lo=0, hi=1_000_000, suffix="") -> QSpinBox:
-    s = QSpinBox()
+    s = SpinBox()
     s.setRange(lo, hi)
     s.setValue(value)
     s.setKeyboardTracking(False)

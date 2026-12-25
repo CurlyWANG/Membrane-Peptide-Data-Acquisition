@@ -7,6 +7,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QPushButton, QMessageBox
 from ...analysis.psd import export_check, noise_protocol, spectrum
+from ..widgets.common import ComboBox
 from ..widgets.psd_plot import PsdPlot
 from ..dialogs.psd_history import NoiseHistoryDialog
 from ..dialogs.psd_groups import NoiseGroupsDialog
@@ -27,7 +28,7 @@ class PsdTab(QWidget):
         bar = QHBoxLayout()
         self.channel_label = QLabel("PSD", objectName="cardTitle")
         bar.addWidget(self.channel_label)
-        self.channel = QComboBox()
+        self.channel = ComboBox()
         bar.addWidget(self.channel)
         bar.addStretch()
         self.start = QPushButton("Noise check…", clicked=self.edit_groups)
