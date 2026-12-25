@@ -67,7 +67,7 @@ Gemini 4 Hydrogen 独立审查，各部分均无阻塞问题。第一批有 1 �
 - `test_live_readout_geometry[1060]`（显微镜布局）：原版也有。在相同负载下两版各复跑所在分片 6 次，原版失败 2 次，本版失败 4 次。原版全量中失败的是同一测试的 `[760]`。
 - `test_unusable_number_is_refused_before_the_output` 的一组参数：这是本版新增的测试，原版没有可直接对比的用例。拒绝协议的断言已通过，随后等待采集推进时仿真 AO 欠载，采集停止。所在文件再跑 18 次（其中 12 次加大并行）全部通过，没有复现。该测试的 AO 提前量只有 100 ms，把进程暂停 0.2 s，两版都 5 次全部欠载，暂停 0.05 s 都不欠载，且采集、输出和仿真 DAQ 的代码与原版相同。据此推断是进程短暂停顿所致，当时停顿的原因没有确定。
 
-未在实验室 Windows 真机上验证。Windows 文件占用只做了仿真，没有检查 150% 缩放。NPA 没有重新读取过 0 样本文件。待做步骤见[验收步骤](docs/HARDWARE_VALIDATION.md#alpha21-operation)。
+未在实验室 Windows 真机上验证。Windows 文件占用只做了仿真，没有检查 150% 缩放。用 NPA 4.9.0（`e629fe0`）读过 `af91fa6` 生成的 0 样本故障文件：打开时提示 “Cannot read TDMS file. Check the file format and integrity.”，`read_info` 报 “LDA recording contains no input waveforms”，没有崩溃。之后的 `179aa43` 只调整了故障判断时机和 `issues` 文字，文件结构没变，没有再用 NPA 读。待做步骤见[验收步骤](docs/HARDWARE_VALIDATION.md#alpha21-operation)。
 
 ## [4.2.0-alpha.20] — 2026-12-24
 
