@@ -91,4 +91,7 @@ class CsvExportJob:
     def _set_gentle(self, on):
         if on != self._gentle:
             self._gentle = on
-            _background_thread(on)
+            try:
+                _background_thread(on)
+            except Exception:           # never at the cost of the export or of deleting its temporary file
+                log.warning("Could not change the priority of the CSV export", exc_info=True)

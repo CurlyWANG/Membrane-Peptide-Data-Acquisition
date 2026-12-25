@@ -1,9 +1,11 @@
 """CSV export: one formatter, byte-identical to the format of 4.2.0-alpha.21."""
+import ctypes
 import io
 import json
 import os
 import re
 import threading
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -220,6 +222,38 @@ def test_throttle_enabled_only_while_acquiring(tmp_path, monkeypatch, small_chun
     assert switched == [True, False, True, False]
 
 
+@pytest.mark.parametrize("fails", ["load", "call", "refused"])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_priority_problems_on_windows_change_nothing(tmp_path, monkeypatch, small_chunks, fails, cancelled):
+    """A simulated Windows: lowering the priority is a courtesy, the export and its clean-up do not depend on it."""
+    calls = []
+
+    def set_priority(*args):
+        calls.append(args)
+        if fails == "call":
+            raise ctypes.ArgumentError("wrong type")
+        return 0
+
+    def load(*args, **kwargs):
+        if fails == "load":
+            calls.append(args)
+            raise OSError("no kernel32")
+        return SimpleNamespace(GetCurrentThread=lambda: 1, SetThreadPriority=set_priority)
+    monkeypatch.setattr(csv_export, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "WinDLL", load, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    work = job(tmp_path, acquiring=lambda: True)
+    if cancelled:
+        stop_after(work, monkeypatch, work.cancel)
+        with pytest.raises(ExportCancelled):
+            work.run()
+        assert leftovers(tmp_path) == []
+    else:
+        assert work.run() == 2500
+        assert leftovers(tmp_path) == ["out.csv"]
+    assert len(calls) == 2                  # lowered and restored
+
+
 # The Data page
 
 @pytest.fixture
@@ -260,6 +294,21 @@ def test_visible_range_maps_to_expected_rows(tmp_path, viewer, show, save_as):
         alpha21_csv(rec, tmp_path / "old.csv", [ref for _, ref, _ in viewer.plots], start, end)
     assert (tmp_path / "part.csv").read_bytes() == (tmp_path / "old.csv").read_bytes()
     assert len((tmp_path / "part.csv").read_text().splitlines()) == end - start + 1
+
+
+@pytest.mark.parametrize("view", [(-.02, -.01), (.06, .08), (.0101, .01011)])
+def test_nothing_in_view_writes_nothing(tmp_path, viewer, show, save_as, view):
+    show(make(tmp_path))
+    save_as(tmp_path / "out.csv")
+    viewer.charts.main.setXRange(*view, padding=0)
+    viewer._export(visible=True)
+    assert viewer.csv is None and leftovers(tmp_path) == []
+    assert viewer.export_bar.isVisible() and viewer.export_problem.toolTip() == "Nothing in view to export"
+    viewer.fit()
+    viewer._export(visible=True)
+    assert not viewer.export_bar.isVisible()
+    wait(lambda: viewer.csv is None)
+    assert leftovers(tmp_path) == ["out.csv"]
 
 
 def test_progress_replaces_the_export_button(tmp_path, viewer, show, save_as, held):
@@ -353,6 +402,17 @@ def test_shutdown_cancels_and_cleans(tmp_path, open_window, held, monkeypatch):
     answer[0] = QMessageBox.Yes
     assert w.close()
     assert leftovers(tmp_path) == []
+
+
+def test_quit_does_not_announce_a_finished_export_as_cancelled(tmp_path, open_window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    w = open_window()
+    w.viewer.csv_poll.setInterval(60_000)       # finished, but the window has not noticed yet
+    w.viewer.start_export(job(tmp_path))
+    w.viewer.csv.future.result(10)
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or QMessageBox.Yes)
+    assert w.close() and asked == [] and leftovers(tmp_path) == ["out.csv"]
 
 
 def test_window_reports_acquisition_to_the_export(open_window):

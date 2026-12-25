@@ -740,13 +740,21 @@ class DataViewer(QWidget):
             return
         path, refs = self.path, [ref for _, ref, _ in self.plots]
         rate = refs[0].rate
-        start, end = 0, max(ref.length for ref in refs)
+        start, end = 0, min(ref.length for ref in refs)     # rows need a value of every channel
         if visible:
             x0, x1 = self.charts.visible()
             start, end = max(0, int(x0 * rate)), min(end, int(x1 * rate))
+            if start >= end:
+                self._show_export_problem("Nothing in view to export")
+                return
         fn, _ = QFileDialog.getSaveFileName(self, "Export CSV", str(path.with_suffix(".csv")), "CSV (*.csv)")
         if fn:
             self.start_export(CsvExportJob(path, fn, refs, start, end, self.acquiring))
+
+    def _show_export_problem(self, text):
+        self.export_problem.setText(text)
+        self.export_problem.setToolTip(text)
+        self.export_bar.show()
 
     def start_export(self, job):
         """Run one export in the background. A second one has to wait until this one is finished."""
@@ -789,9 +797,7 @@ class DataViewer(QWidget):
             log.exception("Could not export %s", job.source)
             reason = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
             text = f"CSV export failed · {job.target.name}: {reason}"
-            self.export_problem.setText(text)
-            self.export_problem.setToolTip(text)
-            self.export_bar.show()
+            self._show_export_problem(text)
             self.message.emit(text)
         else:
             self.message.emit(f"Wrote {rows:,} rows to {job.target}")

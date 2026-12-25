@@ -1757,7 +1757,7 @@ class MainWindow(QMainWindow):
         elif self._export_busy() and self.export_dialog.stage == "Copying":
             details = "\n".join(filter(None, [details, "Export in progress. The current Windows copy can finish "
                                                       "after LDA closes. No further batches will start."]))
-        if self.viewer.csv:
+        if self.viewer.csv and not self.viewer.csv.future.done():
             details = "\n".join(filter(None, [details, f"CSV export: {self.viewer.csv.target.name} "
                                                         "(it will be cancelled, no file is written)"]))
         if self.microscope.movie is not None:
