@@ -82,6 +82,7 @@ class Workstation:
         self.monitoring = False
         self._census_pending = False
         self.last_error = ""
+        self.fault_session = None             # recording that was open when the DAQ last failed
         self.disk_free: Optional[int] = None
         self.disk_total: Optional[int] = None
         self._disk_checked = 0.0
@@ -193,6 +194,7 @@ class Workstation:
         self.recording.configure(p, self.acquisition, self._root_props())
         self.protocols.configure(p)
         self.last_error = ""
+        self.fault_session = None
         self.monitoring = True
         try:
             self.acquisition.start(self.backend, p, self.output)
@@ -492,6 +494,7 @@ class Workstation:
         self._repeat = None
         self.output.fault()
         self.protocols.fail(msg, payload["sample"])
+        self.fault_session = self.recording.active
         self.recording.force_finish("hardware error")
         self.monitoring = False
         self._deferred.append(("event", "Hardware error", msg, payload.get("sample")))

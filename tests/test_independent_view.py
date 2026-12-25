@@ -404,12 +404,13 @@ def test_nested_dialogs(window, pinned):
 def test_fault_exit(window, monkeypatch):
     view = open_view(window)
     alerts = []
-    monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, text: alerts.append(title))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: alerts.append(box.text().splitlines()[0]))
     ws = window.ws
     ws.start_monitoring()
     ws.backend.inject_error()
     wait_for(lambda: alerts and not ws.acquisition.worker_alive)
-    assert alerts == ["Hardware error"] and not ws.monitoring and not ws.backend._running
+    assert alerts == ["Acquisition stopped: Simulated DAQ error: device not responding"]
+    assert not ws.monitoring and not ws.backend._running
     assert window.close()
     assert_disposed(window, view)
 

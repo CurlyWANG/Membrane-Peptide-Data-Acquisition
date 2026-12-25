@@ -818,7 +818,7 @@ class MainWindow(QMainWindow):
         self.act_pores.toggled.connect(lambda on: setattr(self.ws.sim_model, "pores", on))
         self.sim_menu.addAction("Inject a DAQ error", self._inject_error)
         m.addAction("Settings…", self.open_settings)
-        m.addAction("Open log folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.logs_dir()))))
+        m.addAction("Open log folder", self._open_log_folder)
         mb.addSeparator()
         m.addAction(f"About {APP_NAME}", self._about)
 
@@ -1368,6 +1368,28 @@ class MainWindow(QMainWindow):
                           f"Settings: {paths.config_dir()}<br>Logs: {paths.logs_dir()}<br>"
                           f"Data: {self.ws.experiment.data_root}")
 
+    def _show_daq_fault(self, payload) -> None:
+        safe = "The static safe output write was accepted by the driver." if payload.get("safe_output") else \
+            "Could not confirm that outputs returned to safe values. Check the hardware."
+        recorded = self.ws.fault_session
+        affected = f"Affected file: {recorded.path.name}\n" if recorded else ""
+        box = QMessageBox(QMessageBox.Critical, "",
+                          f"Acquisition stopped: {payload.get('message', '')}\n\n{affected}{safe}",
+                          QMessageBox.Ok, self)
+        box.setWindowTitle("DAQ fault")     # macOS message boxes have no title
+        box.setTextFormat(Qt.PlainText)
+        open_log = box.addButton("Open log", QMessageBox.ActionRole)
+        open_log.clicked.disconnect()       # a message box closes on any of its buttons; this one only opens the folder
+        open_log.clicked.connect(self._open_log_folder)
+        box.setDefaultButton(QMessageBox.Ok)
+        box.setEscapeButton(QMessageBox.Ok)
+        box.exec()
+        box.deleteLater()
+
+    @staticmethod
+    def _open_log_folder():
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.logs_dir())))
+
     # ==================================================================
     # Events and periodic update
     # ==================================================================
@@ -1380,11 +1402,7 @@ class MainWindow(QMainWindow):
             if payload.get("source") == "user" or payload.get("type") in MARKED_EVENTS:
                 self.plots.add_marker(payload.get("sample_index"), payload.get("type", ""))
         elif topic == "acquisition.error":
-            safe = "The static safe output write was accepted by the driver." if payload.get("safe_output") else \
-                "Could not confirm that outputs returned to safe values. Check the hardware."
-            QMessageBox.critical(self, "Hardware error",
-                                 f"Acquisition stopped: {payload.get('message', '')}\n\n{safe}\n"
-                                 "Recording stopped. Check the TDMS file status and integrity details.")
+            self._show_daq_fault(payload)
         elif topic in ("recording.data_lost", "recording.error"):
             msg = payload.get("message", "")
             if msg != self._error_shown:
@@ -1559,7 +1577,7 @@ class MainWindow(QMainWindow):
                 tile.style().unpolish(tile)
                 tile.style().polish(tile)
         if st["error"] and not mon:
-            self.pill_mon.setText(_dot(t["rec"], "Hardware error"))
+            self.pill_mon.setText(_dot(t["rec"], "DAQ fault"))
             self.pill_mon.setToolTip(st["error"])
         else:
             self.pill_mon.setText("Inputs")

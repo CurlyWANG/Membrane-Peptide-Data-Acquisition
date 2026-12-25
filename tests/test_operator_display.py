@@ -247,3 +247,114 @@ def test_stopping_while_saturated_keeps_the_word_in_grey(window):
     w._update_ui()
     assert shown(w)["i"] == "Saturated" and ink(w.measure.rows["i"]) == w.theme["muted"].lower()
     assert w.saturation_label.isHidden()
+
+
+# ---------------------------------------------------------------- DAQ fault
+
+SAFE_WRITTEN = "The static safe output write was accepted by the driver."
+SAFE_UNKNOWN = "Could not confirm that outputs returned to safe values. Check the hardware."
+
+
+@pytest.fixture
+def fault_boxes(monkeypatch):
+    """Record the fault dialogs instead of waiting for a click."""
+    from PySide6.QtWidgets import QMessageBox
+    boxes, titles = [], []
+    # macOS drops message box titles, so read the title the program asked for.
+    monkeypatch.setattr(QMessageBox, "setWindowTitle", lambda box, title: titles.append(title))
+
+    def record(box):
+        boxes.append({"title": titles[-1], "text": box.text(), "icon": box.icon(),
+                      "buttons": [b.text().replace("&", "") for b in box.buttons()],
+                      "default": box.defaultButton().text().replace("&", ""),
+                      "escape": box.escapeButton().text().replace("&", "")})
+        return QMessageBox.Ok
+    monkeypatch.setattr(QMessageBox, "exec", record)
+    return boxes
+
+
+def inject_fault(w):
+    import time
+    w.ws.acquisition.backend.inject_error("Device not responding")
+    end = time.monotonic() + 10
+    while (w.ws.monitoring or w.ws.acquisition.worker_alive) and time.monotonic() < end:
+        w.ws.poll()
+        QApplication.processEvents()
+        time.sleep(0.01)
+    w.ws.poll()
+    settle()
+    w._update_ui()
+
+
+def test_fault_dialog_names_the_file_being_recorded(window, fault_boxes):
+    from PySide6.QtWidgets import QMessageBox
+    w = window
+    monitor(w)
+    w.toggle_recording(True)
+    name = w.ws.recording.active.path.name
+    inject_fault(w)
+    box, = fault_boxes
+    assert box["title"] == "DAQ fault" and box["icon"] == QMessageBox.Critical
+    assert box["text"] == f"Acquisition stopped: Device not responding\n\nAffected file: {name}\n{SAFE_WRITTEN}"
+    assert name.endswith(".tdms")
+    assert sorted(box["buttons"]) == ["OK", "Open log"] and box["default"] == box["escape"] == "OK"
+    assert any(e["type"] == "Hardware error" for e in w.ws.experiment.events), "the logged event type is shared data format"
+
+
+def test_fault_without_a_recording_names_no_file(window, fault_boxes):
+    w = window
+    monitor(w)
+    w.toggle_recording(True)
+    w.toggle_recording(False)
+    assert w.ws.recording.last_session is not None
+    inject_fault(w)
+    assert fault_boxes[0]["text"] == f"Acquisition stopped: Device not responding\n\n{SAFE_WRITTEN}"
+
+
+def test_restarted_monitoring_forgets_the_affected_file(window, fault_boxes):
+    w = window
+    monitor(w)
+    w.toggle_recording(True)
+    inject_fault(w)
+    monitor(w)
+    inject_fault(w)
+    assert ["Affected file" in box["text"] for box in fault_boxes] == [True, False]
+
+
+def test_fault_dialog_warns_when_safe_output_is_not_confirmed(window, fault_boxes):
+    window._on_event("acquisition.error", {"message": "Cable <b>", "safe_output": False})
+    assert fault_boxes[0]["text"].endswith("\n" + SAFE_UNKNOWN)
+
+
+@pytest.mark.real_message_prompts
+def test_open_log_opens_the_folder_and_leaves_the_dialog_open(window, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+    from lda import paths
+    opened, seen = [], []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+
+    def click():
+        box = QApplication.activeModalWidget()
+        button = {b.text().replace("&", ""): b for b in box.buttons()}
+        QTest.mouseClick(button["Open log"], Qt.LeftButton)
+        QTest.mouseClick(button["Open log"], Qt.LeftButton)
+        seen.append(box.isVisible())
+        seen.append(box.textFormat() == Qt.PlainText)
+        QTest.keyClick(box, Qt.Key_Escape)
+    QTimer.singleShot(50, click)
+    window._on_event("acquisition.error", {"message": "Cable <b>x</b>", "safe_output": True})
+    assert opened == [str(paths.logs_dir())] * 2 and seen == [True, True]
+    assert not [b for b in window.findChildren(QMessageBox) if b.isVisible()]
+
+
+def test_top_bar_names_the_daq_fault_in_full(window, fault_boxes):
+    w = window
+    monitor(w)
+    inject_fault(w)
+    assert "DAQ fault" in w.pill_mon.text() and w.pill_mon.toolTip() == "Device not responding"
+    assert w.pill_mon.sizeHint().width() <= w.pill_mon.width()
+    monitor(w)
+    assert w.pill_mon.text() == "Inputs"
