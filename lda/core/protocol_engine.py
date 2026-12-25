@@ -39,23 +39,26 @@ class ProtocolError(RuntimeError):
 
 
 def _numeric_errors(protocol: Protocol) -> list[str]:
-    """Name every value that is not a finite number.
+    """Name every value that is not a finite int or float.
 
     JSON accepts NaN and Infinity, so a damaged or hand-edited protocol file can contain them.
     NaN passes every range comparison and would only fail in the output stream, which ends monitoring.
+    Text and true/false are refused even where float() would convert them, such as "10".
     """
     values = [(f"Segment {i}: {label}", segment.params.get(key))
               for i, segment in enumerate(protocol.segments, 1)
               for key, label, _kind, _default in SEGMENT_SPECS[segment.type]]
     errs = []
     for name, value in [*values, ("End value", protocol.end_value)]:
-        try:
-            finite = math.isfinite(float(value))
-        except (TypeError, ValueError):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             errs.append(f"{name} must be a number.")
-        else:
-            if not finite:
-                errs.append(f"{name} must be a finite number.")
+            continue
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:                 # an integer beyond the range of float
+            finite = False
+        if not finite:
+            errs.append(f"{name} must be a finite number.")
     return errs
 
 
@@ -147,11 +150,13 @@ class ProtocolEngine:
                     errs.append(f"Segment {i}: frequency must be between 0 and {rate / 2:g} Hz (Nyquist).")
                 if "duty" in s.params and not (0 <= s.p("duty") <= 100):
                     errs.append(f"Segment {i}: duty cycle must be 0–100 %.")
-        total = sum(int(round(s.duration * rate)) for s in segs)
-        if total <= 0:
-            errs.append("The protocol is shorter than one sample.")
-        if total / rate > MAX_PROTOCOL_SECONDS:
+        # Checked per segment first: a huge duration times the rate overflows.
+        too_long = any(s.duration > MAX_PROTOCOL_SECONDS for s in segs)
+        total = 0 if too_long else sum(int(round(max(0.0, s.duration) * rate)) for s in segs)
+        if too_long or total / rate > MAX_PROTOCOL_SECONDS:
             errs.append("Protocols longer than 24 h are not supported.")
+        elif total <= 0:
+            errs.append("The protocol is shorter than one sample.")
         if ch is not None:
             lo, hi = protocol.value_range()
             if lo < ch.out_min or hi > ch.out_max:
