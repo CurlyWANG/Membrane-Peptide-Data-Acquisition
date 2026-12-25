@@ -12,7 +12,7 @@ Mac 上以 Qt Simulation 运行的实际窗口，1536 × 824 逻辑像素。Demo
 |---|---|---|
 | 1 | 全局导航 | 在 Experiment、Devices、Data 之间切换。采集中换页后仍须看到运行状态并能 Stop all。 |
 | 2 | 采集控制条 | 看输入是否在监测、输出是否 Armed、哪个协议正在运行、哪份文件正在写。Stop all 单独固定在最右。 |
-| 3 | 实验与命名 | 从左至右确认 Experiment、Pipette、Trial type、Trial、Label、Note。长文件名在提示中显示全名。 |
+| 3 | 实验与命名 | 从左至右确认 Experiment、Pipette、Trial type、Trial、Label、Note。长文件名在提示中显示全名。界面上的文件名不带 `.tdms`，只有 DAQ fault 弹窗写完整的磁盘文件名。 |
 | 4 | 波形 | 同一时间轴阅读电压、电流与协议事件。Live、History、Fit Y、通道开关和时间窗都在图旁。 |
 | 5 | Measured Values | 读当前数值和单位，对照波形。Motor Z、Piezo Z 无有效观测时显示缺失状态。 |
 | 6 | Microscope / Event Log | 上方核对 Cell 和显微镜画面，下方查操作及其发生顺序。二者共用右列。 |
@@ -28,16 +28,17 @@ Mac 上以 Qt Simulation 运行的实际窗口，1536 × 824 逻辑像素。Demo
 
 | 区域 | 规范 |
 |---|---|
-| 采集控制 | Monitor、Arm、Zero、Run 与 Record 含义不同。开始、运行、停止、禁用切换不得把相邻按钮推移；Run Protocol 的主体与下拉箭头各自可点、文字不截断。Stop all 固定在右边，不随其他控件横向滚走。保留 **F5 / F9 / F12** 的语义。 |
+| 采集控制 | Monitor、Arm、Zero、Run 与 Record 含义不同。开始、运行、停止、禁用切换不得把相邻按钮推移；Run Protocol 的主体与下拉箭头各自可点、文字不截断。按钮上方的说明行空闲时显示 Builder 当前协议名，过长时以省略号结尾，悬停看全名；未命名时名字和圆点用琥珀色。说明行的内容不得推移按钮。Stop all 固定在右边，不随其他控件横向滚走。保留 **F5 / F9 / F12** 的语义。 |
 | 实验字段 | Experiment、Pipette、试验类型、编号、Label 与 Note 同行且易辨认。Label 是命名信息，Note 是现场记录；Recording 列表只留一处有效的 Note 编辑入口，不重复一列 Label。 |
 | 波形、PSD | Live / History / PSD 模式区分清楚；PSD 可与 Live 并排，不抢 Quick Control。轴需写单位，电压与电流配色一致；不能把命令／放大器读回标成经确认的跨膜电压。Fit Y 立即对可见数据重新缩放并回到自动模式。 |
-| Quick Control | Manual Bias、I–V、EP、Function 等面板并排，输入、预览、动作区尽量对齐。增加 Cycling 等面板后单行横向滚动，通过标签侧跳转，不挤成两排。Bias 的 Apply 保持可见；Zero 或 Return to zero 后读数应更新。 |
-| 实时设备与事件 | Measured Values 指明量和单位，Motor Z / Piezo Z 区分；离线、过期、未知和零值不能混用。Microscope 标题和状态栏显示一致的预览／录像状态。故障与输出风险须有可读提示，不能只换颜色。 |
+| Quick Control | Manual Bias、I–V、EP、Function 等面板并排，输入、预览、动作区尽量对齐。增加 Cycling 等面板后单行横向滚动，通过标签侧跳转，不挤成两排。Bias 的 Apply 保持可见；目标值与当前命令不同时，输入框用琥珀色，卡片底部的 Output now 始终写当前命令，上下限放在悬停提示。Zero 或 Return to zero 后读数应更新。 |
+| 实时设备与事件 | Measured Values 指明量和单位，Motor Z / Piezo Z 区分；离线、过期、未知和零值不能混用。Microscope 标题和状态栏显示一致的预览／录像状态。停止采集后标题写明 Last values（因故障停止时加 DAQ fault），电压、电流及派生读数变灰。削顶的电流写 Saturated，不显示由它算出的派生值，状态栏写明哪路输入削顶。显微镜大窗口同步这些状态。故障与输出风险须有可读提示，不能只换颜色。 |
 
 ### 新控件放在哪里
 
-- **决定整次采集状态的操作**放在顶部控制条。Run 主体执行 Builder 中的协议，箭头提供已保存协议；运行时同一位置换成 Stop Protocol。F5、F9、F12 与可见控件调用同一动作。应用级 F7 仅在相机直连 Live 时触发 Snapshot。点击状态标题或周围留白时，一次点击只能触发一次当前动作。
+- **决定整次采集状态的操作**放在顶部控制条。Run 主体执行 Builder 中的协议，箭头提供已保存协议；Builder 中的协议尚未命名时，主体只打开已保存协议的列表，不运行；运行时同一位置换成 Stop Protocol。F5、F9、F12 与可见控件调用同一动作。应用级 F7 仅在相机直连 Live 时触发 Snapshot。点击状态标题或周围留白时，一次点击只能触发一次当前动作。
 - **反复调节某条输出的参数**放在对应 Quick Control 卡片。通道、输入值和单位在上，预览与返回值可检查，运行和 Save 在本卡片内完成。Manual Bias 的预设只填值，Apply 或回车提交，± Step 和 Return 直接提交。面板齿轮的 Set as default 明确保存下次启动的默认值。
+- **滚轮不得误改设置。** 下拉框一律不响应滚轮，有没有焦点都一样；点开后的列表照常滚动。数字框有焦点时才响应。相机 Exposure 和 Gain 保留各自的滚轮操作。新控件使用 `widgets/common.py` 的 `ComboBox`、`SpinBox`、`DoubleSpinBox`，对话框也一样。
 - **设备接线与采样率**放在 Devices，归档路径放在 Settings。Experiment 保留实验中需要随时读到的数值。修改接线或采样率时应提示先停止监测。Experiment → Metadata 编辑当前采集条件；Data → Metadata 显示所打开文件保存的属性。导出报告以 Data 所选实验为准。
 
 ## 视觉语言

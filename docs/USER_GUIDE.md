@@ -13,7 +13,7 @@
 1. **核对采集设备。** 停止 Monitoring，打开 **Devices → Hardware profile and channels…**。在 Device 核对实际设备和采样率（本实验室常用 50 kS/s），在 Inputs 核对 AI0、AI1 的接线、量程、终端方式和 Record 勾选项，在 Outputs 核对 AO0 的单位、允许范围及 Safe value。Amplifier 页的外部命令档位、读回增益、α、β 应与仪器一致。点击 **Check → Apply**。首次接线或更换档位后，用模型电路复核。[换算示例与验收](HARDWARE_VALIDATION.md)
 2. **设置归档位置。** 在 **Experiment** 选实验名和 Pipette 编号，在下方 **Metadata** 填 Program、溶液、脂质及适用的肽条件，点 **Save metadata**。更换 Pipette 时更新编号和条件。若沿用同一支 Pipette 改换 Cell，则在 **Microscope** 更改 Cell。Cell 和 Pipette 分别标识膜位置与电极。
 3. **核对下一份文件。** 选择 **Trial type**，在 **Label** 填简短条件，如 `bare`。默认命名、第一支 Pipette 的首次 IV 可见 `0000-IV bare-000`，模拟文件会带 `-SIM`。界面不显示扩展名，磁盘上的文件仍是 `.tdms`。前四位是该 Pipette 的文件顺序，末三位是该试验类型的编号。采集条 **Next file** 可悬停看全名，Quick Control 也显示该面板将使用的名字。若两处试验类型不同，检查面板齿轮中的 **Save recordings as**。
-4. **开始看输入。** 到 **Experiment** 点 **Monitor**（F5）。先看状态栏的设备、采样率和 Dropped，再看 Live 波形及 Measured Values。此时可在输出未 Arm 的状态下用 F9 录一段基线。
+4. **开始看输入。** 到 **Experiment** 点 **Monitor**（F5）。先看状态栏的设备、采样率和 Dropped，再看 Live 波形及 Measured Values。标题变为 **Last values** 且数字变灰，表示采集已停止，显示的是最后读数。**Saturated** 表示电流输入削顶，此时不显示由它算出的电导、电阻和噪声。此时可在输出未 Arm 的状态下用 F9 录一段基线。
 
 <a id="routine-run"></a>
 
@@ -22,7 +22,7 @@
 第一次可在 Simulation 用独立实验名走一遍。以下 I–V 示例用 −50 至 +50 mV、单程 1 s 演示如何核对结果。真实样本使用本次实验已选定的协议。
 
 1. **决定文件从哪里开始。** 想把协议前后的基线与协议一起保存在同一份 TDMS，就在 **Recording** 选 **Continuous (until stopped)**，按 F9 开始手动录制。只想为这次协议单独建文件，就保持 **Next file** 状态，勾选协议面板的 **Save**。Recording 中设定的 pre/post-record 会扩展协议文件的首尾。
-2. **预览再运行。** 在 **Quick Control → I–V Sweep** 选择 AO 通道，填 Start、End，选择 Duration 或 Rate，核对方向、Hold start、Return 和预览。**Arm** 后点这张卡上的 **Run + Save**。若用 **EP Step / Sweep**，先辨认 Shape：Pulse 或 Ramp 在手动模式下用 **Run Trial** 执行当前一级，Step 的 **Run Steps** 执行整段连续阶梯。核对起止值、Increment、每级 Duration 和返回值。顶部 **Run Protocol** 主按钮执行 Protocol Builder 中的内容，下拉菜单点击协议名会直接运行已保存的版本。
+2. **预览再运行。** 在 **Quick Control → I–V Sweep** 选择 AO 通道，填 Start、End，选择 Duration 或 Rate，核对方向、Hold start、Return 和预览。**Arm** 后点这张卡上的 **Run + Save**。若用 **EP Step / Sweep**，先辨认 Shape：Pulse 或 Ramp 在手动模式下用 **Run Trial** 执行当前一级，Step 的 **Run Steps** 执行整段连续阶梯。核对起止值、Increment、每级 Duration 和返回值。顶部 **Run Protocol** 主按钮执行 Protocol Builder 中的内容，按钮上方写着它的名字，下拉菜单点击协议名会直接运行已保存的版本。名字为琥珀色 **Untitled protocol** 时，点主按钮只打开已存协议列表，不会运行；先在 Builder 命名并保存，或从列表选一个。手动设电压用 **Manual Bias**：输入框变琥珀色表示数值尚未 Apply，底部的 **Output now** 是当前实际命令，**± Step** 从实际命令起算。
 3. **确认发生了什么。** 运行时看顶部协议进度、录制文件名和 Live 图。协议结束后，Event Log 应出现 **Protocol completed**，中止则查 **Protocol aborted**。协议自建文件在录制区间结束后关闭；手动连续录制会继续，可再观察基线，然后按 F9 收尾。
 4. **写现场备注。** 在采集条 **Note** 上方确认文件号，再输入观察并回车或移开焦点。录制中对应当前文件，录完后可指向本实验最后一份文件，即使已切换 Pipette 也要看清目标。要改指定的旧文件，在 **Recording** 列表双击其 Note 单元格。Label 决定文件名中的文字，Note 可以后补、修订或清空。
 5. **核对原始记录。** 在 **Data** 左侧选该实验、Pipette 和文件，按下表检查。再做下一次录制前，确认 **Next file** 的编号与条件。如果要结束本次输出并继续观察，使用 F12。
@@ -60,6 +60,14 @@
 无法读取的协议文件不出现在列表中。能读取但不是有效级别表的 Voltage Cycling 协议显示为灰色，不能载入，但可以删除。
 
 列表顺序保存在协议库文件夹中的 `cycle-order.txt`，每行一个协议 `id`（协议 JSON 中已有的字段），用临时文件替换写入。文件中列出的协议按文件顺序排在前面，其余按原有顺序接在后面。已删除协议的行会被忽略。文件缺失或损坏时回到原有顺序，不报错。多个协议共用同一个 `id`（例如导出后又导入同一个文件）时，第 k 个该 `id` 的行对应原有顺序中第 k 个这样的协议，所以它们之间的先后不能调换。没有 `id` 的协议文件（手写的 JSON）总排在最后。这两种移动无法保存时，列表底部会说明原因；用 Ctrl+D 复制一份即可得到可以移动的副本。这个文件只影响本列表：协议 JSON 的字段不变，**Protocols** 页、**Run Protocol** 菜单仍按原来的顺序。旧版本程序会忽略这个文件。
+
+### 滚轮和故障提示
+
+滚动页面时，鼠标经过下拉框不会改变选项，要改请点开。数字框需先点一下才响应滚轮。相机的 Exposure 和 Gain 仍可直接用滚轮调。
+
+采集因设备故障停止时会弹出 **DAQ fault**，写明原因、安全输出是否写入，以及当时正在录制的文件。**Open log** 打开日志文件夹，弹窗保持打开。先检查该文件的状态和完整性，再继续实验。
+
+以 `run_simulation.bat` 启动时，不会改写真机的硬件配置 `current.json`，除非在硬件配置窗口中主动改选真机设备并 Apply。启动时若无法读取该文件，程序会提示，并说明原文件的备份情况。
 
 <a id="stop-actions"></a>
 
