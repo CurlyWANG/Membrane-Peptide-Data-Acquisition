@@ -485,6 +485,7 @@ def test_strip_padding_uses_the_current_action_once(window):
     record = QSignalSpy(w.record_b.clicked)
     click_padding(w.record_tile)
     assert record.count() == 1 and w.ws.recording.active is not None
+    w.builder.protocol.name = "Padding check"        # an unnamed protocol opens the saved list instead
     run = QSignalSpy(w.run_b.clicked)
     stop = QSignalSpy(w.stopp_b.clicked)
     click_padding(w.protocol_tile)

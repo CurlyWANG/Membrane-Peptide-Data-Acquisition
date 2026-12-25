@@ -334,7 +334,7 @@ def test_keys_and_readings(main, monkeypatch):
     QTest.keyClick(v, Qt.Key_F9)
     until(lambda: "Recording" in v.output.text())
     assert main.ao_value.text() in v.output.text()
-    assert v.protocol.text() == main.pill_proto.text()
+    assert v.protocol.text() == main.protocol_status and "Protocol: Idle" in v.protocol.text()
     for key in ("i", "r", "n", "g", "cmd"):
         actual = QTextDocumentFragment.fromHtml(v.readings[key][0].text()).toPlainText().strip()
         source = main.ao_value if key == "cmd" else main.measure.rows[key]

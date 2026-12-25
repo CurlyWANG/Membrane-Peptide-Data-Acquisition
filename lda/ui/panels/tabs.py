@@ -192,8 +192,11 @@ class BuilderTab(QWidget):
     def new(self):
         self.load(Protocol(name="Untitled protocol", segments=[Segment("hold", {"level": 0, "duration": 1})]))
 
+    def is_unnamed(self) -> bool:
+        return self.protocol.name.startswith("Untitled")
+
     def save(self):
-        if self.protocol.name.startswith("Untitled"):
+        if self.is_unnamed():
             return self.save_as()
         self._store()
 

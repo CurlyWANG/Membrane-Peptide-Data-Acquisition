@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QTextDocumentFragment
+from PySide6.QtGui import QAction, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QTextDocumentFragment
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
@@ -57,8 +57,13 @@ MARKED_EVENTS = {"Protocol started", "Protocol completed", "Protocol aborted", "
                  "Recording stopped", "Hardware error", "Stop all", "Image captured"}
 
 
+RUN_TIP = "Run the protocol in the Protocol Builder; the arrow lists saved protocols"
+UNNAMED_RUN_TIP = "Name and save the protocol in the Protocol Builder, or pick a saved protocol from the list"
+DOT_PIXELS = 15
+
+
 def _dot(color: str, text: str) -> str:
-    return f"<span style='color:{color}; font-size:15px'>●</span>&nbsp;{text}"
+    return f"<span style='color:{color}; font-size:{DOT_PIXELS}px'>●</span>&nbsp;{text}"
 
 
 class MainWindow(QMainWindow):
@@ -273,7 +278,7 @@ class MainWindow(QMainWindow):
         self.run_b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.run_b.setPopupMode(QToolButton.MenuButtonPopup)
         self.run_b.setMinimumHeight(30)
-        self.run_b.setToolTip("Run the protocol in the Protocol Builder; the arrow lists saved protocols")
+        self.run_b.setToolTip(RUN_TIP)
         self.run_b.clicked.connect(self.run_builder_protocol)
         from PySide6.QtWidgets import QMenu
         self.run_menu = QMenu(self.run_b)
@@ -281,6 +286,8 @@ class MainWindow(QMainWindow):
         self.run_b.setMenu(self.run_menu)
         self.stopp_b = big("Stop Protocol", "stop", t["muted"], tip="Stop the running protocol")
         self.stopp_b.clicked.connect(self.ws.stop_protocol)
+        self.protocol_status = ""           # state text for the microscope window; pill_proto names the protocol
+        self._shown_protocol = None
         self.pill_mon, self.pill_rec, self.pill_proto = live_caption(), live_caption(), live_caption()
         self.ao_caption = caption("Output")
         self.ao_value = OutputValueLabel(objectName="aoValue")
@@ -1142,6 +1149,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("; ".join(problems), 6000)
 
     def run_builder_protocol(self):
+        if self.builder.is_unnamed():
+            self.run_b.showMenu()
+            return
         p = self.builder.current()
         p.trial_type = self.ws.trial_type
         self._run(p)
@@ -1584,13 +1594,22 @@ class MainWindow(QMainWindow):
             self.pill_mon.setText("Inputs")
         if active:
             el = run.elapsed(st["sample_index"]) if run.state != ProtocolState.PREPARING else 0.0
-            self.pill_proto.setText(_dot(t["accent"], f"Protocol: {el:.1f} / {run.duration:.1f} s"))
+            self.protocol_status = _dot(t["accent"], f"Protocol: {el:.1f} / {run.duration:.1f} s")
             self.pill_proto.setToolTip(f"{run.state.value}: {run.protocol.name}")
         elif ws.sweep_auto_running:
-            self.pill_proto.setText(_dot(t["accent"], "Protocol: waiting for next trial"))
+            self.protocol_status = _dot(t["accent"], "Protocol: waiting for next trial")
         else:
-            self.pill_proto.setText(_dot(t["faint"], "Protocol: Idle"))
-        self.protocol_tile.setToolTip(self.pill_proto.toolTip() if active else self.protocol_actions.currentWidget().toolTip())
+            self.protocol_status = _dot(t["faint"], "Protocol: Idle")
+        idle = not active and not ws.sweep_auto_running
+        if idle:
+            self._show_builder_protocol()
+        else:
+            self._shown_protocol = None
+            self.pill_proto.setText(self.protocol_status)
+        action_tip = self.protocol_actions.currentWidget().toolTip()
+        # The caption lets the pointer through, so its full name has to be in the segment's own tooltip.
+        self.protocol_tile.setToolTip(self.pill_proto.toolTip() if active else
+                                      f"{self.pill_proto.toolTip()}\n{action_tip}" if idle else action_tip)
 
         dev = f"{'Simulation' if p.simulated else 'NI-DAQmx'}: " + (
             f"{ws.device_info.product.split(' (')[0]} ({p.device})" if ws.device_info and not p.simulated else p.device)
@@ -1634,6 +1653,23 @@ class MainWindow(QMainWindow):
         self.record_tile.setToolTip(name)
         self.pill_rec.setText(_dot(t["rec"], f"Recording {fmt_duration(rec.duration())}") if rec else "Next file")
         self._update_page_status(mon, bool(st["error"]), armed and cmd is not None, port, name)
+
+    def _show_builder_protocol(self):
+        """While idle, the caption above Run Protocol names what the button would run."""
+        label, name, unnamed = self.pill_proto, self.builder.protocol.name, self.builder.is_unnamed()
+        key = (name, unnamed, label.width(), label.font().key())
+        if key == self._shown_protocol:
+            return
+        self._shown_protocol = key
+        dot_font = QFont(label.font())
+        dot_font.setPixelSize(DOT_PIXELS)
+        metrics = label.fontMetrics()
+        room = label.width() - QFontMetrics(dot_font).horizontalAdvance("●") - metrics.horizontalAdvance("\u00a0") - 2
+        shown = html.escape(metrics.elidedText(name, Qt.ElideRight, room))
+        color = self.theme["armed" if unnamed else "faint"]
+        label.setText(_dot(color, f"<span style='color:{color}'>{shown}</span>" if unnamed else shown))
+        label.setToolTip(name)
+        self.run_b.setToolTip(UNNAMED_RUN_TIP if unnamed else RUN_TIP)
 
     def _update_page_status(self, monitoring, fault, armed, port, file_name):
         t, gap = self.theme, "&nbsp;&nbsp;·&nbsp;&nbsp;"

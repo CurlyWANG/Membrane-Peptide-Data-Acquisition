@@ -520,3 +520,103 @@ def test_unapplied_target_does_not_move_the_panel(window, bias):
     window._update_ui()
     settle()
     assert [x.geometry() for x in (bias, bias.target, bias.step, bias.apply_b, bias.dec, bias.inc)] == before
+
+
+# ---------------------------------------------------------------- protocol name above Run Protocol
+
+LONG_NAME = "Alamethicin recovery after a long depolarising step, series 12"
+
+
+def name_protocol(w, name):
+    w.builder.protocol.name = name
+    w._update_ui()
+    settle()
+
+
+def bar_geometry(w):
+    from PySide6.QtCore import QPoint
+    parts = (w.input_tile, w.output_tile, w.zero_tile, w.protocol_tile, w.record_tile, w.pill_proto, w.run_b,
+             w.record_b, w.stop_b)
+    return [(x.mapTo(w, QPoint()), x.size()) for x in parts]
+
+
+def test_idle_protocol_caption_shows_the_builder_protocol(window):
+    w = window
+    name_protocol(w, "I-V −200 to +200")
+    assert plain(w.pill_proto) == "● I-V −200 to +200" and w.theme["faint"] in w.pill_proto.text()
+    assert w.theme["armed"] not in w.pill_proto.text()
+    assert w.protocol_tile.toolTip() == f"I-V −200 to +200\n{w.run_b.toolTip()}"
+    assert w.run_b.toolTip() == "Run the protocol in the Protocol Builder; the arrow lists saved protocols"
+
+    name_protocol(w, LONG_NAME)
+    assert plain(w.pill_proto).startswith("● Alamethicin") and plain(w.pill_proto).endswith("…")
+    assert w.pill_proto.sizeHint().width() <= w.pill_proto.width()
+    assert w.pill_proto.toolTip() == LONG_NAME and w.protocol_tile.toolTip().startswith(LONG_NAME)
+
+    w.builder.new()
+    w._update_ui()
+    assert plain(w.pill_proto) == "● Untitled protocol"
+    assert w.pill_proto.text().count(w.theme["armed"]) == 2, "dot and name are both amber"
+    assert w.run_b.toolTip() == ("Name and save the protocol in the Protocol Builder, "
+                                 "or pick a saved protocol from the list")
+
+
+def test_protocol_name_is_literal_text(window):
+    name_protocol(window, "<b>x</b> & y")
+    assert plain(window.pill_proto) == "● <b>x</b> & y"
+
+
+@pytest.mark.parametrize("pixels", [None, 18, 22])
+def test_protocol_name_never_moves_the_bar(window, pixels):
+    w = window
+    if pixels:
+        for button in (w.run_b, w.stopp_b):
+            button.setStyleSheet(f"font-size: {pixels}px")
+    for width in (1024, 1536, 1920):
+        w.resize(width, 900)
+        name_protocol(w, "IV")
+        expected = bar_geometry(w)
+        for name in (LONG_NAME, "Untitled protocol"):
+            name_protocol(w, name)
+            assert bar_geometry(w) == expected
+            assert w.pill_proto.sizeHint().width() <= w.pill_proto.width()
+
+
+def test_unnamed_protocol_opens_the_saved_list_instead_of_running(window, monkeypatch):
+    w = window
+    opened = []
+    monkeypatch.setattr(w.run_b, "showMenu", lambda: opened.append(True))
+    w.builder.new()
+    monitor(w)
+    w.arm_b.click()
+    w._update_ui()
+    w.run_b.click()
+    assert opened == [True] and w.ws.protocols.run is None
+    w.builder.run()
+    assert w.ws.protocols.run is not None, "the Builder's own run buttons still run it"
+    w.ws.stop_protocol()
+
+
+def test_named_protocol_runs_from_the_bar(window):
+    w = window
+    monitor(w)
+    w.arm_b.click()
+    name_protocol(w, "Named")
+    w.run_b.click()
+    w._update_ui()
+    assert w.ws.protocols.run.protocol.name == "Named"
+    assert "Protocol: 0." in plain(w.pill_proto) and w.pill_proto.toolTip().endswith(": Named")
+    w.ws.stop_protocol()
+    import time
+    end = time.monotonic() + 10
+    while w.ws.protocols.active and time.monotonic() < end:
+        w.ws.poll()
+        QApplication.processEvents()
+    w._update_ui()
+    assert plain(w.pill_proto) == "● Named" and w.pill_proto.toolTip() == "Named"
+
+
+def test_large_window_keeps_the_protocol_state(window):
+    w = window
+    w._update_ui()
+    assert "Protocol: Idle" in w.protocol_status and "Protocol: Idle" not in w.pill_proto.text()

@@ -513,7 +513,7 @@ class MicroscopeWindow(QWidget):
         arm = "Armed" if w.arm_b.isChecked() else "Disarmed"
         rec = "Recording" if w.record_b.isChecked() else "Idle"
         self.output.setText(f"{monitoring} · {arm} {w.ao_value.text()} · DAQ {rec}")
-        self.protocol.setText(w.pill_proto.text())
+        self.protocol.setText(w.protocol_status)
         self.output.setToolTip(self.output.text())
         self.protocol.setToolTip(self.protocol.text())
         for key, (line, _) in self.readings.items():
