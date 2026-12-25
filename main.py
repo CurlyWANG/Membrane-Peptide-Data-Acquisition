@@ -19,6 +19,13 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 
+def show_profile_problem(startup) -> None:
+    """Tell the user why this session runs in Simulation although a hardware profile exists."""
+    if startup.problem:
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(None, "Hardware profile could not be read", startup.problem)
+
+
 def main(argv=None) -> int:
     from lda import APP_NAME, paths
     ap = argparse.ArgumentParser(description=APP_NAME)
@@ -66,28 +73,14 @@ def main(argv=None) -> int:
     pg.setConfigOptions(antialias=False, useOpenGL=False)
 
     from lda.core.workstation import RecordOptions, Workstation
-    from lda.hardware.config import HardwareProfile, default_profile, migrate_channel_names
+    from lda.hardware.startup_profile import load_startup_profile
     from lda.ui.main_window import MainWindow
 
     settings = QSettings(str(paths.config_dir() / "settings.ini"), QSettings.IniFormat)
 
-    profile = None
-    current = paths.hardware_dir() / "current.json"
-    source = args.profile or (current if current.exists() else None)
-    if source and not args.simulation:
-        try:
-            profile = HardwareProfile.load(source)
-        except Exception as exc:
-            log.error("Could not load hardware profile %s: %s", source, exc)
-    if profile is None:
-        profile = default_profile("simulated")
-    migrate_channel_names(profile)
-    # alpha.3 colours: blue voltage, purple current (only if the user never changed them)
-    for c in profile.channels:
-        new = {"#2563A8": "#1F5FC8", "#C2410C": "#8E35CF"}.get(c.color.upper()) if c.role in ("Voltage", "Current") else None
-        if new:
-            c.color = new
-    profile.save(current)
+    startup = load_startup_profile(paths.hardware_dir(), args.profile, args.simulation)
+    show_profile_problem(startup)
+    profile = startup.profile
 
     key = "sim" if profile.simulated else "real"
     data_root = Path(settings.value(f"data/root_{key}") or paths.default_data_root(profile.simulated))
@@ -109,7 +102,7 @@ def main(argv=None) -> int:
         ws.library.install_examples(examples / "membrane_voltage", empty_only=False)
         settings.setValue("library/membrane_voltage_installed", True)
 
-    win = MainWindow(ws, settings)
+    win = MainWindow(ws, settings, persist_profile=startup.persist)
     win.show()
     from lda.version import build_info
     b = build_info()

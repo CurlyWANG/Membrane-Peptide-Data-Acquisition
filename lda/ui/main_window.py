@@ -61,10 +61,11 @@ def _dot(color: str, text: str) -> str:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, ws, settings: QSettings):
+    def __init__(self, ws, settings: QSettings, persist_profile: bool = True):
         super().__init__()
         self.ws = ws
         self.settings = settings
+        self.persist_profile = persist_profile
         self.capture_ms = settings.value("sicm/capture_ms", 200, type=int)
         self.panel_ms = settings.value("ui/panel_ms", 200, type=int)
         if self.capture_ms not in CAPTURE_PERIODS:
@@ -688,6 +689,17 @@ class MainWindow(QMainWindow):
         self.plots.rebuild(self.ws.profile)
         self.psd_tab.last_key = None
         self.measure.update_values()
+        self._save_profile()
+
+    def _save_profile(self):
+        """Save the profile, except a simulated one that only stands in for this session.
+
+        A real profile can only come from the hardware dialog in such a session. Once the user
+        has confirmed one there, later changes are saved as in a normal session.
+        """
+        if self.ws.profile.simulated and not self.persist_profile:
+            return
+        self.persist_profile = True
         self.ws.profile.save(paths.hardware_dir() / "current.json")
 
     def _build_statusbar(self):
@@ -1167,7 +1179,7 @@ class MainWindow(QMainWindow):
             self._error("Sampling rate", "\n".join(errs))
         else:
             self.ws.set_profile(p)
-            p.save(paths.hardware_dir() / "current.json")
+            self._save_profile()
             self._apply_profile_to_ui()
         self._sync_rate_combo()
 
@@ -1198,7 +1210,7 @@ class MainWindow(QMainWindow):
             except WorkstationError as exc:
                 self._error("Hardware configuration", str(exc))
                 return
-            self.ws.profile.save(paths.hardware_dir() / "current.json")
+            self._save_profile()
             if old_sim != self.ws.profile.simulated:
                 self.microscope.detach_live()
                 self.settings.setValue(f"data/root_{'sim' if old_sim else 'real'}", str(self.ws.experiment.data_root))
