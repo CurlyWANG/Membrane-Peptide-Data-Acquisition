@@ -194,7 +194,11 @@ class HardwareProfile:
         return p
 
     def save(self, path: Path) -> None:
-        """Replace `path` in one step, so a failed save leaves the previous file intact."""
+        """Replace `path` in one step, so a failed save leaves the previous file intact.
+
+        The OSError raised then is short enough to show to the user. Its cause is the original
+        error, which also names the temporary file; log it with the traceback.
+        """
         path = Path(path)
         text = json.dumps(self.to_dict(), indent=2)
         tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -209,7 +213,8 @@ class HardwareProfile:
                 tmp.unlink(missing_ok=True)
             except OSError:
                 log.warning("Could not remove the temporary file %s", tmp)
-            raise OSError(f"Hardware profile {path} was not saved; any previous file is unchanged. {exc}") from exc
+            reason = f"{exc.strerror} (errno {exc.errno})" if exc.strerror else str(exc)
+            raise OSError(f"Hardware profile {path} was not saved; any previous file is unchanged. {reason}") from exc
 
     @classmethod
     def load(cls, path: Path) -> "HardwareProfile":

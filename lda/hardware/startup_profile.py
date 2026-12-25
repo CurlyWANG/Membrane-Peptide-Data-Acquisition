@@ -51,7 +51,7 @@ def load_startup_profile(hardware_dir: Path, profile_arg: Optional[Path], simula
     try:
         profile.save(current)
     except OSError as exc:          # e.g. the file is open in another program; the profile itself is usable
-        log.error("%s", exc)
+        log.error("%s", exc, exc_info=True)
         return StartupProfile(profile, persist=True, save_problem=str(exc))
     return StartupProfile(profile, persist=True)
 

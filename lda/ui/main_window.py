@@ -720,7 +720,7 @@ class MainWindow(QMainWindow):
         try:
             self.ws.profile.save(paths.hardware_dir() / "current.json")
         except OSError as exc:
-            log.error("%s", exc)
+            log.error("%s", exc, exc_info=True)
             return str(exc)
         self._save_problem_shown = False
         return ""

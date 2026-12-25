@@ -324,6 +324,38 @@ def test_startup_continues_with_the_loaded_profile_when_it_cannot_be_saved(tmp_p
     assert current.read_bytes() == before and list(tmp_path.iterdir()) == [current]
 
 
+def refuse_like_the_system(source, target):
+    """The real error names both files, including the temporary one."""
+    raise PermissionError(13, "Permission denied", str(source), None, str(target))
+
+
+def assert_short_reason(text, current):
+    assert str(current) in text and "Permission denied (errno 13)" in text
+    assert ".tmp" not in text
+
+
+def test_message_gives_the_file_and_a_short_reason_and_the_log_the_full_error(
+        make_window, monkeypatch, warnings, caplog):
+    w, current = make_window()
+    monkeypatch.setattr(os, "replace", refuse_like_the_system)
+    w._set_amp("alpha", 5.0)
+    [(_title, text)] = warnings
+    assert_short_reason(text, current)
+    assert re.search(r"PermissionError: .*current\.json\.\w+\.tmp", caplog.text)
+    w._set_amp("alpha", 10.0)
+    assert len(warnings) == 1
+    assert_short_reason(w.statusBar().currentMessage(), current)
+
+
+def test_startup_message_gives_the_file_and_a_short_reason_and_the_log_the_full_error(tmp_path, monkeypatch, caplog):
+    current = tmp_path / "current.json"
+    write_real_profile(current)
+    monkeypatch.setattr(os, "replace", refuse_like_the_system)
+    start = load_startup_profile(tmp_path, None, simulation=False)
+    assert_short_reason(start.save_problem, current)
+    assert re.search(r"PermissionError: .*current\.json\.\w+\.tmp", caplog.text)
+
+
 def test_program_start_shows_the_unsaved_profile_once_after_the_window(tmp_path):
     """The actual entry point, with a simulated profile file that cannot be replaced."""
     pytest.importorskip("PySide6")
