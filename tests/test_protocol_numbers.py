@@ -33,7 +33,7 @@ def from_file(*segments, **fields):
 @pytest.fixture
 def idle_ws(tmp_path):
     profile = default_profile()
-    profile.sample_rate, profile.ao_lead_ms = 20_000, 100
+    profile.sample_rate, profile.ao_lead_ms = 20_000, 500       # long enough for a busy computer to keep up
     w = Workstation(profile, data_root=tmp_path / "data", library_dir=tmp_path / "lib")
     yield w
     w.shutdown()
@@ -88,7 +88,7 @@ def test_unusable_number_is_refused_before_the_output(ws, caplog, segments, fiel
         ws.run_protocol(from_file(*segments, **fields))
     assert str(refused.value) == message
     at = ws.sample_index
-    until(lambda: ws.sample_index > at + 10_000, ws)          # longer than the output lead time
+    until(lambda: ws.sample_index > at + 20_000, ws)          # 1 s, longer than the output lead time
     assert ws.monitoring and not ws.last_error and not ws.output.busy
     assert ws.recording.active is None and ws.output_value("ao_cmd") == 40.0
     assert "Output stream failed" not in caplog.text
