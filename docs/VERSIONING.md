@@ -47,7 +47,7 @@ LDA 的前三代由 LabVIEW 开发。第四代采用 Python 和 Qt，首个正�
 | `app_commit_source` | `git checkout` / `downloaded archive` / `unknown` | 提交号从哪里读到的（alpha.6 起） |
 | `app_describe` | `v1.0.0-alpha.5` | 例如 `v1.0.0-alpha.5-2-g1a2b3c4-dirty`，表示在该标签之后又有 2 次提交，且有未提交的修改 |
 
-查看方法：Data Viewer → Metadata 页。程序的 Help → About 和窗口标题也显示当前的版本号和提交号。
+查看方法：Data → Details → Metadata 页。程序的 Help → About 和窗口标题也显示当前的版本号和提交号。
 
 根据 `app_commit` 找回当时的代码：
 

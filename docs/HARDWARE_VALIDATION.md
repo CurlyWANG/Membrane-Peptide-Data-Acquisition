@@ -278,3 +278,19 @@ set "LDA_HOME=%TEMP%\lda-alpha18-check"
 11. 连续 Monitor 满 3 小时后（可与长时间运行检查一起做）录制约 2 s，在 Data 中点 **Export selection to CSV…**。用记事本打开，不要用 Excel，它会减少显示的位数。`time_s` 逐行增加，相邻两行相差 1 ÷ 采样率，50 kS/s 时为 0.00002 s。
 12. **Hardware profile not saved** 只应在保存失败时出现。前面各步切换增益和点 Apply 时都不应弹出，重新启动后设置应保留。不要故意锁住或改权限来触发。以后如果出现，记录弹窗中的路径和原因，关掉占用该文件的程序，再点一次 **Apply**，确认不再弹出。
 13. 用 `run_simulation.bat` 启动，不接触真实输出。在 Builder 新建只有一段 Hold 的协议，Level 填 10，命名保存。在 **Protocols → Actions → Export…** 导出，用记事本把 `"level"` 后面的数字加上引号（即 `"10"`），保存后用 **Import…** 导入，程序会在重名后加上 “(2)”。Monitor、Arm 后从 **Run Protocol** 下拉菜单选带 “(2)” 的那个，应弹出 **Run protocol**，写着 `Segment 1: Level must be a number.`，输出保持不变，没有新文件。检查后删除这两个协议。
+
+## 4.2.0-alpha.22 Data 页快速翻看（实验室 Windows）
+
+由实验室操作员进行。先断开样品，接模型电路，通过后再用于实验。alpha.22 包含 alpha.21 的全部改动，上一节的步骤仍要做，其中第 11 步的按钮现在是 **Export ▾ → Whole file to CSV…**。准备一个有 10 个以上录制的测试实验，至少含一份 I–V 和一份约 10 分钟的文件。
+
+1. 启动后点 **Data**。应自动打开最近录完的文件。不点鼠标直接按 ↓，波形随之更换。再到 Experiment 页，在 Label 框里点一下，回到 Data 按 ↓，仍应换文件，实验下拉框不变。连续快按 10 下，只画最后停下的文件。记下换文件是否有可感的延迟，以及 10 分钟文件从选中到出图的时间。
+2. 开始 Monitor，记下状态栏的 Dropped。按 F9 录制至少 3 分钟，期间在 Data 页持续按 ↑ ↓ 翻文件约 1 分钟，其中打开 10 分钟的大文件两次。再点开正在录的文件，应显示 **▲ opened while recording**。停止后 Dropped 应没有增加，新文件为 `completed`、`integrity = ok`。
+3. 重复录制至少 3 分钟，期间把 10 分钟的文件用 **Whole file to CSV…** 导出，到录制结束前不要取消。这是本版重点，仿真中导出会让采集读数间隔变得不均匀。核对 Dropped 没有增加，当天的 `lda-YYYYMMDD.log` 中没有新的 `Low AO buffer margin` 或 `AO command missing`。记下 `Acquisition loop delayed` 的行数和各行数值。如出现 Dropped 或 AO 提示，停止使用录制中导出，保留日志和文件。
+4. 不录制时再导出一次，中途点 **Cancel**。目标文件夹里不应留下 CSV 或 `.part` 文件。然后完整导出一次，用 Excel 打开并保持打开，再导出到同一个文件名。应提示该文件正在使用，Excel 中的文件不变，也没有 `.part` 留下。关掉 Excel 后再导出应成功。日志中不应有 `Could not change the priority of the CSV export`。
+5. 在图上方的 Note 框用微软拼音输入，选词时按回车，只确认选词，不保存。再按一次回车才保存，焦点回到列表，按 ↓ 能换文件。会话栏（最近录完的文件）和 **Recording** 列表应显示相同的备注。再写几个字，不按回车，直接单击列表中的另一个文件，文字应存到原来的文件。
+6. Arm 并给模型电路加电压，在 Data 页的 Note 框里打字时按 F12，输出应立即回到安全值。
+7. 用日常的系统缩放（如 150%），把窗口缩到最窄。标题、异常标记、工具条和 **Stop all** 应完整可点。打开 **Details**，电流图仍看得见。切到深色主题，看 **Details → Channels** 中没勾选的框是否看得清。
+8. 停止 Monitoring，在 Data 页打开一份文件，然后在 Experiment 页更正该实验或 Pipette 的条件，使文件夹改名。改名应成功，回到 Data 页仍能打开同一份文件。
+9. 核对列表中两份 I–V 的电阻与 **Report** 生成的报告一致。带 `est.` 的，报告中应写明由最后一级估算。
+
+没有做或没有遇到的步骤记为未验证。

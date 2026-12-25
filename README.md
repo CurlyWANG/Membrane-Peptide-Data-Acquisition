@@ -52,7 +52,7 @@ pipette event log. Regenerating the experiment report displays the latest acquis
 Files: `<data folder>/<experiment>/Pipette-01__Program 38__150 mM KCl__DPhPC__Alamethicin 0.5 µM/0000-IV bare-000.tdms` (+ `pipette.json`, `../experiment.json`, and `.recording-order.sqlite` for numbering across restarts). Simulated files end in `-SIM` and default to `~/LDA-Data/Simulated`.
 Existing files are never overwritten.
 
-**Experiment report 1.0 (4.1.0-alpha.4 and newer).** In **Data**, choose an experiment and click **Export experiment report**.
+**Experiment report 1.0 (4.1.0-alpha.4 and newer).** In **Data**, choose an experiment and click **Report**.
 The browser opens `<experiment>/Reports/<experiment name> Report.html`. Acquisition and protocol logs are in
 `Reports/Logs/<pipette folder>/`. Exporting an older experiment relocates its original journals into the same archive.
 See the [report format and Windows workflow](docs/EXPERIMENT_REPORT_1.0.md).

@@ -21,7 +21,7 @@ Mac 上以 Qt Simulation 运行的实际窗口，1536 × 824 逻辑像素。Demo
 
 - **Experiment** 是实验期间的主工作台。常用操作不藏进菜单；波形是最大的阅读区，Measured Values 和右侧事件／显微镜辅助判断。下方 Quick Control 是高频区域，不压缩成只能偶尔访问的抽屉。
 - **Devices** 集中设备与采集设置：DAQ、放大器、SICM、相机。改接线、profile 或采样设置的操作与实时读数区分；路径和真实设备状态不要只用图标表示。
-- **Data** 左边按实验／Pipette 找文件，右边看波形与记录。导出报告显式使用 Data 页选择的实验；不要借用 Experiment 页当前 Pipette。Devices 和 Data 都必须能直接 Stop all。
+- **Data** 用来快速翻看录制。左边选实验和文件：Pipette 新的在上、可收起，标题行写肽、浓度、脂质和缓冲液；每个文件两行，有 Trial、Label、备注、电阻、时刻、时长和 ▲ 异常，都能搜索。选中即打开，↑↓ 换文件，每个文件先显示全长。右边电流是主图，命令电压是底部一条，时间轴联动；只有 I–V 文件在旁边画 I–V 图。通道、元数据和标记收在 **Details**，默认关闭；导出 CSV 收在 **Export ▾** 菜单。异常标记旁只放短文字，完整原因放悬停，不得撑宽页面。**Report** 和 **Back up…** 使用 Data 页选择的实验；不要借用 Experiment 页当前 Pipette。Devices 和 Data 都必须能直接 Stop all。
 - 主入口保留顶部导航，少加新层级。新增功能先找现有任务区；同一个字段尽量只有一个主编辑入口，跨页同一状态同步显示。
 
 ## 控制、图表和记录
@@ -39,7 +39,7 @@ Mac 上以 Qt Simulation 运行的实际窗口，1536 × 824 逻辑像素。Demo
 - **决定整次采集状态的操作**放在顶部控制条。Run 主体执行 Builder 中的协议，箭头提供已保存协议；Builder 中的协议尚未命名时，主体只打开已保存协议的列表，不运行；运行时同一位置换成 Stop Protocol。F5、F9、F12 与可见控件调用同一动作。应用级 F7 仅在相机直连 Live 时触发 Snapshot。点击状态标题或周围留白时，一次点击只能触发一次当前动作。
 - **反复调节某条输出的参数**放在对应 Quick Control 卡片。通道、输入值和单位在上，预览与返回值可检查，运行和 Save 在本卡片内完成。Manual Bias 的预设只填值，Apply 或回车提交，± Step 和 Return 直接提交。面板齿轮的 Set as default 明确保存下次启动的默认值。
 - **滚轮不得误改设置。** 下拉框一律不响应滚轮，有没有焦点都一样；点开后的列表照常滚动。数字框有焦点时才响应。相机 Exposure 和 Gain 保留各自的滚轮操作。新控件使用 `widgets/common.py` 的 `ComboBox`、`SpinBox`、`DoubleSpinBox`，对话框也一样。
-- **设备接线与采样率**放在 Devices，归档路径放在 Settings。Experiment 保留实验中需要随时读到的数值。修改接线或采样率时应提示先停止监测。Experiment → Metadata 编辑当前采集条件；Data → Metadata 显示所打开文件保存的属性。导出报告以 Data 所选实验为准。
+- **设备接线与采样率**放在 Devices，归档路径放在 Settings。Experiment 保留实验中需要随时读到的数值。修改接线或采样率时应提示先停止监测。Experiment → Metadata 编辑当前采集条件；Data → Details → Metadata 显示所打开文件保存的属性。导出报告以 Data 所选实验为准。
 
 ## 视觉语言
 
