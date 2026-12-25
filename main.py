@@ -104,6 +104,8 @@ def main(argv=None) -> int:
 
     win = MainWindow(ws, settings, persist_profile=startup.persist)
     win.show()
+    if startup.save_problem:
+        QTimer.singleShot(0, lambda: win.report_unsaved_startup_profile(startup.save_problem))
     from lda.version import build_info
     b = build_info()
     log.info("%s %s started (commit %s from %s, modified: %s, describe: %s; log: %s)", APP_NAME, b["version"],

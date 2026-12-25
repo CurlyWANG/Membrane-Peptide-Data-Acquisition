@@ -28,6 +28,7 @@ class StartupProfile:
     persist: bool                   # may this session write its profile to current.json?
     problem: str = ""               # message for the user when a profile could not be read
     backup: Optional[Path] = None   # copy of the unreadable current.json
+    save_problem: str = ""          # why the profile that was read could not be written back
 
 
 def load_startup_profile(hardware_dir: Path, profile_arg: Optional[Path], simulation: bool) -> StartupProfile:
@@ -47,7 +48,11 @@ def load_startup_profile(hardware_dir: Path, profile_arg: Optional[Path], simula
             "Set up the hardware again on the Devices page (Hardware profile and channels…), "
             "or close LDA, repair the file and start again."))
     _migrate(profile)
-    profile.save(current)
+    try:
+        profile.save(current)
+    except OSError as exc:          # e.g. the file is open in another program; the profile itself is usable
+        log.error("%s", exc)
+        return StartupProfile(profile, persist=True, save_problem=str(exc))
     return StartupProfile(profile, persist=True)
 
 

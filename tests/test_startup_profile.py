@@ -233,3 +233,125 @@ def test_normal_session_still_saves_gain_and_rate(make_window):
     rate = change_gain_and_rate(w)
     saved = json.loads(current.read_text())
     assert saved["sample_rate"] == rate and saved["amplifier"]["alpha"] == 5.0
+
+
+# ---- a profile that cannot be saved ------------------------------------------------
+@pytest.fixture
+def in_use(monkeypatch):
+    """Windows refuses to replace current.json while another program holds it (simulated)."""
+    def refuse(_source, _target):
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(os, "replace", refuse)
+
+
+@pytest.fixture
+def warnings(monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: shown.append((title, text)))
+    return shown
+
+
+def assert_explains(message, current):
+    title, text = message
+    assert title == "Hardware profile not saved"
+    assert "in use for this session" in text and "not saved" in text
+    assert str(current) in text and "The process cannot access the file" in text
+
+
+def change_rate(w, _monkeypatch):
+    rate = next(w.rate_combo.itemData(i) for i in range(w.rate_combo.count())
+                if w.rate_combo.itemData(i) != w.ws.profile.sample_rate)
+    w.rate_combo.setCurrentIndex(w.rate_combo.findData(rate))
+    w._rate_changed(0)
+    assert w.ws.profile.sample_rate == rate and w.rate_combo.currentData() == rate
+
+
+def change_gain(w, _monkeypatch):
+    w._set_amp("alpha", 5.0)
+    assert w.ws.profile.amplifier.alpha == 5.0 and w.quick_amp["alpha"].currentData() == 5.0
+
+
+def change_hardware(w, monkeypatch):
+    profile = default_profile()
+    profile.inputs()[0].name = "Renamed"
+    confirm_hardware(w, monkeypatch, profile)
+    assert w.ws.profile.inputs()[0].name == "Renamed"
+
+
+@pytest.mark.parametrize("change", [change_gain, change_rate, change_hardware])
+def test_unsaved_change_is_explained_and_the_window_follows_it(make_window, monkeypatch, in_use, warnings, change):
+    w, current = make_window()
+    refreshed = []
+    rebuild = w.plots.rebuild
+    monkeypatch.setattr(w.plots, "rebuild", lambda profile: (refreshed.append(len(warnings)), rebuild(profile)))
+    change(w, monkeypatch)
+    assert refreshed and set(refreshed) == {0}, "the window must show the new settings before the message opens"
+    [message] = warnings
+    assert_explains(message, current)
+
+
+def test_repeated_failures_open_one_message_until_a_save_succeeds(make_window, monkeypatch, warnings):
+    w, current = make_window()
+    replace = os.replace
+
+    def refuse(_source, _target):
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    for alpha in (5.0, 10.0, 20.0):
+        w._set_amp("alpha", alpha)
+    assert len(warnings) == 1
+    assert "not saved" in w.statusBar().currentMessage()
+    monkeypatch.setattr(os, "replace", replace)
+    w._set_amp("alpha", 50.0)
+    assert HardwareProfile.load(current).amplifier.alpha == 50.0
+    monkeypatch.setattr(os, "replace", refuse)
+    w._set_amp("alpha", 100.0)
+    assert len(warnings) == 2
+
+
+def test_startup_continues_with_the_loaded_profile_when_it_cannot_be_saved(tmp_path, monkeypatch, caplog):
+    current = tmp_path / "current.json"
+    before = write_real_profile(current)
+    monkeypatch.setattr(os, "replace", lambda _a, _b: (_ for _ in ()).throw(
+        PermissionError(13, "The process cannot access the file")))
+    start = load_startup_profile(tmp_path, None, simulation=False)
+    assert start.profile.device == "Dev1" and start.persist and not start.problem
+    assert str(current) in start.save_problem and "cannot access the file" in start.save_problem
+    assert start.save_problem in caplog.text
+    assert current.read_bytes() == before and list(tmp_path.iterdir()) == [current]
+
+
+def test_program_start_shows_the_unsaved_profile_once_after_the_window(tmp_path):
+    """The actual entry point, with a simulated profile file that cannot be replaced."""
+    pytest.importorskip("PySide6")
+    hardware = tmp_path / "hardware"
+    hardware.mkdir()
+    default_profile().save(hardware / "current.json")
+    before = (hardware / "current.json").read_bytes()
+    script = """
+import os, sys
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox
+import main
+from lda.ui.main_window import MainWindow
+def refuse(a, b):
+    raise PermissionError(13, "The process cannot access the file")
+os.replace = refuse
+def shown(parent, title, text):
+    print("MESSAGE", type(parent).__name__, parent is not None and parent.isVisible(), title, "|", text.replace("\\n", " "))
+QMessageBox.warning = shown
+run = QApplication.exec
+QApplication.exec = lambda *a: (QTimer.singleShot(500, QApplication.closeAllWindows), run())[1]
+sys.exit(main.main([]))
+"""
+    env = {**os.environ, "LDA_HOME": str(tmp_path), "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+           "QT_QPA_PLATFORM": "offscreen"}
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    [message] = [line for line in done.stdout.splitlines() if line.startswith("MESSAGE")]
+    assert message.startswith("MESSAGE MainWindow True Hardware profile not saved |")
+    assert "in use for this session" in message and str(hardware / "current.json") in message
+    assert (hardware / "current.json").read_bytes() == before

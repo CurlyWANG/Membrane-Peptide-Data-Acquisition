@@ -66,12 +66,18 @@ def _dot(color: str, text: str) -> str:
     return f"<span style='color:{color}; font-size:{DOT_PIXELS}px'>●</span>&nbsp;{text}"
 
 
+UNSAVED_PROFILE = ("{settings} in use for this session, but not saved to the hardware profile file. "
+                   "Unless a later change is saved, LDA starts with the settings in that file next time.\n\n"
+                   "{problem}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ws, settings: QSettings, persist_profile: bool = True):
         super().__init__()
         self.ws = ws
         self.settings = settings
         self.persist_profile = persist_profile
+        self._save_problem_shown = False
         self.capture_ms = settings.value("sicm/capture_ms", 200, type=int)
         self.panel_ms = settings.value("ui/panel_ms", 200, type=int)
         if self.capture_ms not in CAPTURE_PERIODS:
@@ -697,18 +703,42 @@ class MainWindow(QMainWindow):
         self.plots.rebuild(self.ws.profile)
         self.psd_tab.last_key = None
         self.measure.update_values()
-        self._save_profile()
+        self._report_save_problem(self._save_profile())
 
-    def _save_profile(self):
+    def _save_profile(self) -> str:
         """Save the profile, except a simulated one that only stands in for this session.
 
         A real profile can only come from the hardware dialog in such a session. Once the user
         has confirmed one there, later changes are saved as in a normal session.
+
+        Return why the file could not be written, or "". The caller refreshes the window before
+        it shows this: the settings are in use either way.
         """
         if self.ws.profile.simulated and not self.persist_profile:
-            return
+            return ""
         self.persist_profile = True
-        self.ws.profile.save(paths.hardware_dir() / "current.json")
+        try:
+            self.ws.profile.save(paths.hardware_dir() / "current.json")
+        except OSError as exc:
+            log.error("%s", exc)
+            return str(exc)
+        self._save_problem_shown = False
+        return ""
+
+    def _report_save_problem(self, problem: str) -> None:
+        """Explain a failed save once; repeats go to the status bar until a save succeeds."""
+        if not problem:
+            return
+        if self._save_problem_shown:
+            self.statusBar().showMessage(problem, 15000)
+            return
+        self._save_problem_shown = True
+        self._error("Hardware profile not saved", UNSAVED_PROFILE.format(
+            settings="The new hardware settings are", problem=problem))
+
+    def report_unsaved_startup_profile(self, problem: str) -> None:
+        self._error("Hardware profile not saved", UNSAVED_PROFILE.format(
+            settings="The hardware settings that were read at startup are", problem=problem))
 
     def _build_statusbar(self):
         sb = self.statusBar()
@@ -1189,6 +1219,7 @@ class MainWindow(QMainWindow):
         rate = self.rate_combo.currentData()
         if self.ws.monitoring or rate == self.ws.profile.sample_rate:
             return
+        problem = ""
         p = self.ws.profile.copy()
         p.sample_rate = float(rate)
         dev = next((d for d in self.ws.discover() if d.name == p.device), None)
@@ -1197,9 +1228,10 @@ class MainWindow(QMainWindow):
             self._error("Sampling rate", "\n".join(errs))
         else:
             self.ws.set_profile(p)
-            self._save_profile()
+            problem = self._save_profile()
             self._apply_profile_to_ui()
         self._sync_rate_combo()
+        self._report_save_problem(problem)
 
     def _sync_rate_combo(self):
         r = int(self.ws.profile.sample_rate)
@@ -1228,7 +1260,7 @@ class MainWindow(QMainWindow):
             except WorkstationError as exc:
                 self._error("Hardware configuration", str(exc))
                 return
-            self._save_profile()
+            problem = self._save_profile()
             if old_sim != self.ws.profile.simulated:
                 self.microscope.detach_live()
                 self.settings.setValue(f"data/root_{'sim' if old_sim else 'real'}", str(self.ws.experiment.data_root))
@@ -1237,6 +1269,7 @@ class MainWindow(QMainWindow):
                 root = self.settings.value(f"data/root_{key}") or str(paths.default_data_root(self.ws.profile.simulated))
                 self.ws.experiment.data_root = Path(root)
             self._apply_profile_to_ui()
+            self._report_save_problem(problem)
 
     def _set_capture_period(self, period):
         self.capture_ms = period
