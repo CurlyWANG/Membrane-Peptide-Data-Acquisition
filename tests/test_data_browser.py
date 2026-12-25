@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QEvent, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -51,6 +51,8 @@ def open_window(tmp_path, ui_sim_clock):
         w.ws.shutdown()
         w.ws.poll()
         w.close()
+        w.deleteLater()         # windows left behind slow down every later one
+        QApplication.sendPostedEvents(w, QEvent.DeferredDelete)
     QApplication.processEvents()
 
 

@@ -12,6 +12,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
@@ -110,10 +111,11 @@ class MainWindow(QMainWindow):
         device_scroll.setFrameShape(QFrame.NoFrame)
         device_scroll.setWidget(self.devices)
         self.stack.addWidget(device_scroll)
-        self.viewer = DataViewer(self.theme, embedded=True)
+        self.viewer = DataViewer(self.theme, embedded=True, notes=self.ws)
         self.data_page = QSplitter(Qt.Horizontal)
         self.data_files = DataBrowser(self.theme)
         self.data_files.file_selected.connect(self.open_in_viewer)
+        self.viewer.note_done.connect(self.data_files.setFocus)
         file_card = Card("Files")
         self.data_experiment = ComboBox()
         self.data_experiment.setAccessibleName("Browse experiment")
@@ -950,6 +952,10 @@ class MainWindow(QMainWindow):
         if key == "settings":
             self.open_settings()
             return
+        if key != "data" and self.stack.currentWidget() is self.data_page \
+                and not self.viewer.flush_note(partial(self.navigate, key)):
+            self.nav["data"].setChecked(True)
+            return
         if key == "proto":
             self.tabs.setCurrentWidget(self.protocol_page)
             self.library_tab.refresh()
@@ -1060,6 +1066,9 @@ class MainWindow(QMainWindow):
         if self.stack.currentWidget() is not self.data_page:
             self.navigate("data")
         path = Path(path)
+        if path != self.viewer.path and not self.viewer.flush_note(partial(self.open_in_viewer, path)):
+            self.data_files.select(self.viewer.path)
+            return
         self.data_files.reveal(path)
         active = self.ws.recording.active
         self.viewer.recording = active.path if active else None
@@ -1067,6 +1076,8 @@ class MainWindow(QMainWindow):
 
     def open_viewer_dialog(self):
         self.navigate("data")
+        if not self.viewer.flush_note(self.open_viewer_dialog):
+            return
         self.viewer.open_dialog()
         self.data_files.select(self.viewer.path)
 
@@ -1315,6 +1326,9 @@ class MainWindow(QMainWindow):
     def _release_folder(self, folder):
         viewer = self.viewer
         if viewer.path and viewer.path.is_relative_to(folder):
+            # A note that could not be saved is settled by the operator first; this is called again until then.
+            if viewer.note_failed or not viewer.save_note():
+                return False
             self._reopen_view = viewer.path.relative_to(folder)
             viewer.release()
         self.file_resistance.cancel()
@@ -1424,6 +1438,10 @@ class MainWindow(QMainWindow):
             if payload.get("type") == ACQUISITION_NOTE or is_legacy_file_note(payload):
                 self.session.sync_note()
                 self.recording_tab.update_file_note(payload)
+                self.data_files.update_file_note(payload)
+                self.viewer.update_file_note(payload)
+                if self.file_catalog.future is not None:
+                    self._refresh_data_files()      # the list being read may not have this note yet
             if payload.get("source") == "user" or payload.get("type") in MARKED_EVENTS:
                 self.plots.add_marker(payload.get("sample_index"), payload.get("type", ""))
         elif topic == "acquisition.error":
@@ -1717,7 +1735,7 @@ class MainWindow(QMainWindow):
                 gc.collect()
 
     def closeEvent(self, e):
-        if not self.session.save_note():
+        if not self.session.save_note() or not self.viewer.flush_note(self.close):
             e.ignore()
             return
         ws = self.ws

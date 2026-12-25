@@ -11,7 +11,7 @@ from nptdms import TdmsFile
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ...reports.condition_display import condition_text
-from ...storage.file_notes import NoteTarget, read_file_notes
+from ...storage.file_notes import NoteTarget, apply_file_note, read_file_notes
 from ...storage.recording_paths import pipette_number, recording_paths
 from ...storage.tdms_reader import SCHEMA
 
@@ -75,6 +75,16 @@ def summarize(path, size, modified, props) -> FileSummary:
         str(part("amplifier").get("alpha") or ""),
         str(media.get("experiment") or part("experiment").get("id") or ""),
         int(number) if str(number or "").isdecimal() else None, bool(props.get("simulated", False)))
+
+
+def with_note_event(row, event):
+    """The summary with its note brought up to date by an event-log entry; other files' entries change nothing."""
+    if (event.get("recording"), event.get("experiment"), event.get("pipette")) != (
+            row.path.name, row.experiment, row.pipette):
+        return row
+    notes = {row.path.name: row.note}
+    apply_file_note(notes, event)
+    return replace(row, note=notes[row.path.name])
 
 
 class RecordingFiles(QObject):

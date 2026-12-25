@@ -29,7 +29,7 @@ Mac 上以 Qt Simulation 运行的实际窗口，1536 × 824 逻辑像素。Demo
 | 区域 | 规范 |
 |---|---|
 | 采集控制 | Monitor、Arm、Zero、Run 与 Record 含义不同。开始、运行、停止、禁用切换不得把相邻按钮推移；Run Protocol 的主体与下拉箭头各自可点、文字不截断。按钮上方的说明行空闲时显示 Builder 当前协议名，过长时以省略号结尾，悬停看全名；未命名时名字和圆点用琥珀色。说明行的内容不得推移按钮。Stop all 固定在右边，不随其他控件横向滚走。保留 **F5 / F9 / F12** 的语义。 |
-| 实验字段 | Experiment、Pipette、试验类型、编号、Label 与 Note 同行且易辨认。Label 是命名信息，Note 是现场记录；Recording 列表只留一处有效的 Note 编辑入口，不重复一列 Label。 |
+| 实验字段 | Experiment、Pipette、试验类型、编号、Label 与 Note 同行且易辨认。Label 是命名信息，Note 是现场记录；文件备注有三处入口：会话栏（正在录或刚录完的文件）、Recording 列表、Data 页图上方；三处写同一条事件日志并即时同步，不得新增第四处。Recording 列表不重复一列 Label。 |
 | 波形、PSD | Live / History / PSD 模式区分清楚；PSD 可与 Live 并排，不抢 Quick Control。轴需写单位，电压与电流配色一致；不能把命令／放大器读回标成经确认的跨膜电压。Fit Y 立即对可见数据重新缩放并回到自动模式。 |
 | Quick Control | Manual Bias、I–V、EP、Function 等面板并排，输入、预览、动作区尽量对齐。增加 Cycling 等面板后单行横向滚动，通过标签侧跳转，不挤成两排。Bias 的 Apply 保持可见；目标值与当前命令不同时，输入框用琥珀色，卡片底部的 Output now 始终写当前命令，上下限放在悬停提示。Zero 或 Return to zero 后读数应更新。 |
 | 实时设备与事件 | Measured Values 指明量和单位，Motor Z / Piezo Z 区分；离线、过期、未知和零值不能混用。Microscope 标题和状态栏显示一致的预览／录像状态。停止采集后标题写明 Last values（因故障停止时加 DAQ fault），电压、电流及派生读数变灰。削顶的电流写 Saturated，不显示由它算出的派生值，状态栏写明哪路输入削顶。显微镜大窗口同步这些状态。故障与输出风险须有可读提示，不能只换颜色。 |

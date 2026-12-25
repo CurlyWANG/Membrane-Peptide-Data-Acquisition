@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, Q
 
 from ...storage.recording_paths import pipette_number
 from ..widgets.common import file_label, fmt_duration
-from .recording_files import CONDITION_GROUPS
+from .recording_files import CONDITION_GROUPS, with_note_event
 
 PATH = Qt.UserRole
 EMPTY_CONDITION = {"peptide": "No peptide", "lipid": "Lipid not entered", "electrolyte": "Buffer not entered"}
@@ -162,6 +162,11 @@ class DataBrowser(QListWidget):
         if key in self.rows and self.rows[key].note != text:
             self.rows[key] = replace(self.rows[key], note=text)
             self._changed(key)
+
+    def update_file_note(self, event):
+        for row in list(self.rows.values()):
+            if (changed := with_note_event(row, event)) is not row:
+                self.set_note(row.path, changed.note)
 
     def set_resistance(self, path, cell):
         self.resistance[str(path)] = cell

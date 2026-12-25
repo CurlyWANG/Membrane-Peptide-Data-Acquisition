@@ -10,14 +10,18 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from ...storage.file_notes import NoteTarget
 from ...storage.tdms_reader import RecordingFile
 from ...storage.trace_overview import ReadCancelled
 from ..panels.data_browser import fault_text, recording_title, short_duration
+from ..panels.recording_files import with_note_event
+from ..panels.session_bar import FileNoteEdit
 from ..widgets.common import ElidedLabel, file_label, label, pill, set_state
 from ..widgets.trace_plots import TracePlots
 from .recording_view import RecordingView, load_recording, read_range, read_whole, value_at
@@ -31,6 +35,8 @@ MIN_BINS = 1500
 NARROW = 900                # below this width the I–V plot and Details go under the traces
 NAME = Qt.UserRole + 1      # channel name; Qt.UserRole holds the channel key, None for stage positions
 NO_FILE = "Select a recording on the left to view it.\nOpen other… browses files outside this experiment."
+NOTE_HINT = "Note… (Enter to save)"
+NO_NOTE = "Notes are only available for LDA recordings in an experiment folder"
 
 
 @dataclass
@@ -55,7 +61,10 @@ def _amount(value, unit):
 
 
 class DataViewer(QWidget):
-    def __init__(self, theme, parent=None, embedded=False):
+    note_done = Signal()            # saved with Enter, or given up: the arrow keys go back to the file list
+
+    def __init__(self, theme, parent=None, embedded=False, notes=None):
+        """notes: Workstation, whose event log keeps the file notes. Without it the note box stays disabled."""
         super().__init__(parent, Qt.Widget if embedded else Qt.Window)
         self.setWindowTitle("Data viewer")
         self.resize(1200, 760)
@@ -70,6 +79,10 @@ class DataViewer(QWidget):
         self.dialog = False                 # chosen in Open other…: a failure may show a message box
         self.ticked = set()                 # extra channels by name, remembered for this run
         self.main_key = None
+        self.notes = notes
+        self.note_target: NoteTarget | None = None
+        self.note_failed = False            # the last attempt to save the text in the box did not work
+        self._after_note = None             # what the operator wanted when an unsaved note stopped it
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="TDMS-view")
         self.future = None
         self.job = None
@@ -90,6 +103,24 @@ class DataViewer(QWidget):
         for widget, stretch in ((open_b, 0), (self.title, 0), (self.simulated, 0), (self.status, 0), (self.info, 1)):
             self.top.addWidget(widget, stretch)
 
+        self.note = FileNoteEdit()
+        self.note.setAccessibleName("Note of the shown file")
+        self.note.setPlaceholderText(NOTE_HINT)
+        self.note.returnPressed.connect(self._note_entered)
+        self.note.editingFinished.connect(self._note_finished)
+        self.note_problem = ElidedLabel("")
+        self.note_problem.setObjectName("errorText")
+        self.note_retry = QPushButton("Try again", clicked=self._retry_note)
+        self.note_discard = QPushButton("Discard note", clicked=self.discard_note)
+        self.note_bar = QWidget()           # not a dialog: Stop all has to stay within reach
+        bar = QHBoxLayout(self.note_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addWidget(self.note_problem, 1)
+        bar.addWidget(self.note_retry)
+        bar.addWidget(self.note_discard)
+        self.note_bar.hide()
+        self.note_row = QHBoxLayout()       # holds the note box while the viewer is narrow
+
         self.readout = label("—", "")
         self.readout.setTextFormat(Qt.RichText)
         self.readout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -108,6 +139,7 @@ class DataViewer(QWidget):
         self.export_whole = menu.addAction("Whole file to CSV…", lambda: self._export(False))
         self.export_b.setMenu(menu)
         self.tools = QHBoxLayout()
+        self.tools.addWidget(self.note, 1)
         self.tools.addWidget(self.readout, 1)
         for button in (self.measured, self.fit_b, self.details_b, self.export_b):
             button.setFocusPolicy(Qt.TabFocus)          # a click leaves the arrow keys with the file list
@@ -152,7 +184,9 @@ class DataViewer(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
         lay.addLayout(self.top)
+        lay.addLayout(self.note_row)
         lay.addLayout(self.tools)
+        lay.addWidget(self.note_bar)
         lay.addWidget(self.split, 1)
         self._show_header()
 
@@ -183,7 +217,10 @@ class DataViewer(QWidget):
             self.open(Path(fn), dialog=True)
 
     def open(self, path: Path, row=None, dialog=False):
-        """Show path. The header changes at once; the traces follow from the worker thread."""
+        """Show path. The header changes at once; the traces follow from the worker thread.
+
+        An edited note belongs to the file shown before: call flush_note() first.
+        """
         path = Path(path)
         if path == self.path and not self._outdated():
             self.dialog |= dialog
@@ -197,6 +234,7 @@ class DataViewer(QWidget):
             self.empty.setText("")
         self._fill_details()
         self._show_header()
+        self._bind_note()
         self._open_timer.start()
 
     def _outdated(self):
@@ -226,6 +264,7 @@ class DataViewer(QWidget):
         self.error = "" if view.main else "No samples in this file"
         self._fill_details()
         self._show_header()
+        self._bind_note()
         if self.error:
             self.view_error(self.error)
             return
@@ -253,6 +292,7 @@ class DataViewer(QWidget):
         self.partial = self.missing = False
         self._fill_details()
         self._show_header()
+        self._bind_note()
         self.view_error(NO_FILE)
 
     def refresh_summary(self, row, recording, missing):
@@ -260,7 +300,100 @@ class DataViewer(QWidget):
         self.recording, self.missing = recording, missing
         if row is not None:
             self.row = row
+            self._bind_note()
         self._show_header()
+
+    # ---- note ------------------------------------------------------------
+    def _bind_note(self):
+        """Attach the note box to the chosen file. Text that is not saved yet stays with its own file."""
+        if self.note.isModified() or self.note.composing:
+            return
+        row = self.row or (self.view.summary if self.view else None)
+        # A listed file is in an experiment folder. Elsewhere a note would create a stray event log.
+        target, text, hint = None, "", NO_NOTE if row else ""
+        if self.notes and row and row.experiment and row.pipette is not None and (
+                self.row or (self.path.parent.parent / "experiment.json").is_file()):
+            target = NoteTarget(self.path, row.experiment, row.pipette)
+            hint = "Saved with Enter or when you leave the field. The experiment report shows it."
+            try:
+                text = self.row.note if self.row else self.notes.experiment.file_note(target)
+            except OSError as exc:
+                log.warning("Could not read the note of %s", self.path, exc_info=True)
+                target, hint = None, f"Cannot read the notes of this file: {exc}"
+        self.note_target = target
+        self.note.setEnabled(target is not None)
+        self.note.setToolTip(hint)
+        self.note.setPlaceholderText(NOTE_HINT if target or not hint else hint)
+        if self.note.text() != text:
+            self.note.setText(text)
+            self.note.setCursorPosition(0)
+
+    def save_note(self) -> bool:
+        """Write the note if it was edited. After a failure the text stays, the reason is shown, returns False."""
+        if self.note.composing:
+            QGuiApplication.inputMethod().commit()
+        if self.note.isModified() and self.note_target:
+            target, text = self.note_target, " ".join(self.note.text().splitlines())   # pasted lines
+            try:
+                self.notes.save_file_note(target, text)
+            except OSError as exc:
+                reason = "the file was moved or deleted" if isinstance(exc, FileNotFoundError) else str(exc)
+                self.note_problem.setText(f"Note not saved · {file_label(target.path.name)}: {reason}")
+                self.note_problem.setToolTip(self.note_problem.text())
+                self.note_failed = True
+                self.note_bar.show()
+                return False
+            self.note.setModified(False)
+            if self.row and self.row.path == target.path:
+                self.row = replace(self.row, note=text)
+        self._note_settled()
+        return True
+
+    def flush_note(self, then) -> bool:
+        """Save before leaving the file. If that fails, `then` runs once the operator has settled the note."""
+        if self.save_note():
+            return True
+        self._after_note = then
+        self.note_discard.setText("Discard note and continue")
+        self.note.setFocus()
+        return False
+
+    def discard_note(self):
+        QGuiApplication.inputMethod().reset()
+        self.note.composing = False
+        self.note.setModified(False)
+        then = self._after_note
+        self._note_settled()
+        self.note_done.emit()
+        if then:
+            then()
+
+    def _retry_note(self):
+        then = self._after_note
+        if self.save_note():
+            self.note_done.emit()
+            if then:
+                then()
+
+    def _note_settled(self):
+        self._after_note, self.note_failed = None, False
+        self.note_bar.hide()
+        self.note_discard.setText("Discard note")
+        self._bind_note()
+
+    def _note_entered(self):
+        if not self.note.composing and self.save_note():    # Enter also picks a word in an input method
+            self.note_done.emit()
+
+    def _note_finished(self):
+        if not (self.note.composing and self.note.hasFocus()) and self.note.isModified():
+            self.save_note()
+
+    def update_file_note(self, event):
+        """Follow a note that was saved in another field."""
+        if self.row:
+            self.row = with_note_event(self.row, event)
+        self._bind_note()
 
     # ---- worker ----------------------------------------------------------
     def _cancel(self):
@@ -578,7 +711,13 @@ class DataViewer(QWidget):
     # ---- window ----------------------------------------------------------
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        way = Qt.Vertical if self.width() < NARROW else Qt.Horizontal
+        narrow = self.width() < NARROW
+        way = Qt.Vertical if narrow else Qt.Horizontal
+        if narrow != (self.note_row.count() > 0):
+            if narrow:
+                self.note_row.addWidget(self.note)
+            else:
+                self.tools.insertWidget(0, self.note, 1)
         for split in (self.split, self.charts):
             if split.orientation() != way:
                 split.setOrientation(way)
