@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import math
+import os
 import re
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Optional
+
+log = logging.getLogger(__name__)
 
 ROLES = ["Voltage", "Current", "Command", "Position", "Custom"]
 TERMINALS = ["Default", "RSE", "NRSE", "Differential", "PseudoDifferential"]
@@ -190,7 +194,22 @@ class HardwareProfile:
         return p
 
     def save(self, path: Path) -> None:
-        Path(path).write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+        """Replace `path` in one step, so a failed save leaves the previous file intact."""
+        path = Path(path)
+        text = json.dumps(self.to_dict(), indent=2)
+        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            with open(tmp, "x", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except OSError as exc:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not remove the temporary file %s", tmp)
+            raise OSError(f"Hardware profile {path} was not saved; any previous file is unchanged. {exc}") from exc
 
     @classmethod
     def load(cls, path: Path) -> "HardwareProfile":
