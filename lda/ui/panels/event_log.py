@@ -1,7 +1,7 @@
 """Event Log card: time (s, acquisition time base), coloured event type, description."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHeaderView, QLineEdit, QMenu,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
@@ -30,6 +30,40 @@ def _category(kind: str, source: str) -> str:
     return "user" if source == "user" else "other"
 
 
+class EventTable(QTableWidget):
+    """Time and Event columns as wide as their widest entry, without measuring every row again.
+
+    Qt's ResizeToContents measures up to 1000 rows for each new entry, which takes longer the
+    longer the session, and leaves out the older rows beyond that. Here a new entry only widens
+    its columns. All rows are measured when the font or style changes or the list is refilled.
+    """
+    FITTED = (0, 1)
+
+    def __init__(self, headers: list[str]):
+        super().__init__(0, len(headers), objectName="plain")
+        self.setHorizontalHeaderLabels(headers)
+        h = self.horizontalHeader()
+        h.setResizeContentsPrecision(-1)            # every row, when all are measured
+        for c in range(len(headers)):
+            h.setSectionResizeMode(c, QHeaderView.Fixed if c in self.FITTED else QHeaderView.Stretch)
+        self.fit_all()
+
+    def fit_all(self) -> None:
+        for c in self.FITTED:
+            self.resizeColumnToContents(c)
+
+    def fit_row(self, row: int) -> None:
+        for c in self.FITTED:
+            width = self.sizeHintForIndex(self.model().index(row, c)).width()
+            if width > self.columnWidth(c):
+                self.setColumnWidth(c, width)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self.fit_all()
+
+
 class EventLogPanel(Card):
     def __init__(self, ws, theme, parent=None):
         super().__init__("Event Log", parent, margins=(0, 0, 0, 0))
@@ -52,14 +86,9 @@ class EventLogPanel(Card):
         a.setChecked(True)
         a.toggled.connect(self._toggle_system)
         flt.setMenu(fm)
-        self.table = QTableWidget(0, 3, objectName="plain")
-        self.table.setHorizontalHeaderLabels(["Time (s)", "Event", "Description"])
-        h = self.table.horizontalHeader()
-        h.hide()
+        self.table = EventTable(["Time (s)", "Event", "Description"])
+        self.table.horizontalHeader().hide()
         self.table.setShowGrid(False)
-        h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(24)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -87,6 +116,7 @@ class EventLogPanel(Card):
     def _toggle_system(self, on):
         self.show_system = on
         self.table.setRowCount(0)
+        self.table.fit_all()
         for ev in self.ws.experiment.events:
             self.append(ev)
 
@@ -109,4 +139,5 @@ class EventLogPanel(Card):
         it2.setToolTip(description)
         for c, it in enumerate((it0, it1, it2)):
             self.table.setItem(r, c, it)
+        self.table.fit_row(r)
         self.table.scrollToBottom()
