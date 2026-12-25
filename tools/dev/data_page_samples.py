@@ -26,6 +26,8 @@ def write_recording(path, command, current, *, rate=50_000, trial="Detection", l
                  created=created.isoformat(), start_time_estimate=created.isoformat(), integrity="ok",
                  file_status="completed", issues="", markers_json=json.dumps(list(markers)), gaps_json="[]",
                  metadata_json=json.dumps(metadata))
+    if stage is not None:
+        props["xe_stage_count"] = len(stage[0])
     props.update(root)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,11 +99,13 @@ def build_experiment(root, name="SIM-A22", *, long_seconds=60):
         paths[key] = write_recording(folder / filename, volts, amps, created=START + timedelta(minutes=minute),
                                      experiment=name, pipette=pipette, **kw)
 
+    started = [dict(kind="protocol_start", run_id="1", sample=0, file_sample=0)]
     iv, i = staircase()
     seal = CONDITIONS | dict(peptide=dict(type="", concentration=""))
-    add("seal", 1, "0000-IV-000-SIM.tdms", 1, *staircase(gohm=5.1, seed=5), trial="IV", conditions=seal)
+    add("seal", 1, "0000-IV-000-SIM.tdms", 1, *staircase(gohm=5.1, seed=5), trial="IV", conditions=seal,
+        markers=started)
     add("short", 1, "0001-Detection-000-SIM.tdms", 3, *detection(seed=7), label="+100 mV")
-    add("iv", 2, "0000-IV-000-SIM.tdms", 20, iv, i, trial="IV")
+    add("iv", 2, "0000-IV-000-SIM.tdms", 20, iv, i, trial="IV", markers=started)
     peptide = int(20.5 * 50_000)
     add("long", 2, "0001-Detection-000-SIM.tdms", 25, *detection(seconds=long_seconds), label="+100 mV",
         markers=[dict(kind="event", label="Peptide added", description="0.5 µM", sample=peptide,

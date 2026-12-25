@@ -17,7 +17,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QTextDocumentFragment
 from PySide6.QtSvgWidgets import QSvgWidget
-from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QListWidget, QListWidgetItem, QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+from PySide6.QtWidgets import (QMenu, QCheckBox, QGridLayout, QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -36,6 +36,7 @@ from .dialogs.export_dialog import ExportDialog, blocked
 from .dialogs.hardware_dialog import HardwareDialog
 from .dialogs.metadata_dialog import MetadataDialog
 from .dialogs.settings_dialog import SettingsDialog
+from .panels.data_browser import DataBrowser
 from .panels.event_log import EventLogPanel
 from .panels.measurements import MeasurementsPanel
 from .panels.microscope import MicroscopePanel
@@ -45,7 +46,7 @@ from .panels.quick_control import QuickControl
 from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
 from .theme import Theme, icon
-from .widgets.common import Card, ComboBox, ControlTile, FileListDelegate, OutputValueLabel, StateButton, caption, file_label, fmt_bytes, fmt_duration, vsep
+from .widgets.common import Card, ComboBox, ControlTile, OutputValueLabel, StateButton, caption, file_label, fmt_bytes, fmt_duration, vsep
 from .widgets.plot_area import ABBR, PlotArea, release_plot_menus
 
 log = logging.getLogger(__name__)
@@ -110,30 +111,28 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(device_scroll)
         self.viewer = DataViewer(self.theme, embedded=True)
         self.data_page = QSplitter(Qt.Horizontal)
-        self.data_files = QListWidget(objectName="fileList")
-        self.data_files.setMouseTracking(True)
-        self.data_files.setItemDelegate(FileListDelegate.create(self.theme, self.data_files))
-        self.data_files.setAccessibleName("Experiment files grouped by pipette")
-        self.data_files.itemClicked.connect(self._open_data_item)
-        self.data_files.itemActivated.connect(self._open_data_item)
+        self.data_files = DataBrowser(self.theme)
+        self.data_files.file_selected.connect(self.open_in_viewer)
         file_card = Card("Files")
-        file_card._hl.addWidget(QPushButton("Open other…", clicked=self.viewer.open_dialog))
         self.data_experiment = ComboBox()
         self.data_experiment.setAccessibleName("Browse experiment")
         self.data_experiment.activated.connect(lambda _: self._refresh_data_files())
-        file_card.body.addWidget(self.data_experiment)
+        chooser = QHBoxLayout()
+        chooser.addWidget(self.data_experiment, 1)
+        chooser.addWidget(QPushButton("Open other…", clicked=self.viewer.open_dialog))
+        file_card.body.addLayout(chooser)
         self.report_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Experiment-report")
         self.report_future = None
-        self.report_button = QPushButton("Export experiment report", clicked=self._generate_report)
-        self.report_button.setToolTip("Export report 1.0 and event logs to the selected experiment’s Reports folder")
+        self.report_button = QPushButton("Report", clicked=self._generate_report)
+        self.report_button.setToolTip("Export experiment report\n"
+                                      "Report 1.0 and event logs go to the selected experiment’s Reports folder")
         self.export_dialog = None
-        self.export_button = QPushButton("Export…", clicked=self._export)
-        exports = QHBoxLayout()
-        exports.addWidget(self.report_button, 1)
-        exports.addWidget(self.export_button)
-        file_card.body.addLayout(exports)
-        self.data_filter = QLineEdit(placeholderText="Filter filenames, trial types or labels…")
-        self.data_filter.textChanged.connect(self._filter_data_files)
+        self.export_button = QPushButton("Back up…", clicked=self._export)
+        file_card._hl.addWidget(self.report_button)
+        file_card._hl.addWidget(self.export_button)
+        self.data_filter = QLineEdit(placeholderText="Search name, note or condition…")
+        self.data_filter.setClearButtonEnabled(True)
+        self.data_filter.textChanged.connect(self.data_files.set_filter)
         file_card.body.addWidget(self.data_filter)
         file_card.body.addWidget(self.data_files, 1)
         self.data_page.addWidget(file_card)
@@ -147,6 +146,7 @@ class MainWindow(QMainWindow):
         self.file_catalog = RecordingFiles(self)
         self.ws.experiment.before_rename = self._release_folder
         self._reopen_view = None
+        self._auto_open = False
         self.file_catalog.ready.connect(self._show_recording_files)
         self.recording_tab.files_requested.connect(self._refresh_data_files)
         self._build_statusbar()
@@ -956,6 +956,8 @@ class MainWindow(QMainWindow):
         self.page_status.setVisible(key != "exp")
         self.page_stop.setVisible(key != "exp")
         if key == "data":
+            # Only on entering the page, and only until something was opened: later refreshes never switch files.
+            self._auto_open = self.viewer.file is None and self._reopen_view is None
             self._refresh_data_files()
 
     def _refresh_data_files(self):
@@ -989,7 +991,7 @@ class MainWindow(QMainWindow):
         root = Path(selected) if selected else exp.report_root()
         name = self.data_experiment.currentText() if selected else exp.experiment_id
         self.report_button.setEnabled(False)
-        self.report_button.setText("Exporting report…")
+        self.report_button.setText("Exporting…")
         self.report_future = self.report_worker.submit(generate_report, root, media_index=exp.media_index(name),
                                                      experiment_name=name)
 
@@ -998,7 +1000,7 @@ class MainWindow(QMainWindow):
             return
         job, self.report_future = self.report_future, None
         self.report_button.setEnabled(True)
-        self.report_button.setText("Export experiment report")
+        self.report_button.setText("Report")
         try:
             path = job.result()
         except Exception as exc:
@@ -1026,41 +1028,17 @@ class MainWindow(QMainWindow):
         for folder, name in sorted(experiments.items(), key=lambda pair: str(pair[1])):
             self.data_experiment.addItem(str(name), str(folder))
         self.data_experiment.setCurrentIndex(self.data_experiment.findData(str(root)))
-        self.data_files.clear()
-        selected = self.viewer.file.path if self.viewer.file else None
-        for folder, rows in groups.items():
-            if (folder == current and self.ws.experiment.report_root() != root) or not rows:
-                continue
-            header = QListWidgetItem(f"{folder.name.split('__')[0]} · {len(rows)} files")
-            header.setFlags(Qt.NoItemFlags)
-            self.data_files.addItem(header)
-            for row in rows:
-                detail = " · ".join(str(value) for value in (row.trial, row.label,
-                                    fmt_duration(row.duration) if row.duration is not None else "",
-                                    f"{row.size/1e6:.1f} MB", row.clock) if value)
-                item = QListWidgetItem(f"{file_label(row.path.name)}\n{detail}")
-                item.setData(Qt.UserRole, str(row.path))
-                item.setToolTip(str(row.path))
-                self.data_files.addItem(item)
-                if row.path == selected:
-                    self.data_files.setCurrentItem(item)
-        self._filter_data_files(self.data_filter.text())
-
-    def _filter_data_files(self, text):
-        header, matches = None, 0
-        text = file_label(text) or text      # a pasted full file name finds its row; ".tdms" alone finds none
-        for row in range(self.data_files.count()):
-            item = self.data_files.item(row)
-            if not item.data(Qt.UserRole):
-                if header:
-                    header.setHidden(matches == 0)
-                header, matches = item, 0
-            else:
-                visible = text.casefold() in item.text().casefold()
-                item.setHidden(not visible)
-                matches += int(visible)
-        if header:
-            header.setHidden(matches == 0)
+        listed = [(folder, rows) for folder, rows in groups.items()
+                  if folder != current or self.ws.experiment.report_root() == root]
+        active = self.ws.recording.active
+        recording = active.path if active else None
+        self.data_files.show_files(root, listed, self.viewer.file.path if self.viewer.file else None, recording)
+        auto, self._auto_open = self._auto_open, False
+        if auto and self.viewer.file is None and root == self.ws.experiment.report_root():
+            finished = [row for _, rows in listed for row in rows
+                        if row.path != recording and getattr(row, "status", "").startswith("completed")]
+            if finished:
+                self.open_in_viewer(max(finished, key=lambda row: row.modified).path)
 
     def _tab_changed(self, _i):
         self.tab_tools.setVisible(self.tabs.currentWidget() in (self.quick, self.metadata_tab))
@@ -1070,19 +1048,11 @@ class MainWindow(QMainWindow):
         if self.tabs.currentWidget() is self.metadata_tab:
             self.metadata_tab.load()
 
-    def _open_data_item(self, item):
-        path = item.data(Qt.UserRole)
-        if path:
-            self.open_in_viewer(Path(path))
-
     def open_in_viewer(self, path: Path):
         if self.stack.currentWidget() is not self.data_page:
             self.navigate("data")
         path = Path(path)
-        for index in range(self.data_files.count()):
-            if self.data_files.item(index).data(Qt.UserRole) == str(path):
-                self.data_files.setCurrentRow(index)
-                break
+        self.data_files.reveal(path)
         if self.viewer.file is None or self.viewer.file.path != path:
             self.viewer.open(path)
 
@@ -1515,7 +1485,7 @@ class MainWindow(QMainWindow):
         if self._export_busy() and self.export_dialog.stage == "Generating reports":
             reason = "Wait for report generation to finish."
         self.export_button.setEnabled(not reason)
-        self.export_button.setToolTip(reason or "Export experiments and media to drives")
+        self.export_button.setToolTip(reason or "Back up experiments and media to drives")
         self.report_button.setEnabled(self.report_future is None and not self._export_busy())
         self.monitor_b.setEnabled(self.ws.monitoring or not self._export_busy())
 

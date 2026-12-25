@@ -79,10 +79,10 @@ def test_file_lists_drop_the_extension_but_keep_the_path(window):
     tips = [window.recording_tab.files.item(0, column).toolTip() for column in (0, 4)]
     assert tips == [str(row.path), "2.0 MB"]
     item = window.data_files.item(1)
-    assert item.text().startswith("0001-IV-001\n") and item.toolTip() == str(row.path)
-    window._filter_data_files("0001-IV-001.tdms")     # pasted from the file manager
+    assert item.text().startswith("0001-IV-001\n") and item.toolTip().splitlines() == [str(row.path), "2.0 MB"]
+    window.data_filter.setText("0001-IV-001.tdms")     # pasted from the file manager
     assert not item.isHidden()
-    window._filter_data_files("0002")
+    window.data_filter.setText("0002")
     assert item.isHidden()
 
 
@@ -96,7 +96,7 @@ def test_data_filter_ignores_the_extension_only_after_a_name(window, text, found
     window.navigate("data")
     root = window.ws.experiment.report_root()
     window._show_recording_files((folder, root, {root: "Exp"}, {folder: [row]}))
-    window._filter_data_files(text)
+    window.data_filter.setText(text)
     assert [window.data_files.item(i).isHidden() for i in range(2)] == [not found] * 2   # group header and file
 
 

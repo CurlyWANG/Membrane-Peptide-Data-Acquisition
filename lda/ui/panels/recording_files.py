@@ -1,15 +1,22 @@
 """Read recording headers and group pipette directories without blocking acquisition controls."""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import json
+import logging
 import struct
 from pathlib import Path
 
 from nptdms import TdmsFile
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from ...reports.condition_display import condition_text
+from ...storage.file_notes import NoteTarget, read_file_notes
 from ...storage.recording_paths import pipette_number, recording_paths
+from ...storage.tdms_reader import SCHEMA
+
+log = logging.getLogger(__name__)
+CONDITION_GROUPS = ("peptide", "lipid", "electrolyte")
 
 
 @dataclass(frozen=True)
@@ -20,10 +27,54 @@ class FileSummary:
     duration: float | None
     size: int
     modified: float
+    status: str = ""            # file_status of the header; "external" for other TDMS files, "" when unreadable
+    integrity: str = ""
+    issues: str = ""
+    conditions: dict = field(default_factory=dict)      # group -> text, only for files that carry metadata
+    alpha: str = ""
+    experiment: str = ""
+    pipette: int | None = None
+    simulated: bool = False
+    error: str = ""             # why the header could not be read
+    note: str = ""
 
     @property
     def clock(self):
         return datetime.fromtimestamp(self.modified).strftime("%H:%M")
+
+    @property
+    def fault(self):
+        """Short reason to distrust this file, or ""."""
+        if self.error:
+            return "unreadable"
+        if self.status == "incomplete":
+            return "incomplete"
+        if self.integrity not in ("", "ok"):
+            return self.integrity.replace("_", " ")
+        return "with issues" if self.status == "completed_with_issues" else ""
+
+
+def summarize(path, size, modified, props) -> FileSummary:
+    """What the file header alone says about a recording. The file is the authority, not its folder."""
+    try:
+        metadata = json.loads(props.get("metadata_json") or "{}")
+    except (ValueError, TypeError):
+        metadata = {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    part = lambda key: value if isinstance(value := metadata.get(key), dict) else {}
+    media = part("media")
+    number = media.get("pipette") or part("pipette").get("number")
+    rate, count = props.get("sample_rate"), props.get("sample_count")
+    status = props.get("file_status", "unknown" if props.get("schema") == SCHEMA else "external")
+    return FileSummary(
+        path, str(props.get("trial_type", "")), str(props.get("trial_label", "")),
+        count / rate if rate and count is not None else None, size, modified, str(status),
+        str(props.get("integrity", "")), str(props.get("issues", "")),
+        {group: condition_text(group, part(group)).replace(" · ", " ") for group in CONDITION_GROUPS} if metadata else {},
+        str(part("amplifier").get("alpha") or ""),
+        str(media.get("experiment") or part("experiment").get("id") or ""),
+        int(number) if str(number or "").isdecimal() else None, bool(props.get("simulated", False)))
 
 
 class RecordingFiles(QObject):
@@ -90,21 +141,33 @@ class RecordingFiles(QObject):
                 if cached and cached[0] == key:
                     files.append(cached[1])
                     continue
-                trial = label = ""
-                duration = None
                 try:
                     with path.open("rb") as stream, TdmsFile.open(stream) as file:
-                        props = file.properties
-                        trial, label = props.get("trial_type", ""), props.get("trial_label", "")
-                        if props.get("sample_rate") and "sample_count" in props:
-                            duration = props["sample_count"] / props["sample_rate"]
-                except (OSError, ValueError, KeyError, RuntimeError, EOFError, struct.error):
-                    pass  # External or in-progress file; filesystem details still apply.
-                row = FileSummary(path, trial, label, duration, stat.st_size, stat.st_mtime)
+                        row = summarize(path, stat.st_size, stat.st_mtime, file.properties)
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError, EOFError, struct.error) as exc:
+                    # Filesystem details still apply. A file being created can be unreadable for a moment.
+                    row = FileSummary(path, "", "", None, stat.st_size, stat.st_mtime, error=str(exc) or type(exc).__name__)
                 self.cache[path] = key, row
                 files.append(row)
+            if discover:
+                files = self._with_notes(files)
             groups[folder] = sorted(files, key=lambda row: row.modified, reverse=True)
         return current, root, experiments, groups
+
+    @staticmethod
+    def _with_notes(files):
+        """Notes come from the event log, so they are read again even when the header is cached."""
+        notes = {}
+        for row in files:
+            owner = row.experiment, row.pipette
+            if None in owner or owner in notes:
+                continue
+            try:
+                notes[owner] = read_file_notes(NoteTarget(row.path, *owner))
+            except OSError:
+                log.warning("Could not read the notes of %s", row.path.parent, exc_info=True)
+                notes[owner] = {}
+        return [replace(row, note=notes.get((row.experiment, row.pipette), {}).get(row.path.name, "")) for row in files]
 
     def _finish(self):
         if not self.future.done():
