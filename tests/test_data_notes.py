@@ -16,6 +16,7 @@ from lda.storage.file_notes import ACQUISITION_NOTE, NoteTarget, read_file_notes
 from lda.storage.report_files import journal_dir
 from lda.ui.dialogs.data_viewer import NO_NOTE
 from lda.ui.main_window import MainWindow
+from lda.ui.panels.recording_files import FileSummary
 from test_data_browser import enter, listed, open_window, wait  # noqa: F401
 from tools.dev.data_page_samples import build_experiment, detection, write_recording
 
@@ -158,6 +159,81 @@ def test_pasted_lines_become_one_line(window, data):
     assert saved(data["step"]) == window.viewer.note.text() == "first second"
 
 
+def move_to_data_folder(paths, key):
+    path = paths[key]
+    target = path.parent / "Data" / path.name
+    target.parent.mkdir()
+    return path.rename(target)
+
+
+def make_siblings(paths, key):
+    """Flat folder pattern: the pipette folder is beside the experiment folder."""
+    path = paths[key]
+    root = path.parent.parent
+    (root / "experiment.json").write_text(json.dumps(
+        dict(experiment=dict(id=root.name), pipette_layout="siblings")), encoding="utf-8")
+    folder = path.parent.rename(root.parent / f"{root.name}-P01")
+    return folder / path.name
+
+
+@pytest.mark.parametrize("layout", [move_to_data_folder, make_siblings])
+def test_note_of_a_file_opened_by_hand_reaches_the_report(open_window, tmp_path, layout):  # noqa: F811
+    path = layout(build_experiment(tmp_path / "data", "SIM-OTHER", long_seconds=1), "seal")
+    w = open_window("SIM-A22")
+    enter(w)
+    w.viewer.open(path, dialog=True)        # not in the list of this experiment
+    listed(w)
+    assert w.viewer.note.isEnabled()
+    write(w, "opened by hand")
+    assert w.viewer.save_note()
+    logs = [p for p in (tmp_path / "data").rglob("events.jsonl")]
+    folder = path.parent.parent if path.parent.name == "Data" else path.parent
+    assert logs == [tmp_path / "data" / "SIM-OTHER" / "Reports" / "Logs" / folder.name / "events.jsonl"]
+    assert "opened by hand" in generate_report(tmp_path / "data" / "SIM-OTHER").read_text(encoding="utf-8")
+    assert read_file_notes(w.viewer.note_target)[path.name] == "opened by hand"
+
+
+def test_listed_data_folder_note_reaches_the_report(open_window, tmp_path):  # noqa: F811
+    path = move_to_data_folder(build_experiment(tmp_path / "data", long_seconds=1), "seal")
+    w = open_window()
+    enter(w)
+    choose(w, path)
+    listed(w)
+    write(w, "in Data")
+    assert w.viewer.save_note()
+    assert "in Data" in generate_report(tmp_path / "data" / "SIM-A22").read_text(encoding="utf-8")
+    w._refresh_data_files()
+    listed(w)
+    assert w.data_files.rows[str(path)].note == "in Data"
+
+
+def test_no_note_where_the_report_would_not_find_the_file(open_window, tmp_path):  # noqa: F811
+    paths = build_experiment(tmp_path / "data", "SIM-OTHER", long_seconds=1)
+    stray = tmp_path / "data" / "copies" / paths["seal"].name     # beside an experiment that keeps its pipettes inside
+    stray.parent.mkdir()
+    paths["seal"].rename(stray)
+    w = open_window("SIM-A22")
+    enter(w)
+    w.viewer.open(stray)
+    listed(w)
+    assert w.viewer.file and not w.viewer.note.isEnabled()
+
+
+def test_open_other_uses_the_listed_row(window, data, monkeypatch):
+    monkeypatch.setattr("lda.ui.dialogs.data_viewer.QFileDialog.getOpenFileName",
+                        lambda *a, **k: (data["iv"].as_posix(), ""))
+    window.open_viewer_dialog()
+    assert window.viewer.path == data["iv"] and window.viewer.row is window.data_files.rows[str(data["iv"])]
+    assert window.viewer.note.isEnabled()       # at once, not after the file was read
+
+
+def test_note_available_when_the_listed_header_was_unreadable(window, data):
+    path = data["iv"]
+    window.viewer.open(path, FileSummary(path, "", "", None, 0, 0., error="still being created"))
+    listed(window)
+    assert window.viewer.note.isEnabled() and window.viewer.note_target == NoteTarget(path, "SIM-A22", 2)
+
+
 # ---------------------------------------------------------------- when it is saved
 
 def test_enter_saves_and_focus_returns_to_list(window, data):
@@ -255,6 +331,82 @@ def test_discard_continues_to_the_chosen_file(window, data, broken):
     assert window.viewer.note.text() == "" and window.viewer.note_bar.isHidden()
     choose(window, data["step"])
     assert window.viewer.note.text() == ""
+
+
+@pytest.fixture
+def fails_once(window, monkeypatch):
+    """The first write fails, every later one would work. Returns the texts that were tried."""
+    tried, append = [], window.ws.experiment._append_jsonl
+
+    def flaky(name, event, *args, **kwargs):
+        tried.append(event["description"])
+        if len(tried) == 1:
+            raise OSError("disk full")
+        return append(name, event, *args, **kwargs)
+    monkeypatch.setattr(window.ws.experiment, "_append_jsonl", flaky)
+    return tried
+
+
+def fail_with_enter(w, text):
+    w.activateWindow()
+    write(w, text)
+    wait(w.viewer.note.hasFocus)
+    QTest.keyClick(w.viewer.note, Qt.Key_Return)
+    assert w.viewer.note_bar.isVisible() and w.viewer.note.text() == text
+
+
+def test_enter_that_fails_tries_only_once(window, fails_once):
+    fail_with_enter(window, "once")
+    assert fails_once == ["once"]
+
+
+def fail_on_switch(w, text, other):
+    """Unlike Enter, this leaves Qt with an editingFinished to emit when the box loses the focus."""
+    w.activateWindow()
+    write(w, text)
+    wait(w.viewer.note.hasFocus)
+    choose(w, other)
+    assert w.viewer.note_bar.isVisible() and w.viewer.note.text() == text and w.viewer.note.hasFocus()
+
+
+def test_discard_click_does_not_save_the_note(window, data, fails_once):
+    fail_on_switch(window, "drop me", data["iv"])
+    QTest.mouseClick(window.viewer.note_discard, Qt.LeftButton)
+    assert fails_once == ["drop me"] and saved(data["step"]) is None
+    assert window.viewer.path == data["iv"] and window.viewer.note.text() == "" and window.viewer.note_bar.isHidden()
+
+
+def test_retry_click_saves_once(window, data, fails_once):
+    fail_on_switch(window, "keep me", data["iv"])
+    QTest.mouseClick(window.viewer.note_retry, Qt.LeftButton)
+    assert fails_once == ["keep me"] * 2 and saved(data["step"]) == "keep me"
+
+
+@pytest.mark.parametrize("way", ["button", "F12"])
+@pytest.mark.parametrize("failed", [True, False])
+def test_stop_all_comes_before_any_note_is_written(window, data, monkeypatch, way, failed):
+    ws, order = window.ws, []
+    ws.start_monitoring()
+    window._update_ui()
+    window.activateWindow()
+    if failed:
+        with monkeypatch.context() as patch:
+            def no_space(*args, **kwargs):
+                raise OSError("disk full")
+            patch.setattr(ws.experiment, "_append_jsonl", no_space)
+            fail_on_switch(window, "typed", data["iv"])
+    else:
+        write(window, "typed")
+        wait(window.viewer.note.hasFocus)
+    stop, note = ws.stop_all, ws.experiment.set_file_note
+    monkeypatch.setattr(ws, "stop_all", lambda: (order.append("stop"), stop()))
+    monkeypatch.setattr(ws.experiment, "set_file_note", lambda *a: (order.append("note"), note(*a))[1])
+    if way == "button":
+        QTest.mouseClick(window.page_stop, Qt.LeftButton)
+    else:
+        QTest.keyClick(window.viewer.note, Qt.Key_F12)
+    assert order[:1] == ["stop"]
+    window.viewer.discard_note()
 
 
 def test_failure_blocks_page_change_until_discarded(window, broken):

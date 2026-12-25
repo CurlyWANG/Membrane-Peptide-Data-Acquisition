@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QListWidget,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ...storage.csv_export import CsvExportJob
-from ...storage.file_notes import NoteTarget
+from ...storage.file_notes import NoteTarget, report_shows_notes
 from ...storage.tdms_reader import ExportCancelled
 from ...storage.trace_overview import ReadCancelled
 from ..panels.data_browser import fault_text, recording_title, short_duration
@@ -105,7 +105,7 @@ class DataViewer(QWidget):
         self.status = pill("", "idle")
         self.info = ElidedLabel("")
         self.info.setObjectName("muted")
-        open_b = QPushButton("Open file…", clicked=self.open_dialog)
+        open_b = QPushButton("Open file…", clicked=lambda: self.open_dialog())
         open_b.setVisible(not embedded)       # the Data page has its own "Open other…" next to the file list
         self.top = QHBoxLayout()
         for widget, stretch in ((open_b, 0), (self.title, 0), (self.simulated, 0), (self.status, 0), (self.info, 1)):
@@ -121,6 +121,8 @@ class DataViewer(QWidget):
         self.note_problem.setObjectName("errorText")
         self.note_retry = QPushButton("Try again", clicked=self._retry_note)
         self.note_discard = QPushButton("Discard note", clicked=self.discard_note)
+        for button in (self.note_retry, self.note_discard):
+            button.setFocusPolicy(Qt.TabFocus)      # a click must not first take the focus, which saves the note
         self.note_bar = QWidget()           # not a dialog: Stop all has to stay within reach
         bar = QHBoxLayout(self.note_bar)
         bar.setContentsMargins(0, 0, 0, 0)
@@ -241,10 +243,12 @@ class DataViewer(QWidget):
             or self.pending is not None
 
     # ---- opening ---------------------------------------------------------
-    def open_dialog(self):
+    def open_dialog(self, rows=None):
+        """rows: summaries of the listed files by path text."""
         fn, _ = QFileDialog.getOpenFileName(self, "Open TDMS file", "", "TDMS files (*.tdms)")
         if fn:
-            self.open(Path(fn), dialog=True)
+            path = Path(fn)
+            self.open(path, (rows or {}).get(str(path)), dialog=True)
 
     def open(self, path: Path, row=None, dialog=False):
         """Show path. The header changes at once; the traces follow from the worker thread.
@@ -338,15 +342,20 @@ class DataViewer(QWidget):
         """Attach the note box to the chosen file. Text that is not saved yet stays with its own file."""
         if self.note.isModified() or self.note.composing:
             return
-        row = self.row or (self.view.summary if self.view else None)
-        # A listed file is in an experiment folder. Elsewhere a note would create a stray event log.
+        # The list may have met this file while its header could not be read yet.
+        listed = self.row if self.row and not self.row.error else None
+        row = listed or (self.view.summary if self.view else self.row)
         target, text, hint = None, "", NO_NOTE if row else ""
-        if self.notes and row and row.experiment and row.pipette is not None and (
-                self.row or (self.path.parent.parent / "experiment.json").is_file()):
+        if self.notes and row and row.experiment and row.pipette is not None:
             target = NoteTarget(self.path, row.experiment, row.pipette)
+            # A listed file is in an experiment folder. Elsewhere a note would create a stray event log.
+            if not listed and not report_shows_notes(
+                    target, self.notes.experiment.report_root(target.folder, target.experiment)):
+                target = None
+        if target:
             hint = "Saved with Enter or when you leave the field. The experiment report shows it."
             try:
-                text = self.row.note if self.row else self.notes.experiment.file_note(target)
+                text = listed.note if listed else self.notes.experiment.file_note(target)
             except OSError as exc:
                 log.warning("Could not read the note of %s", self.path, exc_info=True)
                 target, hint = None, f"Cannot read the notes of this file: {exc}"
@@ -416,6 +425,8 @@ class DataViewer(QWidget):
             self.note_done.emit()
 
     def _note_finished(self):
+        if self.note_failed:
+            return                          # the operator decides: try again, discard, Enter or another file
         if not (self.note.composing and self.note.hasFocus()) and self.note.isModified():
             self.save_note()
 

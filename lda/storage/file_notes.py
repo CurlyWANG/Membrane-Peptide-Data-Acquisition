@@ -6,6 +6,7 @@ from pathlib import Path
 
 from nptdms import TdmsFile
 
+from .recording_paths import pipette_number
 from .report_files import journal_dir, journal_lock, journal_paths, safe_name
 
 ACQUISITION_NOTE = "Acquisition file note"
@@ -34,11 +35,26 @@ class NoteTarget:
     experiment: str
     pipette: int
 
+    @property
+    def folder(self) -> Path:
+        """The pipette folder, which names the event log. Recordings may also be in its Data subfolder."""
+        parent = self.path.parent
+        return parent.parent if parent.name == "Data" and pipette_number(parent.parent) is not None else parent
+
+
+def report_shows_notes(target: NoteTarget, root: Path) -> bool:
+    """Whether the report of the experiment in root looks at the pipette folder of this file."""
+    try:
+        info = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
+        return target.folder.parent == root or info.get("pipette_layout") == "siblings"
+    except (OSError, ValueError, AttributeError):
+        return False
+
 
 def read_file_notes(target: NoteTarget, root=None) -> dict[str, str]:
     notes = {}
     seen = set()
-    folder = target.path.parent
+    folder = target.folder
     if root is None:
         flat_root = folder.parent / safe_name(target.experiment)
         root = flat_root if journal_dir(folder, flat_root).is_dir() else folder.parent

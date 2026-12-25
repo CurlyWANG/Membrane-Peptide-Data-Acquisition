@@ -418,6 +418,7 @@ class MainWindow(QMainWindow):
         self.page_status = QLabel(textFormat=Qt.RichText)
         self.page_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.page_stop = QPushButton("Stop all  F12", objectName="stopAll", clicked=self.stop_all)
+        self.page_stop.setFocusPolicy(Qt.TabFocus)  # taking the focus would save a note before stopping
         for widget in (self.page_status, self.page_stop):
             lay.addWidget(widget, 1 if widget is self.page_status else 0)
             widget.hide()
@@ -1080,7 +1081,7 @@ class MainWindow(QMainWindow):
         self.navigate("data")
         if not self.viewer.flush_note(self.open_viewer_dialog):
             return
-        self.viewer.open_dialog()
+        self.viewer.open_dialog(self.data_files.rows)
         self.data_files.select(self.viewer.path)
 
     # ==================================================================

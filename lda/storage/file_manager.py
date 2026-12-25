@@ -445,9 +445,9 @@ class ExperimentManager:
 
     # ---- events ----------------------------------------------------------
     def _notes_for(self, target: NoteTarget) -> dict[str, str]:
-        key = (target.path.parent, target.experiment, target.pipette)
+        key = (target.folder, target.experiment, target.pipette)
         if key not in self._file_notes:
-            self._file_notes[key] = read_file_notes(target, self.report_root(target.path.parent, target.experiment))
+            self._file_notes[key] = read_file_notes(target, self.report_root(target.folder, target.experiment))
         return self._file_notes[key]
 
     def file_note(self, target: NoteTarget) -> str:
@@ -462,7 +462,7 @@ class ExperimentManager:
         event = self.add_event(ACQUISITION_NOTE, text, recording=target.path.name,
                                extra={"experiment": target.experiment, "pipette": target.pipette,
                                       "source": "user", "note_kind": "acquisition"},
-                               folder=target.path.parent, require_saved=True)
+                               folder=target.folder, require_saved=True)
         notes[target.path.name] = text
         return event
 
