@@ -24,7 +24,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ..protocols.models import PERIODIC, Protocol
+from ..protocols.models import PERIODIC, SEGMENT_SPECS, Protocol
 from ..protocols.waveform_generator import WaveformStream, expand
 from .event_bus import EventBus
 from .models import ProtocolState
@@ -36,6 +36,27 @@ MAX_PROTOCOL_SECONDS = 24 * 3600
 
 class ProtocolError(RuntimeError):
     pass
+
+
+def _numeric_errors(protocol: Protocol) -> list[str]:
+    """Name every value that is not a finite number.
+
+    JSON accepts NaN and Infinity, so a damaged or hand-edited protocol file can contain them.
+    NaN passes every range comparison and would only fail in the output stream, which ends monitoring.
+    """
+    values = [(f"Segment {i}: {label}", segment.params.get(key))
+              for i, segment in enumerate(protocol.segments, 1)
+              for key, label, _kind, _default in SEGMENT_SPECS[segment.type]]
+    errs = []
+    for name, value in [*values, ("End value", protocol.end_value)]:
+        try:
+            finite = math.isfinite(float(value))
+        except (TypeError, ValueError):
+            errs.append(f"{name} must be a number.")
+        else:
+            if not finite:
+                errs.append(f"{name} must be a finite number.")
+    return errs
 
 
 @dataclass
@@ -106,9 +127,12 @@ class ProtocolEngine:
         if not protocol.segments:
             errs.append("The protocol has no segments.")
             return errs
+        number_errs = _numeric_errors(protocol)
+        if number_errs:
+            return errs + number_errs     # expand() and the checks below need finite numbers
         try:
             segs = expand(protocol.segments)
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             errs.append(str(exc))
             return errs
         rate = getattr(self, "rate", 0) or 1.0
