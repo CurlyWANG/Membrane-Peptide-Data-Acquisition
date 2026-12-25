@@ -93,3 +93,97 @@ def test_step_panel_counts_trials(window):
     assert step.status.text() == f"Trial 1 / {n} · {value:g} mV · done"
     step.mode.setCurrentIndex(1)
     assert step.run_b.text() == "Run All"
+
+
+# ---------------------------------------------------------------- live and last readings
+
+READINGS = ("v", "i", "g", "r", "n")
+
+
+def monitor(w, seconds=0.5):
+    """Run the simulated DAQ until the readings are filled."""
+    import time
+    w.toggle_monitoring(True)
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        QApplication.processEvents()
+        w.ws.poll()
+        w._update_ui()
+        if w.ws.acquisition.ring.end > seconds * w.ws.profile.sample_rate and w.measure.rows["i"].text() != "—":
+            return
+        time.sleep(0.01)
+    raise AssertionError("no simulated readings")
+
+
+def fail_acquisition(w, monkeypatch):
+    """Stop the simulated DAQ with a device error and deliver the event to the window."""
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a: None)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    w.ws.acquisition.backend.inject_error()
+    end = time.monotonic() + 10
+    while w.ws.monitoring and time.monotonic() < end:
+        w.ws.poll()
+        QApplication.processEvents()
+        time.sleep(0.01)
+    assert not w.ws.monitoring
+    w._update_ui()
+    settle()
+
+
+def ink(label):
+    return label.palette().color(label.foregroundRole()).name()
+
+
+def colors(w):
+    return {key: ink(row) for key, row in w.measure.rows.items()}
+
+
+def shown(w):
+    return {key: w.measure.rows[key].text() for key in READINGS}
+
+
+def test_readings_before_any_monitoring_are_not_marked_as_old(window):
+    window._update_ui()
+    assert window.measure.panel.title.text() == "Measured Values"
+    assert window.theme["muted"] not in colors(window).values()
+
+
+def test_stopped_readings_are_grey_last_values_until_monitoring_restarts(window):
+    w = window
+    monitor(w)
+    live, text = colors(w), shown(w)
+    assert w.measure.panel.title.text() == "Measured Values"
+    assert live["v"] == w.measure.vm.color.lower() and live["i"] == w.measure.cur.color.lower()
+    w.toggle_monitoring(False)
+    w._update_ui()
+    assert w.measure.panel.title.text() == "Last values"
+    assert text["i"] != "—" and shown(w)["i"] != "—"
+    stopped = colors(w)
+    assert {stopped[key] for key in READINGS} == {w.theme["muted"].lower()}
+    assert all(stopped[key] == live[key] for key in ("Motor Z", "Piezo Z")), "stage readings stay live"
+    w.toggle_monitoring(True)
+    w._update_ui()
+    assert w.measure.panel.title.text() == "Measured Values" and colors(w) == live
+
+
+def test_fault_is_named_beside_the_last_values(window, monkeypatch):
+    monitor(window)
+    title, width = window.measure.panel.title, window.measure.width()
+    fail_acquisition(window, monkeypatch)
+    assert window.measure.width() == width
+    assert title.text() == "Last values · DAQ fault"
+    assert title.sizeHint().width() <= title.width()
+    assert ink(window.measure.rows["i"]) == window.theme["muted"].lower()
+
+
+def test_new_hardware_profile_starts_without_last_values(window):
+    monitor(window)
+    window.toggle_monitoring(False)
+    window._update_ui()
+    window.measure.configure(window.ws.profile)
+    window._update_ui()
+    assert window.measure.panel.title.text() == "Measured Values"
+    assert ink(window.measure.rows["v"]) == window.measure.vm.color.lower()
+    assert ink(window.measure.rows["n"]) != window.theme["muted"].lower()

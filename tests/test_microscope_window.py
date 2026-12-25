@@ -229,6 +229,50 @@ def test_readings_fit_without_moving_neighbours(main, compact):
         assert "font-size:17px" in line.text()
 
 
+@pytest.mark.parametrize("opened_after_stop", [False, True])
+def test_large_window_marks_last_readings(main, opened_after_stop):
+    def ink(label):
+        return label.palette().color(label.foregroundRole()).name()
+
+    main.ui_timer.stop()
+    if not opened_after_stop:
+        main.open_microscope()
+    main.toggle_monitoring(True)
+    until(lambda: main._update_ui() or main.measure.rows["i"].text() != "—")
+    main.toggle_monitoring(False)
+    main._update_ui()
+    if opened_after_stop:
+        main.open_microscope()
+    view, muted = main.large_view, main.theme["muted"].lower()
+    view.resize(760, 460)
+    view.collapse(False)
+    title = view.reading_title
+    assert title.text() == "Last readings"
+    assert all(ink(view.readings[key][0]) == muted for key in "rign")
+    assert ink(view.readings["cmd"][0]) == main.theme["trace_v"].lower(), "the command is not a reading"
+    main.ws.last_error = "device removed"
+    QApplication.processEvents()
+    width = view.side.width()
+    main._update_ui()
+    view.sync()
+    for _ in range(8):
+        QApplication.processEvents()
+    assert view.side.width() == width
+    assert title.text() == "Last · DAQ fault" and title.toolTip() == "Last readings · DAQ fault"
+    assert title.sizeHint().width() <= title.width()
+    view.resize(1218, 778)
+    view.sync()
+    for _ in range(8):
+        QApplication.processEvents()
+    assert title.text() == "Last readings · DAQ fault" and title.sizeHint().width() <= title.width()
+    main.toggle_monitoring(True)
+    main._update_ui()
+    view.sync()
+    assert title.text() == "Readings"
+    assert ink(view.readings["i"][0]) == main.theme["trace_i"].lower()
+    assert ink(view.readings["g"][0]) == main.theme["text"].lower()
+
+
 def test_compact_reading_size_is_independent_of_value(main, monkeypatch):
     import re
     from unittest.mock import Mock

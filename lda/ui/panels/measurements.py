@@ -11,6 +11,7 @@ from ...analysis.resistance import apparent_conductance_ns, step_resistance
 from ..theme import icon
 from ..widgets.common import Card, ReadingLabel, fmt_si, fmt_value
 
+DAQ_ROWS = ("v", "i", "g", "r", "n")     # the stage rows below them come from SICM and stay live
 STAT_WINDOWS = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0]
 
 
@@ -26,7 +27,9 @@ class MeasurementsPanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
-        panel = Card("Measured Values", margins=(4, 3, 4, 3), spacing=2)
+        self.stale = False      # the DAQ rows show the last readings of a stopped acquisition
+        self.row_colors = {}
+        self.panel = panel = Card("Measured Values", margins=(4, 3, 4, 3), spacing=2)
         lay.addWidget(panel)
         self.mv = Card("Values", margins=(5, 2, 5, 2), spacing=2)
         self.mv.header.hide()
@@ -137,9 +140,6 @@ class MeasurementsPanel(QWidget):
         self.idx = {c.id: i for i, c in enumerate(ins)}
         self.n_in = len(ins)
         self.out_idx = {c.id: i for i, c in enumerate(outs)}
-        for key, ch in (("v", self.vm), ("i", self.cur)):
-            if ch is not None:
-                self.rows[key].setStyleSheet(f"color: {ch.color};")
         self.table.setRowCount(len(ins))
         for r, c in enumerate(ins):
             sym = {"Voltage": "V", "Current": "I"}.get(c.role, c.name)
@@ -151,6 +151,25 @@ class MeasurementsPanel(QWidget):
         self.table.setFixedHeight(28 + 26 * max(1, len(ins)))
         for v in self.rows.values():
             v.setText("—")
+        self._mark_rows()
+
+    def last_title(self, live, last):
+        """Card title for the current state; the microscope window uses it with its own words."""
+        if not self.stale:
+            return live
+        return f"{last} · DAQ fault" if self.ws.last_error else last
+
+    def _mark_rows(self):
+        """Grey the DAQ rows and rename the card while they only hold the last readings."""
+        self.stale = not self.ws.monitoring and any(self.rows[key].text() != "—" for key in DAQ_ROWS)
+        self.panel.title.setText(self.last_title("Measured Values", "Last values"))
+        channels = {"v": self.vm, "i": self.cur}
+        for key in DAQ_ROWS:
+            channel = channels.get(key)
+            color = self.theme["muted"] if self.stale else channel.color if channel else ""
+            if self.row_colors.get(key) != color:
+                self.row_colors[key] = color
+                self.rows[key].setStyleSheet(f"color: {color};" if color else "")
 
     def _set(self, key, value, unit):
         if value == "-0.00":
@@ -163,6 +182,7 @@ class MeasurementsPanel(QWidget):
         if ring is None or ring.end == 0 or not ws.monitoring:
             for value in self.raw_values:
                 value.setText("—")
+            self._mark_rows()
             return
         rate = ws.profile.sample_rate
         _, d = ring.last(max(10, int(self.avg_s * rate)))
@@ -198,3 +218,4 @@ class MeasurementsPanel(QWidget):
             x = c.to_physical(ds[r])
             for k, val in ((1, np.mean(x)), (2, np.std(x)), (3, np.ptp(x))):
                 self.table.item(r, k).setText(fmt_value(float(val), digits=4))
+        self._mark_rows()

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QGridLayout, QHBoxLayout
                                QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from .recent_photos import RecentPhotos
+from .panels.measurements import DAQ_ROWS
 from .camera_controls import Controls, Overlay, Recovery, reserved_width, tabular
 from ..analysis.decimate import minmax
 from ..hardware.cameras.folder_watch import photo_stem
@@ -48,6 +49,9 @@ def flexible(row):
     return label
 
 
+READING_COLORS = {"i": "trace_i", "cmd": "trace_v"}      # theme keys; the others use "text"
+
+
 class MicroscopeReading(QLabel):
     """Keep the value and unit together, even in a 95 px collapsed cell."""
 
@@ -60,13 +64,19 @@ class MicroscopeReading(QLabel):
         super().__init__(alignment=Qt.AlignLeft | Qt.AlignVCenter)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setTextFormat(Qt.RichText)
-        self.setStyleSheet(f"color: {color}")
+        self.color = None
+        self.set_color(color)
         tabular(self)
         self.sizes = self.NORMAL
         self.compact = False
         self.value = None
         self.display("—")
         self.setMinimumHeight(self.sizeHint().height())
+
+    def set_color(self, color):
+        if self.color != color:
+            self.color = color
+            self.setStyleSheet(f"color: {color}")
 
     @staticmethod
     def _markup(value, sizes):
@@ -376,8 +386,7 @@ class MicroscopeWindow(QWidget):
             caption = QLabel(title, objectName="caption")
             caption.setToolTip(title)
             caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            color = {"i": "trace_i", "cmd": "trace_v"}.get(key, "text")
-            line = MicroscopeReading(self.main.theme[color])
+            line = MicroscopeReading(self.main.theme[READING_COLORS.get(key, "text")])
             self.readings[key] = line, caption
             row, col = divmod(index, 2)
             grid.addWidget(caption, row * 2, col)
@@ -512,6 +521,12 @@ class MicroscopeWindow(QWidget):
             if key.endswith(" Z") and (value == "—" or w.ws.recording.stage_trace is None):
                 value = "— Not connected"
             line.display(value)
+            old = w.measure.stale and key in DAQ_ROWS
+            line.set_color(w.theme["muted" if old else READING_COLORS.get(key, "text")])
+        title = w.measure.last_title("Readings", "Last readings")
+        self.reading_title.setToolTip(title)
+        # The narrow column has no room for the full fault title beside the fold button.
+        self.reading_title.setText(title.replace("readings · ", "· ") if self.side.width() < 360 else title)
 
     def sync_controls(self):
         p, c = self.panel, self.controls
