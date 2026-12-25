@@ -111,11 +111,13 @@ class MainWindow(QMainWindow):
         device_scroll.setFrameShape(QFrame.NoFrame)
         device_scroll.setWidget(self.devices)
         self.stack.addWidget(device_scroll)
-        self.viewer = DataViewer(self.theme, embedded=True, notes=self.ws)
+        self.viewer = DataViewer(self.theme, embedded=True, notes=self.ws,
+                                 acquiring=lambda: self.ws.monitoring or not self.ws.recording.idle)
         self.data_page = QSplitter(Qt.Horizontal)
         self.data_files = DataBrowser(self.theme)
         self.data_files.file_selected.connect(self.open_in_viewer)
         self.viewer.note_done.connect(self.data_files.setFocus)
+        self.viewer.message.connect(lambda text: self.statusBar().showMessage(text, 15000))
         file_card = Card("Files")
         self.data_experiment = ComboBox()
         self.data_experiment.setAccessibleName("Browse experiment")
@@ -1319,7 +1321,9 @@ class MainWindow(QMainWindow):
             self._experiment_changed()
 
     def _folder_readers(self):
-        jobs = (self.viewer.future, self.file_catalog.future, self.file_resistance.future, self.report_future, self.psd_tab.future,
+        csv = self.viewer.csv                   # one that was not cancelled reads another folder
+        jobs = (self.viewer.future, csv.future if csv and csv.cancelled else None, self.file_catalog.future,
+                self.file_resistance.future, self.report_future, self.psd_tab.future,
                 self.export_dialog.future if self.export_dialog else None)
         return [job for job in jobs if job is not None and not job.done()]
 
@@ -1331,6 +1335,8 @@ class MainWindow(QMainWindow):
                 return False
             self._reopen_view = viewer.path.relative_to(folder)
             viewer.release()
+        if viewer.csv and any(path.is_relative_to(folder) for path in (viewer.csv.source, viewer.csv.target)):
+            viewer.cancel_export()
         self.file_resistance.cancel()
         # Never block the GUI waiting for a reader. Workstation.poll tries again.
         if self._folder_readers():
@@ -1750,6 +1756,9 @@ class MainWindow(QMainWindow):
         elif self._export_busy() and self.export_dialog.stage == "Copying":
             details = "\n".join(filter(None, [details, "Export in progress. The current Windows copy can finish "
                                                       "after LDA closes. No further batches will start."]))
+        if self.viewer.csv:
+            details = "\n".join(filter(None, [details, f"CSV export: {self.viewer.csv.target.name} "
+                                                        "(it will be cancelled, no file is written)"]))
         if self.microscope.movie is not None:
             details = "\n".join(filter(None, [details, f"Microscope video: {self.microscope.movie.path.name} "
                                                         "(it will be saved before LDA closes)"]))
@@ -1763,6 +1772,7 @@ class MainWindow(QMainWindow):
         self.microscope.set_shutting_down(True)
         if self.export_dialog:
             self.export_dialog.shutdown()
+        self.viewer.cancel_export()
         ws.shutdown()
         if ws.acquisition.worker_alive:
             self.microscope.set_shutting_down(False)

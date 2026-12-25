@@ -310,11 +310,12 @@ class RecordingFile:
             raise EOFError(f"{ref.key}: read {pos} of {ref.length} samples")
         return np.repeat(starts, 2), np.column_stack((low, high)).ravel()
 
-    def write_csv(self, fh, refs: list[ChannelRef], start: int, end: int, chunk: int = 500_000,
+    def write_csv(self, fh, refs: list[ChannelRef], start: int, end: int, chunk=500_000,
                   should_stop=None, progress=None) -> int:
         """Write time + selected channels (physical units) to an open text file. Returns rows written.
 
-        This is the only CSV formatter. The chunk size never changes the output bytes.
+        This is the only CSV formatter. The chunk size, a number or a function asked before each chunk,
+        never changes the output bytes.
         should_stop() is asked before each chunk; progress(rows, total) is called after it.
         """
         end = min([end] + [r.length for r in refs])
@@ -323,15 +324,17 @@ class RecordingFile:
         # session has run for hours; fifteen can, and never print a rounding tail such as 0.30000000000000004.
         formats = ["%.15g"] + ["%.9g"] * len(refs)
         fh.write("time_s," + ",".join(f"{r.name} ({r.unit})" for r in refs) + "\n")
-        for s in range(start, end, chunk):
+        s = start
+        while s < end:
             if should_stop and should_stop():
                 raise ExportCancelled()
-            e = min(end, s + chunk)
+            e = min(end, s + (chunk() if callable(chunk) else chunk))
             cols = [self.session_samples(s, e) / self.rate] + [self.read(r, s, e) for r in refs]
             np.savetxt(fh, np.column_stack(cols), delimiter=",", fmt=formats)
             rows += e - s
             if progress:
                 progress(rows, end - start)
+            s = e
         return rows
 
     def export_csv(self, path: Path, refs: list[ChannelRef], start: int, end: int,

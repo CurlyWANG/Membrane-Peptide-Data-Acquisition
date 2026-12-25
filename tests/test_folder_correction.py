@@ -164,6 +164,46 @@ def test_viewer_and_file_list_follow_folder(tmp_path):
         window.close()
 
 
+def test_release_folder_cancels_resistance_and_csv(tmp_path, monkeypatch):
+    """A renamed folder must have no open readers left. An export from or into another folder goes on."""
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from lda.core.workstation import Workstation
+    from lda.hardware.config import default_profile
+    from lda.storage import csv_export
+    from lda.storage.csv_export import CsvExportJob
+    from lda.storage.tdms_reader import RecordingFile
+    from lda.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    ws = Workstation(default_profile(), data_root=tmp_path / "Data", library_dir=tmp_path / "lib")
+    window = MainWindow(ws, QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    monkeypatch.setattr(csv_export, "CHUNK_ROWS", 10)
+    # Never ends by itself: every chunk waits until the export is cancelled.
+    monkeypatch.setattr(CsvExportJob, "_progress", lambda self, rows, total: self._stop.wait())
+    resistance = []
+    monkeypatch.setattr(window.file_resistance, "cancel", lambda: resistance.append(True))
+    try:
+        path = ws.experiment.claim_file("IV")
+        write_tdms(path, np.arange(100))
+        with RecordingFile(path) as rec:
+            refs = rec.channels
+        folder = path.parent
+        job = CsvExportJob(path, tmp_path / "out.csv", refs, 0, 100)
+        window.viewer.start_export(job)
+        assert window._release_folder(tmp_path / "Data" / "elsewhere") and not job.cancelled
+        assert not window._release_folder(folder) or job.future.done()
+        assert job.cancelled and len(resistance) == 2
+        deadline = time.monotonic() + 5
+        while not window._release_folder(folder) and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+        assert job.future.done() and not list(tmp_path.glob("out.csv*"))
+        path.parent.rename(folder.with_name("renamed"))
+    finally:
+        window.close()
+
+
 def test_destination_collision_keeps_both_directories(tmp_path):
     em = ExperimentManager(tmp_path)
     old = em.claim_file("IV").parent

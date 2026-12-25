@@ -5,7 +5,7 @@ import json
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -13,11 +13,12 @@ from pathlib import Path
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
+                               QProgressBar, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from ...storage.csv_export import CsvExportJob
 from ...storage.file_notes import NoteTarget
-from ...storage.tdms_reader import RecordingFile
+from ...storage.tdms_reader import ExportCancelled
 from ...storage.trace_overview import ReadCancelled
 from ..panels.data_browser import fault_text, recording_title, short_duration
 from ..panels.recording_files import with_note_event
@@ -30,6 +31,7 @@ log = logging.getLogger(__name__)
 OPEN_DELAY_MS = 120         # holding an arrow key opens only the file it stops at
 RANGE_DELAY_MS = 80
 POLL_MS = 20
+EXPORT_STOP_S = 5           # closing waits this long for the export to delete its temporary file
 PROGRESS_AFTER_S = .3       # shorter reads show no progress text
 MIN_BINS = 1500
 NARROW = 900                # below this width the I–V plot and Details go under the traces
@@ -62,9 +64,11 @@ def _amount(value, unit):
 
 class DataViewer(QWidget):
     note_done = Signal()            # saved with Enter, or given up: the arrow keys go back to the file list
+    message = Signal(str)           # for the status bar
 
-    def __init__(self, theme, parent=None, embedded=False, notes=None):
-        """notes: Workstation, whose event log keeps the file notes. Without it the note box stays disabled."""
+    def __init__(self, theme, parent=None, embedded=False, notes=None, acquiring=lambda: False):
+        """notes: Workstation, whose event log keeps the file notes. Without it the note box stays disabled.
+        acquiring: whether data is being acquired; a CSV export then leaves time for it."""
         super().__init__(parent, Qt.Widget if embedded else Qt.Window)
         self.setWindowTitle("Data viewer")
         self.resize(1200, 760)
@@ -87,6 +91,10 @@ class DataViewer(QWidget):
         self.future = None
         self.job = None
         self.pending = None
+        self.acquiring = acquiring
+        self.csv: CsvExportJob | None = None    # goes on when another file or page is opened
+        self.csv_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="CSV-export")
+        self.csv_poll = QTimer(self, interval=100, timeout=self._follow_export)
         self.poll = QTimer(self, interval=POLL_MS, timeout=self._finish_read)
         self._open_timer = QTimer(self, singleShot=True, interval=OPEN_DELAY_MS, timeout=self._load)
         self._range_timer = QTimer(self, singleShot=True, interval=RANGE_DELAY_MS, timeout=self._read_curves)
@@ -146,6 +154,26 @@ class DataViewer(QWidget):
             if button is not self.measured:
                 button.setObjectName("bar")
             self.tools.addWidget(button)
+        self.export_text = label("", "")
+        self.export_progress = QProgressBar(textVisible=False)
+        self.export_progress.setFixedSize(80, 6)
+        self.export_cancel = QToolButton(text="Cancel", objectName="bar", clicked=lambda: self.cancel_export())
+        self.export_cancel.setFocusPolicy(Qt.TabFocus)
+        self.export_running = QWidget()         # takes the place of the Export button
+        running = QHBoxLayout(self.export_running)
+        running.setContentsMargins(0, 0, 0, 0)
+        for widget in (self.export_text, self.export_progress, self.export_cancel):
+            running.addWidget(widget)
+        self.export_running.hide()
+        self.tools.addWidget(self.export_running)
+        self.export_problem = ElidedLabel("")
+        self.export_problem.setObjectName("errorText")
+        self.export_bar = QWidget()
+        problem = QHBoxLayout(self.export_bar)
+        problem.setContentsMargins(0, 0, 0, 0)
+        problem.addWidget(self.export_problem, 1)
+        problem.addWidget(QPushButton("Close", clicked=self.export_bar.hide))
+        self.export_bar.hide()
 
         self.charts = TracePlots(theme)
         self.charts.range_changed.connect(self._range_changed)
@@ -187,6 +215,7 @@ class DataViewer(QWidget):
         lay.addLayout(self.note_row)
         lay.addLayout(self.tools)
         lay.addWidget(self.note_bar)
+        lay.addWidget(self.export_bar)
         lay.addWidget(self.split, 1)
         self._show_header()
 
@@ -694,19 +723,65 @@ class DataViewer(QWidget):
 
     # ---- export ----------------------------------------------------------
     def _export(self, visible):
-        if not self.plots:
+        if not self.plots or self.csv:
             return
-        refs = [ref for _, ref, _ in self.plots]
+        path, refs = self.path, [ref for _, ref, _ in self.plots]
         rate = refs[0].rate
         start, end = 0, max(ref.length for ref in refs)
         if visible:
             x0, x1 = self.charts.visible()
             start, end = max(0, int(x0 * rate)), min(end, int(x1 * rate))
-        fn, _ = QFileDialog.getSaveFileName(self, "Export CSV", str(self.path.with_suffix(".csv")), "CSV (*.csv)")
+        fn, _ = QFileDialog.getSaveFileName(self, "Export CSV", str(path.with_suffix(".csv")), "CSV (*.csv)")
         if fn:
-            with RecordingFile(self.path) as rec:
-                n = rec.export_csv(Path(fn), refs, start, end)
-            QMessageBox.information(self, "Export", f"Wrote {n:,} rows to {Path(fn).name}.")
+            self.start_export(CsvExportJob(path, fn, refs, start, end, self.acquiring))
+
+    def start_export(self, job):
+        """Run one export in the background. A second one has to wait until this one is finished."""
+        if self.csv:
+            return
+        self.csv = job
+        job.future = self.csv_worker.submit(job.run)
+        self.export_bar.hide()
+        self.export_b.hide()
+        self.export_text.setToolTip(f"{job.source}\n→ {job.target}")
+        self._follow_export()
+        self.export_running.show()
+        self.csv_poll.start()
+
+    def cancel_export(self):
+        if self.csv:
+            self.csv.cancel()
+            self._follow_export()
+
+    def _follow_export(self):
+        job = self.csv
+        if job is None:
+            return
+        if not job.future.done():
+            number = job.source.stem.split("-", 1)[0]
+            name = number if number.isdecimal() else self.fontMetrics().elidedText(job.source.stem, Qt.ElideRight, 90)
+            self.export_text.setText("Cancelling…" if job.cancelled else f"Exporting {name}… {job.fraction:.0%}")
+            self.export_progress.setValue(int(100 * job.fraction))
+            self.export_cancel.setEnabled(not job.cancelled)
+            return
+        self.csv = None
+        self.csv_poll.stop()
+        self.export_running.hide()
+        self.export_b.show()
+        try:
+            rows = job.future.result()
+        except ExportCancelled:
+            self.message.emit(f"CSV export cancelled. {job.target.name} was not written.")
+        except Exception as exc:                # a damaged recording can fail in many ways inside nptdms
+            log.exception("Could not export %s", job.source)
+            reason = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+            text = f"CSV export failed · {job.target.name}: {reason}"
+            self.export_problem.setText(text)
+            self.export_problem.setToolTip(text)
+            self.export_bar.show()
+            self.message.emit(text)
+        else:
+            self.message.emit(f"Wrote {rows:,} rows to {job.target}")
 
     # ---- window ----------------------------------------------------------
     def resizeEvent(self, event):
@@ -726,6 +801,12 @@ class DataViewer(QWidget):
         self._cancel()
         self.poll.stop()
         self.worker.shutdown(wait=False, cancel_futures=True)
+        self.csv_poll.stop()
+        if self.csv:
+            self.csv.cancel()
+            wait([self.csv.future], timeout=EXPORT_STOP_S)
+            self.csv = None
+        self.csv_worker.shutdown(wait=False, cancel_futures=True)
         self.path = self.view = None
         self.charts.release()
         super().closeEvent(e)
