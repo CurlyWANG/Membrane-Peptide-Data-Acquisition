@@ -265,6 +265,7 @@ class ProtocolEngine:
             run.start_sample, run.end_sample = prog.start_sample, prog.end_sample
         if run.session is not None:
             pre, post = int(self.pre_record_s * self.rate), int(self.post_record_s * self.rate)
+            # False means the recorder already closed this session (stop or fault); nothing to begin.
             self.recording.begin(run.session, max(0, prog.start_sample - pre), prog.end_sample + post)
         self.recording.add_marker(prog.start_sample, "protocol_start", run.protocol.name, {"run_id": run.run_id})
 

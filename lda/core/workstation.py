@@ -33,7 +33,7 @@ from .event_bus import EventBus
 from .models import ProtocolState
 from .output import OutputEngine, OutputError
 from .protocol_engine import ProtocolEngine, ProtocolError
-from .recording import RecordingEngine, RecordingSeries
+from .recording import NO_SAMPLES, RecordingEngine, RecordingSeries
 
 log = logging.getLogger(__name__)
 STOP_PENDING = "DAQ cleanup is still pending. Output is unconfirmed. Restart is blocked until cleanup finishes."
@@ -381,7 +381,8 @@ class Workstation:
                                        lambda: naming.claim_file(trial, save_metadata=False))
             start = self.acquisition.next_index
             end = start + length * opts.repeat_count
-        self.recording.begin(s, start, end)
+        if not self.recording.begin(s, start, end):
+            raise WorkstationError(f"{path.name} was closed before it received a sample.")
         if mode == "repeated":
             if self._repeat is None:
                 self._repeat = {"remaining": max(0, opts.repeat_count - 1), "session": s, "due": None,
@@ -492,13 +493,17 @@ class Workstation:
         self.last_error = msg
         self._sweep_auto = None
         self._repeat = None
-        self.output.fault()
-        self.protocols.fail(msg, payload["sample"])
-        self.fault_session = self.recording.active
-        self.recording.force_finish("hardware error")
-        self.monitoring = False
-        self._deferred.append(("event", "Hardware error", msg, payload.get("sample")))
-        self.bus.publish("monitoring", False)
+        try:
+            self.output.fault()
+            self.protocols.fail(msg, payload["sample"])
+        finally:
+            # The bus only logs an exception raised above. The recording must be closed anyway,
+            # or it would continue with the samples of the next run.
+            self.fault_session = self.recording.active
+            self.recording.force_finish("hardware error")
+            self.monitoring = False
+            self._deferred.append(("event", "Hardware error", msg, payload.get("sample")))
+            self.bus.publish("monitoring", False)
 
     def _on_recording_error(self, _topic, payload) -> None:
         s = payload.get("session")
@@ -654,6 +659,8 @@ class Workstation:
                 except (sqlite3.Error, OSError) as exc:
                     self.last_error = f"Could not index {s.name}: {exc}"
                     log.exception(self.last_error)
+                if NO_SAMPLES in s.issues:
+                    self.add_event("Recording problem", f"{s.name}: {NO_SAMPLES}", internal=True)
                 self.bus.publish("ui.recording_finished", s)
                 rep = self._repeat
                 if rep and rep.get("session") is s:
