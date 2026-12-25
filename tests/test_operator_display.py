@@ -412,3 +412,111 @@ def test_page_status_names_a_fault_and_escapes_the_file_name(window, fault_boxes
     assert plain(w.page_status).endswith("Next file 0000-<b>x</b>-000")
     assert w.theme["rec"] in w.page_status.text()
     assert w.page_stop.geometry() == stop
+
+
+# ---------------------------------------------------------------- Manual Bias
+
+def wait_output(w, value):
+    import time
+    end = time.monotonic() + 10
+    while w.ws.output_value("ao_cmd") != value and time.monotonic() < end:
+        QApplication.processEvents()
+        w.ws.poll()
+        time.sleep(0.005)
+    w._update_ui()
+
+
+@pytest.fixture
+def bias(window):
+    window.navigate("exp")
+    monitor(window)
+    window.arm_b.click()
+    window._update_ui()
+    return window.quick.by_key["bias"]
+
+
+def test_changed_target_is_marked_until_it_is_applied(window, bias):
+    hold = window.ws.output.hold_value
+    assert not bias.target.property("pending") and bias.output_now.text() == "Output now 0.0 mV"
+    bias.target.setValue(50)
+    window._update_ui()
+    assert bias.target.property("pending") and hold(bias.channel_id) == 0
+    assert bias.output_now.text() == "Output now 0.0 mV"
+    assert ink_of_field(bias.target) == window.theme["armed"].lower()
+    assert bias.target.toolTip().startswith("Not applied. Press Apply or Enter.\nLimits ")
+    bias.apply_b.click()
+    wait_output(window, 50)
+    assert not bias.target.property("pending") and bias.output_now.text() == "Output now 50.0 mV"
+    assert ink_of_field(bias.target) != window.theme["armed"].lower()
+    assert bias.target.toolTip().startswith("Limits ")
+
+
+def ink_of_field(field):
+    field.ensurePolished()
+    return field.lineEdit().palette().color(field.lineEdit().foregroundRole()).name()
+
+
+def test_preset_marks_the_target_without_changing_the_output(window, bias):
+    from PySide6.QtWidgets import QToolButton
+    chip = next(b for b in bias.findChildren(QToolButton) if b.text() == "20")
+    chip.click()
+    assert bias.target.value() == 20 and bias.target.property("pending")
+    assert window.ws.output.hold_value(bias.channel_id) == 0
+
+
+def test_stop_all_leaves_an_unapplied_target(window, bias):
+    bias.set_output(50)
+    wait_output(window, 50)
+    window.stop_all()
+    wait_output(window, 0)
+    assert bias.target.value() == 50 and bias.target.property("pending")
+    assert bias.output_now.text() == "Output now 0.0 mV"
+
+
+def test_step_starts_from_the_real_output_and_says_so(window, bias):
+    bias.set_output(50)
+    wait_output(window, 50)
+    bias.step.setValue(10)
+    bias.target.setValue(100)
+    window._update_ui()
+    assert bias.inc.toolTip() == "+ Step: 50.0 → 60.0 mV" and bias.dec.toolTip() == "− Step: 50.0 → 40.0 mV"
+    bias.inc.click()
+    assert bias.target.value() == 60 and window.ws.output.hold_value(bias.channel_id) == 60
+    assert not bias.target.property("pending")
+    bias.step.setValue(5000)
+    assert bias.inc.toolTip() == "+ Step: 60.0 → 5060.0 mV (outside limits)"
+
+
+def test_disarmed_target_is_marked_too(window):
+    panel = window.quick.by_key["bias"]
+    panel.target.setValue(20)
+    window._update_ui()
+    assert panel.target.property("pending") and not panel.apply_b.isEnabled()
+    panel.target.setValue(0)
+    assert not panel.target.property("pending")
+
+
+def test_limits_are_in_the_tooltip_and_apply_stays_in_place(window, bias):
+    from PySide6.QtWidgets import QLabel
+    assert "Limits" in bias.target.toolTip() and "Limits" in bias.output_now.toolTip()
+    assert not [x.text() for x in bias.findChildren(QLabel) if "Limits" in x.text()]
+    settle()
+    apply_b = bias.apply_b
+    before = apply_b.geometry()
+    assert apply_b.width() >= apply_b.sizeHint().width()
+    for value in (-1000, 0, 1000):
+        bias.set_output(value)
+        wait_output(window, value)
+        settle()
+        assert bias.output_now.text() == f"Output now {value:.1f} mV"
+        assert apply_b.geometry() == before
+        assert bias.output_now.sizeHint().width() <= bias.output_now.width()
+
+
+def test_unapplied_target_does_not_move_the_panel(window, bias):
+    settle()
+    before = [x.geometry() for x in (bias, bias.target, bias.step, bias.apply_b, bias.dec, bias.inc)]
+    bias.target.setValue(50)
+    window._update_ui()
+    settle()
+    assert [x.geometry() for x in (bias, bias.target, bias.step, bias.apply_b, bias.dec, bias.inc)] == before

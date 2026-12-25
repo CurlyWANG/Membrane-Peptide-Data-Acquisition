@@ -206,18 +206,18 @@ class ReadingLabel(QLabel):
 
 class OutputValueLabel(QLabel):
     """Reserve a numeric readout's configured range, including proportional digits."""
-    def set_range(self, low, high, unit):
-        self._range = (low, high, unit)
+    def set_range(self, low, high, unit, prefix=""):
+        self._range = (low, high, unit, prefix)
         self.updateGeometry()
 
     def sizeHint(self):
         size = super().sizeHint()
         if not hasattr(self, "_range"):
             return size
-        low, high, unit = self._range
+        low, high, unit, prefix = self._range
         fm = self.fontMetrics()
         widest = max("0123456789", key=fm.horizontalAdvance)
-        labels = [f"{value:.1f} {unit}" for value in (low, high, 0)]
+        labels = [f"{prefix}{value:.1f} {unit}" for value in (low, high, 0)]
         labels = ["".join(widest if c.isdigit() else c for c in text) for text in labels]
         def extent(text):
             return fm.boundingRect(QRect(0, 0, 100000, 100000), Qt.TextExpandTabs, text).width()

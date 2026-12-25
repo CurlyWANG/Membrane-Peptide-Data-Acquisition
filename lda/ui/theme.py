@@ -217,6 +217,7 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QDateTimeEdit {{
     border: 1px solid {c['border_strong']}; border-radius: 4px; padding: 2px 6px; background: {c['surface']};
     color: {c['text']}; selection-background-color: {c['accent']}; selection-color: {c['on_accent']}; min-height: 20px; }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {c['accent']}; }}
+QDoubleSpinBox[pending="true"] {{ color: {c['armed']}; border-color: {c['armed']}; background: {c['armed_soft']}; }}
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{ color: {c['faint']}; background: {c['surface_alt']}; }}
 QLineEdit[readOnly="true"] {{ background: {c['surface_alt']}; }}
 QAbstractSpinBox {{ padding-right: 6px; }}

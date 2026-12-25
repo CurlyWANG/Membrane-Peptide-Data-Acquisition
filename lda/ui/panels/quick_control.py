@@ -19,7 +19,7 @@ from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, cycling, function_wave, iv_sweep
 from ...protocols.waveform_generator import render_segment, segment_samples
 from ..theme import icon, shape_icon
-from ..widgets.common import Card, ComboBox, StateButton, file_label, ispin, mini_plot, spin
+from ..widgets.common import Card, ComboBox, OutputValueLabel, StateButton, file_label, ispin, mini_plot, spin
 from ..widgets.cycle_levels import CycleLevelsEditor, CycleLevelsTable, follow_library
 
 
@@ -316,6 +316,7 @@ class ManualBiasPanel(QuickPanel):
         self.target = spin(0.0, decimals=1, width=66)
         self.target.setAccessibleName("Command voltage")
         self.target.lineEdit().returnPressed.connect(self.apply)
+        self.target.valueChanged.connect(self._mark_target)
         self.dec, self.inc = QPushButton("− Step"), QPushButton("+ Step")
         self.apply_b = QPushButton("Apply", objectName="primary")
         self.dec.clicked.connect(lambda: self.nudge(-1))
@@ -325,6 +326,7 @@ class ManualBiasPanel(QuickPanel):
         self.grid.addWidget(self.dec, 0, 0)
         self.grid.addWidget(self.inc, 0, 3)
         self.step = self.row(1, "Step size", spin(50.0, lo=0, decimals=1, width=66), "@")
+        self.step.valueChanged.connect(self._step_tips)
         self.ret = self.row(2, "Return to", spin(0.0, decimals=1, width=66), "@")
         self.ret_b = QPushButton("Return")
         self.ret.valueChanged.connect(self._ret_label)
@@ -342,8 +344,8 @@ class ManualBiasPanel(QuickPanel):
         self.set_history_window(60)
         self.plot.setToolTip("Command at each display refresh, in channel units")
         footer = QHBoxLayout()
-        self.limits = QLabel(objectName="muted")
-        footer.addWidget(self.limits, 1)
+        self.output_now = OutputValueLabel(objectName="muted")
+        footer.addWidget(self.output_now, 1)
         footer.addWidget(self.apply_b)
         self.body.addLayout(footer)
         self.body.addWidget(self.msg)
@@ -386,10 +388,44 @@ class ManualBiasPanel(QuickPanel):
     def changed(self):
         c = self.ws.profile.channel(self.channel_id)
         if c:
-            self.limits.setText(f"Limits {c.out_min:g} … {c.out_max:g} {c.unit}")
-            self.setToolTip(f"Limits {c.out_min:g} … {c.out_max:g} {c.unit}. Changes reach the output within "
-                            f"{self.ws.profile.ao_lead_ms:g} ms.")
+            self.output_now.set_range(c.out_min, c.out_max, c.unit, "Output now ")
+            self.output_now.setToolTip(self._limits())
+            self.setToolTip(f"{self._limits()}. Changes reach the output within {self.ws.profile.ao_lead_ms:g} ms.")
+            self._show_output()
         self._ret_label(self.ret.value())
+
+    def _limits(self):
+        c = self.ws.profile.channel(self.channel_id)
+        return f"Limits {c.out_min:g} … {c.out_max:g} {c.unit}"
+
+    def _show_output(self):
+        value = self.ws.output_value(self.channel_id)
+        if value is None:
+            value = self.ws.output.hold_value(self.channel_id)
+        self.output_now.setText(f"Output now {value:.1f} {self.unit}")
+        self._mark_target()
+        self._step_tips()
+
+    def _mark_target(self):
+        """Amber until the target is the applied command, to the one decimal that is shown."""
+        if not self.ws.profile.channel(self.channel_id):
+            return
+        pending = abs(self.target.value() - self.ws.output.hold_value(self.channel_id)) >= 0.05
+        self.target.setToolTip(("Not applied. Press Apply or Enter.\n" if pending else "") + self._limits())
+        if bool(self.target.property("pending")) != pending:
+            self.target.setProperty("pending", pending)
+            self.target.style().unpolish(self.target)
+            self.target.style().polish(self.target)
+
+    def _step_tips(self):
+        c = self.ws.profile.channel(self.channel_id)
+        if not c:
+            return
+        start = self.ws.output.hold_value(self.channel_id)
+        for button, sign, name in ((self.dec, -1, "− Step"), (self.inc, 1, "+ Step")):
+            end = start + sign * self.step.value()
+            outside = "" if c.out_min <= end <= c.out_max else " (outside limits)"
+            button.setToolTip(f"{name}: {start:.1f} → {end:.1f} {c.unit}{outside}")
 
     def set_output(self, v) -> None:
         try:
@@ -419,6 +455,7 @@ class ManualBiasPanel(QuickPanel):
             while self.samples and self.samples[0][0] < now - self.max_history_seconds:
                 self.samples.popleft()
             self._draw_history()
+        self._show_output()
         busy = active and self.ws.protocols.run.protocol.output_channel == self.channel_id
         for w in (self.dec, self.apply_b, self.inc, self.ret_b):
             w.setEnabled(armed and not busy)
