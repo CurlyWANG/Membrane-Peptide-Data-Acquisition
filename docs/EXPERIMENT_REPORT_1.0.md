@@ -6,7 +6,7 @@
 
 ## 一、导出与目录
 
-在 LDA 的 **Data** 页选择实验，点击 **Export experiment report**。导出在后台完成，成功后用系统默认浏览器打开。无论当时工作台选中了哪个 Pipette，按钮都使用 Data 页选中的实验。默认文件名为完整实验名加空格和 `Report.html`，例如 `Nanolipid Tube-016 Report.html`。Data 页同时更新同目录的独立兼容入口 `experiment.html`，两个入口的 HTML 内容相同。已有书签或批注可继续使用原路径。Windows 文件名禁用字符沿用 LDA 的下划线替换规则。
+在 LDA 的 **Data** 页选择实验，点击 **Report**（悬停显示全名）。导出在后台完成，成功后用系统默认浏览器打开。无论当时工作台选中了哪个 Pipette，按钮都使用 Data 页选中的实验。默认文件名为完整实验名加空格和 `Report.html`，例如 `Nanolipid Tube-016 Report.html`。Data 页同时更新同目录的独立兼容入口 `experiment.html`，两个入口的 HTML 内容相同。已有书签或批注可继续使用原路径。Windows 文件名禁用字符沿用 LDA 的下划线替换规则。
 
 ```text
 本次实验/
