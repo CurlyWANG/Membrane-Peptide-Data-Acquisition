@@ -153,7 +153,7 @@ def test_larger_font_recomputes_reserved_width(window):
     for button, labels in [(w.monitor_b, ['Monitor', 'Monitoring']),
                            (w.arm_b, ['Arm', 'Armed']),
                            (w.record_b, ['Record', 'Recording']),
-                           (w.quick.step.run_b, ['Run All', 'Run Current'])]:
+                           (w.quick.step.run_b, ['Run All', 'Run Trial'])]:
         button.setText(labels[0])
         settle(app)
         original = button.sizeHint().width()

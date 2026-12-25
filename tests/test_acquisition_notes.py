@@ -55,7 +55,7 @@ def test_edit_during_rollover_and_review_specific_file(tmp_path, monkeypatch):
         until(lambda: tab.files.rowCount() == 2)
         headers = [tab.files.horizontalHeaderItem(i).text() for i in range(tab.files.columnCount())]
         assert headers == ["File", "Note", "Type", "Duration", "Size", "Time"]
-        row = next(i for i in range(2) if tab.files.item(i, 0).text() == first.path.name)
+        row = next(i for i in range(2) if tab.files.item(i, 0).text() == first.path.stem)
         assert tab.files.item(row, 1).text() == "第一卷 <观察>"
         tab.files.selectRow(row)
         monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("复核 <现场>", True))

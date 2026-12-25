@@ -44,7 +44,7 @@ from .panels.quick_control import QuickControl
 from .panels.session_bar import SessionBar
 from .panels.tabs import BuilderTab, LibraryTab, MetadataTab, RecordingTab
 from .theme import Theme, icon
-from .widgets.common import Card, ComboBox, ControlTile, FileListDelegate, OutputValueLabel, StateButton, caption, fmt_bytes, fmt_duration, vsep
+from .widgets.common import Card, ComboBox, ControlTile, FileListDelegate, OutputValueLabel, StateButton, caption, file_label, fmt_bytes, fmt_duration, vsep
 from .widgets.plot_area import ABBR, PlotArea, release_plot_menus
 
 log = logging.getLogger(__name__)
@@ -994,7 +994,7 @@ class MainWindow(QMainWindow):
                 detail = " · ".join(str(value) for value in (row.trial, row.label,
                                     fmt_duration(row.duration) if row.duration is not None else "",
                                     f"{row.size/1e6:.1f} MB", row.clock) if value)
-                item = QListWidgetItem(f"{row.path.name}\n{detail}")
+                item = QListWidgetItem(f"{file_label(row.path.name)}\n{detail}")
                 item.setData(Qt.UserRole, str(row.path))
                 item.setToolTip(str(row.path))
                 self.data_files.addItem(item)
@@ -1004,6 +1004,7 @@ class MainWindow(QMainWindow):
 
     def _filter_data_files(self, text):
         header, matches = None, 0
+        text = file_label(text)      # a pasted full file name still finds its row
         for row in range(self.data_files.count()):
             item = self.data_files.item(row)
             if not item.data(Qt.UserRole):
@@ -1599,7 +1600,7 @@ class MainWindow(QMainWindow):
         self.quick.update_state()
         self.builder.update_state(armed and mon, active)
         self.recording_tab.update_state()
-        name = rec.name if rec else self.recording_tab._next_name
+        name = file_label(rec.name if rec else self.recording_tab._next_name)
         self._fit_record_width()
         self.record_b.setText(self.record_b.fontMetrics().elidedText(name, Qt.ElideMiddle, self.record_b.minimumWidth() - 48))
         self.record_b.setToolTip(name)

@@ -18,7 +18,7 @@ from ...protocols.waveform_generator import preview, total_samples
 from ...storage.metadata import GROUP_LABELS, METADATA_SCHEMA
 from ...storage.file_notes import NoteTarget
 from ..theme import icon
-from ..widgets.common import Card, ComboBox, StateButton, fmt_duration, ispin, label, spin
+from ..widgets.common import Card, ComboBox, StateButton, file_label, fmt_duration, ispin, label, spin
 
 
 def _form():
@@ -616,7 +616,7 @@ class RecordingTab(QWidget):
             QMessageBox.warning(self, "Cannot read acquisition note", str(exc))
             return
         while True:
-            draft, accepted = QInputDialog.getText(self, "Acquisition file note", target.path.name, text=draft)
+            draft, accepted = QInputDialog.getText(self, "Acquisition file note", file_label(target.path.name), text=draft)
             if not accepted:
                 return
             try:
@@ -673,7 +673,7 @@ class RecordingTab(QWidget):
                 continue
             row, target, note, recording = entry
             duration = "Recording…" if recording else fmt_duration(row.duration)
-            values = (path.name, note, str(row.trial), duration, f"{row.size/1e6:.1f} MB", row.clock)
+            values = (file_label(path.name), note, str(row.trial), duration, f"{row.size/1e6:.1f} MB", row.clock)
             for j, value in enumerate(values):
                 if path not in old:
                     item = QTableWidgetItem(value)
@@ -732,7 +732,7 @@ class RecordingTab(QWidget):
             if rec.series and rec.start_sample is not None:
                 index = rec.series.writer_index
                 progress = f"File {index + 1} of {rec.series.count} · "
-            self.status.setText(f"{progress}Recording {rec.name}\nOwner: {rec.owner}   Mode: {rec.mode}\n"
+            self.status.setText(f"{progress}Recording {file_label(rec.name)}\nOwner: {rec.owner}   Mode: {rec.mode}\n"
                                 f"Duration {fmt_duration(rec.duration())}   {rec.queued_samples:,} samples\n"
                                 f"Started {datetime.fromtimestamp(rec.created):%H:%M:%S}   Dropped {self.ws.recording.dropped_samples:,}\n"
                                 f"Data integrity: {rec.integrity}")
@@ -741,8 +741,8 @@ class RecordingTab(QWidget):
             if key != self._preview_key:
                 self._next_name = self.ws.next_file_name()
                 self._preview_key = key
-            previous = f"Last file: {last.name} ({last.status}, {last.integrity})\n" if last else ""
-            self.status.setText(f"Not recording.\n{previous}Next file: {self._next_name}")
+            previous = f"Last file: {file_label(last.name)} ({last.status}, {last.integrity})\n" if last else ""
+            self.status.setText(f"Not recording.\n{previous}Next file: {file_label(self._next_name)}")
 
 
 # ===========================================================================

@@ -12,7 +12,7 @@
 
 1. **核对采集设备。** 停止 Monitoring，打开 **Devices → Hardware profile and channels…**。在 Device 核对实际设备和采样率（本实验室常用 50 kS/s），在 Inputs 核对 AI0、AI1 的接线、量程、终端方式和 Record 勾选项，在 Outputs 核对 AO0 的单位、允许范围及 Safe value。Amplifier 页的外部命令档位、读回增益、α、β 应与仪器一致。点击 **Check → Apply**。首次接线或更换档位后，用模型电路复核。[换算示例与验收](HARDWARE_VALIDATION.md)
 2. **设置归档位置。** 在 **Experiment** 选实验名和 Pipette 编号，在下方 **Metadata** 填 Program、溶液、脂质及适用的肽条件，点 **Save metadata**。更换 Pipette 时更新编号和条件。若沿用同一支 Pipette 改换 Cell，则在 **Microscope** 更改 Cell。Cell 和 Pipette 分别标识膜位置与电极。
-3. **核对下一份文件。** 选择 **Trial type**，在 **Label** 填简短条件，如 `bare`。默认命名、第一支 Pipette 的首次 IV 可见 `0000-IV bare-000.tdms`，模拟文件会带 `-SIM`。前四位是该 Pipette 的文件顺序，末三位是该试验类型的编号。采集条 **Next file** 可悬停看全名，Quick Control 也显示该面板将使用的名字。若两处试验类型不同，检查面板齿轮中的 **Save recordings as**。
+3. **核对下一份文件。** 选择 **Trial type**，在 **Label** 填简短条件，如 `bare`。默认命名、第一支 Pipette 的首次 IV 可见 `0000-IV bare-000`，模拟文件会带 `-SIM`。界面不显示扩展名，磁盘上的文件仍是 `.tdms`。前四位是该 Pipette 的文件顺序，末三位是该试验类型的编号。采集条 **Next file** 可悬停看全名，Quick Control 也显示该面板将使用的名字。若两处试验类型不同，检查面板齿轮中的 **Save recordings as**。
 4. **开始看输入。** 到 **Experiment** 点 **Monitor**（F5）。先看状态栏的设备、采样率和 Dropped，再看 Live 波形及 Measured Values。此时可在输出未 Arm 的状态下用 F9 录一段基线。
 
 <a id="routine-run"></a>
@@ -22,7 +22,7 @@
 第一次可在 Simulation 用独立实验名走一遍。以下 I–V 示例用 −50 至 +50 mV、单程 1 s 演示如何核对结果。真实样本使用本次实验已选定的协议。
 
 1. **决定文件从哪里开始。** 想把协议前后的基线与协议一起保存在同一份 TDMS，就在 **Recording** 选 **Continuous (until stopped)**，按 F9 开始手动录制。只想为这次协议单独建文件，就保持 **Next file** 状态，勾选协议面板的 **Save**。Recording 中设定的 pre/post-record 会扩展协议文件的首尾。
-2. **预览再运行。** 在 **Quick Control → I–V Sweep** 选择 AO 通道，填 Start、End，选择 Duration 或 Rate，核对方向、Hold start、Return 和预览。**Arm** 后点这张卡上的 **Run + Save**。若用 **EP Step / Sweep**，先辨认 Shape：Pulse 或 Ramp 在手动模式下用 **Run Current** 执行当前一级，Step 的 **Run Steps** 执行整段连续阶梯。核对起止值、Increment、每级 Duration 和返回值。顶部 **Run Protocol** 主按钮执行 Protocol Builder 中的内容，下拉菜单点击协议名会直接运行已保存的版本。
+2. **预览再运行。** 在 **Quick Control → I–V Sweep** 选择 AO 通道，填 Start、End，选择 Duration 或 Rate，核对方向、Hold start、Return 和预览。**Arm** 后点这张卡上的 **Run + Save**。若用 **EP Step / Sweep**，先辨认 Shape：Pulse 或 Ramp 在手动模式下用 **Run Trial** 执行当前一级，Step 的 **Run Steps** 执行整段连续阶梯。核对起止值、Increment、每级 Duration 和返回值。顶部 **Run Protocol** 主按钮执行 Protocol Builder 中的内容，下拉菜单点击协议名会直接运行已保存的版本。
 3. **确认发生了什么。** 运行时看顶部协议进度、录制文件名和 Live 图。协议结束后，Event Log 应出现 **Protocol completed**，中止则查 **Protocol aborted**。协议自建文件在录制区间结束后关闭；手动连续录制会继续，可再观察基线，然后按 F9 收尾。
 4. **写现场备注。** 在采集条 **Note** 上方确认文件号，再输入观察并回车或移开焦点。录制中对应当前文件，录完后可指向本实验最后一份文件，即使已切换 Pipette 也要看清目标。要改指定的旧文件，在 **Recording** 列表双击其 Note 单元格。Label 决定文件名中的文字，Note 可以后补、修订或清空。
 5. **核对原始记录。** 在 **Data** 左侧选该实验、Pipette 和文件，按下表检查。再做下一次录制前，确认 **Next file** 的编号与条件。如果要结束本次输出并继续观察，使用 F12。

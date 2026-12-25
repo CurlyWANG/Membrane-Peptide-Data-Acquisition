@@ -285,6 +285,11 @@ def fmt_bytes(n) -> str:
         n /= 1024
 
 
+def file_label(name: str) -> str:
+    """Recording name as shown on screen, without the .tdms every recording has."""
+    return name[:-5] if name.lower().endswith(".tdms") else name
+
+
 class ComboBox(QComboBox):
     """The wheel never changes the choice, focused or not; the page under it scrolls instead.
 

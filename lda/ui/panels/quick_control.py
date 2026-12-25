@@ -19,7 +19,7 @@ from ...core.workstation import WorkstationError
 from ...protocols.models import END_BEHAVIORS, SEGMENT_LABELS, cycling, function_wave, iv_sweep
 from ...protocols.waveform_generator import render_segment, segment_samples
 from ..theme import icon, shape_icon
-from ..widgets.common import Card, ComboBox, StateButton, ispin, mini_plot, spin
+from ..widgets.common import Card, ComboBox, StateButton, file_label, ispin, mini_plot, spin
 from ..widgets.cycle_levels import CycleLevelsEditor, CycleLevelsTable, follow_library
 
 
@@ -568,7 +568,7 @@ class StepPanel(QuickPanel):
         btns.setSpacing(4)
         self.prev_b = QPushButton("Prev")
         self.prev_b.setIcon(icon("prev", self.theme["text"]))
-        self.run_b = StateButton("Run Current", labels=("Run All", "Run Steps"), objectName="run")
+        self.run_b = StateButton("Run Trial", labels=("Run All", "Run Steps"), objectName="run")
         self.run_b.setIcon(icon("play", self.theme["ok"]))
         self.next_b = QPushButton("Next")
         self.next_b.setIcon(icon("next", self.theme["text"]))
@@ -600,7 +600,7 @@ class StepPanel(QuickPanel):
         s.shape = "ramp" if self.ramp.isChecked() else "pulse"
         ladder = self.ladder.isChecked()
         self.shape_img.setPixmap(shape_icon("step" if ladder else s.shape, self.theme["accent"]))
-        self.run_b.setText("Run All" if self.mode.currentIndex() == 1 else "Run Current")
+        self.run_b.setText("Run All" if self.mode.currentIndex() == 1 else "Run Trial")
         if ladder:
             self.run_b.setText("Run Steps")
         self.mode.setEnabled(not ladder and not self.ws.sweep_auto_running)
@@ -625,8 +625,8 @@ class StepPanel(QuickPanel):
                 return
             vals = sw.values
             sw.clamp()
-            self.status.setText(f"Current: {sw.current_value:g} {self.unit}  ({sw.index + 1} / {len(vals)})"
-                                + ("  done" if sw.index in sw.completed else ""))
+            self.status.setText(f"Trial {sw.index + 1} / {len(vals)} · {sw.current_value:g} {self.unit}"
+                                + (" · done" if sw.index in sw.completed else ""))
             self.prev_b.setEnabled(sw.index > 0)
             self.next_b.setEnabled(sw.index < len(vals) - 1)
         except ValueError as exc:
@@ -1109,11 +1109,11 @@ class QuickControl(QScrollArea):
                     rec = ws.recording.active
                     trial = p.trial_override or ws.trial_type
                     if rec is not None:
-                        name = rec.name
+                        name = file_label(rec.name)
                     elif p.record.isChecked():
                         if trial not in self.file_names:
                             self.file_names[trial] = ws.next_file_name(trial)
-                        name = self.file_names[trial]
+                        name = file_label(self.file_names[trial])
                     else:
                         name = "no file"
                     p.next_file.setText(p.next_file.fontMetrics().elidedText(name, Qt.ElideMiddle, p.next_file.width()))

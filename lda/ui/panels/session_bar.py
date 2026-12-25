@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QGridLayout, QInputDialog, QLineEdit, QSizePolicy, QWidget
 
-from ..widgets.common import ComboBox, SpinBox, caption, vsep
+from ..widgets.common import ComboBox, SpinBox, caption, file_label, vsep
 
 
 class PadSpin(SpinBox):
@@ -138,7 +138,7 @@ class SessionBar(QWidget):
         caption_text = "Note"
         if target:
             state = "Recording" if self.ws.recording.active else "Last file"
-            hint = f"{state} · {target.path.name}"
+            hint = f"{state} · {file_label(target.path.name)}"
             prefix = target.path.stem.split("-", 1)[0]
             short_name = prefix if prefix.isdecimal() else target.path.stem
             caption_text = f"Note · {'REC' if self.ws.recording.active else 'Last'} {short_name}"
@@ -155,7 +155,7 @@ class SessionBar(QWidget):
             try:
                 self.ws.save_file_note(self.note_target, self.file_note.text())
             except OSError as exc:
-                self.note_error.emit(f"Note not saved · {self.note_target.path.name}: {exc}")
+                self.note_error.emit(f"Note not saved · {file_label(self.note_target.path.name)}: {exc}")
                 return False
             self.file_note.setModified(False)
         self.sync_note()

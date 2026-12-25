@@ -36,8 +36,8 @@ class MeasurementsPanel(QWidget):
         g.setVerticalSpacing(1)
         self.rows = {}
         for r, (key, name, tip) in enumerate((
-                ("v", "Membrane voltage", "Mean of the voltage input over the averaging window"),
-                ("i", "Membrane current", "Mean of the current input over the averaging window"),
+                ("v", "Voltage", "Mean of the voltage input over the averaging window"),
+                ("i", "Current", "Mean of the current input over the averaging window"),
                 ("g", "Conductance", "Apparent conductance: mean I / mean V"),
                 ("r", "Resistance", "ΔV / ΔI across the most recent command step (transient excluded)"),
                 ("n", "RMS Noise (I)", "RMS of the current after removing a linear trend"),
